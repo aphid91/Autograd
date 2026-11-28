@@ -50,7 +50,7 @@ import { writeZip } from "./npz.js";
 import { spaceWeights, spaceKey, fringeOf } from "./space.js";
 import { noteAt, gripAt, isText, newRect, MIN_W, MIN_H } from "./notes.js";
 import { Claims, followChain, offsets, layCopies, isZero, rotateVec, flipVec, moreCount, lessCount } from "./vector.js";
-import { deleteSave, getSave, listSaves, putSave } from "./saves.js";
+import { deleteSave, getSave, listSaves, openSaves, putSave, storageInfo } from "./saves.js";
 import { bakeKey, audioRecord, eligibleRuns, BAKE_DEFAULT_SECONDS, BAKE_MAX_SECONDS } from "./audio-params.js";
 
 const DEFAULT_SAVE = "Default.npz";
@@ -158,6 +158,7 @@ const debug = window.gates = {
   get inspectRow() { return inspectRow; },
   get run() { return run; },
   get place() { return place; },
+  get force() { return forceOn; },
   get sel() { return sel; },
   selEntries: () => (sel ? selAbs() : []),
   lift: (rows) => { lift(rows); redraw(); },
@@ -1590,8 +1591,8 @@ function paint(now) {
   const ghosts = [
     selGhost(),
     // The run's own start and tip are ringed; its copies are not.
-    ...(run ? runCopies().copies.map((c, k) => ({ ...ghostOf(c.plan, c.over), ...(k === 0 ? { start: c.start, end: c.end } : {}) }))
-        : placements().map(placeGhost)),
+    ...(run ? runCopies().copies.map((c, k) => ({ ...ghostOf(c.plan, c.over), force: forceOn, ...(k === 0 ? { start: c.start, end: c.end } : {}) }))
+        : placements().map(pl => { const g = placeGhost(pl); return g && { ...g, force: forceOn }; })),
     boxRect ? { rect: boxRect } : null,
   ];
   // The belt a run starts on draws only as the run's ghost, at its new facing.
@@ -2192,16 +2193,25 @@ function resize() {
 
 // What the bar should show while something is planned, kept in step with
 // the run / placement / paste state from one place.
+// Block / Force, the bar's toggle while placing a machine, raw belt or
+// stamp, or planning a run. Force deletes whatever is in the way of what is
+// being built -- the original and every copy the vector makes -- except on
+// inactive layers; Block builds only what fits. It starts at Block each
+// time the bar appears, or at Force while Dev > force build is on (the same
+// feature, reached from the panel, and remembered).
+let forceOn = false;
+
 function syncBar() {
+  if (!shell.state.planning && (run || place || shell.activeStamp)) forceOn = !!TUNE.forceBuild;
   let p = null;
   if (run) {
     // The button names the route in use; dimmed when the other one was
     // forced because only it gets through. A press still flips the
     // player's preference, which shows again once both routes work.
     const { route, forced } = runCopies();
-    p = { kind: "belt", routeName: ROUTE_NAMES[route], routeIcon: ROUTE_ICONS[route], forced };
+    p = { kind: "belt", routeName: ROUTE_NAMES[route], routeIcon: ROUTE_ICONS[route], forced, force: forceOn };
   }
-  else if (place || shell.activeStamp) p = { kind: "place", values: hasValue(placer()) ? VALUE_CHOICES : null };
+  else if (place || shell.activeStamp) p = { kind: "place", values: hasValue(placer()) ? VALUE_CHOICES : null, force: forceOn };
   const cur = shell.state.planning;
   if (JSON.stringify(cur) !== JSON.stringify(p)) shell.setPlanning(p);
   redraw();
@@ -2845,7 +2855,7 @@ function runCopies() {
     const { route, forced, plan } = routeChoice();
     return { route, forced, copies: [{ plan, over: run.over && overStart(run.start[0], run.start[1]) ? run.over : 0, start: run.start, end: run.end }] };
   }
-  const key = `${board.revision}|${JSON.stringify(run)}|${vec.v}|${vec.count}`;
+  const key = `${board.revision}|${JSON.stringify(run)}|${vec.v}|${vec.count}|${forceOn}`;
   if (busCache?.key === key) return busCache.bus;
   const mine = busFor(run.route);
   const otherRoute = run.route === ROUTE_H_FIRST ? ROUTE_V_FIRST : ROUTE_H_FIRST;
@@ -2873,10 +2883,13 @@ function busFor(route) {
                          : row >= 0 && isBeltRow(row) ? row : 0;
     const free = (x, y) => (over && x === start[0] && y === start[1]) || claims.free(x, y);
     const plan = planRun({ ...run, route, start, end, over }, free, T.under.MAX_GAP);
-    const ok = routeWorks(plan);
+    // Under Force, a cell blocked by something on the board (not by an
+    // earlier copy) is no obstacle: Build deletes what is there.
+    const clearable = (c) => forceOn && !claims.taken.has(`${c.x},${c.y}`) && pickAt(c.x, c.y) >= 0;
+    const ok = routeWorks(plan) || plan.cells.every(c => c.kind !== "blocked" || clearable(c));
     if (ok) through++;
     if (k > 0 && !ok) continue;
-    claims.claim(plan.cells.filter(p => p.kind !== "blocked" && p.kind !== "buried").map(p => [p.x, p.y]));
+    claims.claim(plan.cells.filter(p => p.kind !== "buried" && (p.kind !== "blocked" || clearable(p))).map(p => [p.x, p.y]));
     copies.push({ plan, over, start, end });
   }
   return { copies, through };
@@ -2934,18 +2947,14 @@ function cancelRun() {
 
 function commitRun() {
   const { copies } = runCopies();
-  copies.forEach(({ plan, over }, k) => {
-    // Force build: what blocks the run is deleted and the run goes down
-    // over it. Only the cells the run could not have -- not the ones it
-    // tunnels under, which it never wanted -- and only for the run itself:
-    // a copy that does not get through was never kept.
-    if (k === 0 && TUNE.forceBuild) {
-      const blocked = plan.cells.filter(c => c.kind === "blocked");
-      if (blocked.length) {
-        clearCells(blocked);
-        plan = { ...plan, cells: plan.cells.map(c => (c.kind === "blocked" ? { ...c, kind: "belt" } : c)) };
-      }
-    }
+  // Force: what blocks the run and its copies is deleted, all of it before
+  // anything is built (so a copy never deletes one laid a moment before),
+  // and the runs go down over it. Only the cells a run could not have --
+  // not the ones it tunnels under, which it never wanted. A cell blocked by
+  // an inactive layer stays blocked.
+  if (forceOn) clearCells(copies.flatMap(({ plan }) => plan.cells.filter(c => c.kind === "blocked" && pickAt(c.x, c.y) >= 0)));
+  copies.forEach(({ plan, over }) => {
+    if (forceOn) plan = { ...plan, cells: plan.cells.map(c => (c.kind === "blocked" && board.isFree(c.x, c.y) ? { ...c, kind: "belt" } : c)) };
     if (over && board.entityAt(plan.cells[0].x, plan.cells[0].y) === over) {
       // The belt a run starts on: turned in place to its planned facing, so
       // its row and seed survive. If the planner made it an underground
@@ -3032,7 +3041,10 @@ function placements() {
   const base = currentPlacement();
   if (!base) return [];
   if (!vectoring()) return [base];
-  return layCopies(offsets(vec.v, vec.count), (x, y) => board.isFree(x, y), (off, claims) => {
+  // Under Force, what is on the board does not stop a copy (it is deleted
+  // when placed); an inactive layer's entity, and an earlier copy, do.
+  const free = forceOn ? (x, y) => board.isFree(x, y) || pickAt(x, y) >= 0 : (x, y) => board.isFree(x, y);
+  return layCopies(offsets(vec.v, vec.count), free, (off, claims) => {
     const pl = off[0] || off[1] ? placementAt(base.tool, [base.origin[0] + off[0], base.origin[1] + off[1]]) : base;
     const cells = placementCells(pl);
     const ok = claims.fits(cells);
@@ -3099,6 +3111,14 @@ function placeOnce() {
   const pls = placements();
   let any = false;
   pasteLayers = { created: 0, hidden: 0, locked: 0 };
+  // Force: everything in the way of the original and its copies goes, all
+  // before anything is placed -- so a copy never deletes one placed a moment
+  // before. Inactive layers are spared (clearCells()), and what they block
+  // simply does not go down.
+  if (forceOn) {
+    const hit = pls.flatMap(pl => placementCells(pl).filter(([x, y]) => !board.isFree(x, y)).map(([x, y]) => ({ x, y })));
+    clearCells(hit);
+  }
   pls.forEach((pl, k) => { if (placeOne(pl, k === 0)) any = true; });
   // Only the cut's first placement is the move; pasting it again copies.
   if (any && place) place.keepLayers = false;
@@ -3117,9 +3137,7 @@ function placeOnce() {
 let pasteLayers = { created: 0, hidden: 0, locked: 0 };
 
 // One placement, without re-deriving. Each is checked against the board as
-// the ones before it left it. Force build clears the way for the original
-// machine or raw belt only -- never for a copy, and never for a stamp,
-// which already places whatever fits.
+// the ones before it left it. Force has already cleared the way (placeOnce()).
 function placeOne(pl, original) {
   if (pl.kind === "stamp") {
     // A cut being put down is a move: its entities keep their layers. Any
@@ -3149,12 +3167,7 @@ function placeOne(pl, original) {
     }
     return placed.size > 0;
   }
-  const blocked = placementCells(pl).filter(([x, y]) => !board.isFree(x, y));
-  if (blocked.length) {
-    if (!original || !TUNE.forceBuild) return false;
-    clearCells(blocked.map(([x, y]) => ({ x, y })));
-    if (placementCells(pl).some(([x, y]) => !board.isFree(x, y))) return false;   // an inactive layer is in the way
-  }
+  if (placementCells(pl).some(([x, y]) => !board.isFree(x, y))) return false;
   const [x, y] = pl.origin;
   if (pl.kind === "rawbelt") board.spawnBelt(x, y, pl.dir, pl.value);
   else board.spawnStructure(pl.type, pl.origin, pl.dir, pl.flip, { emit: pl.value, ascii: pl.ascii, mode: pl.mode, derive: false });
@@ -3715,10 +3728,14 @@ async function prepareSave() {
   if (saveKey() !== key) prepareSave();   // it moved on while compressing
 }
 
-function writeAuto(name) {
+// `sync`: the exitsave, written to localStorage before this returns (see
+// saves.js); the tiers go to IndexedDB, asynchronously. Resolves to whether
+// it was written.
+async function writeAuto(name, sync = false) {
   if (!ready || !edited) return false;
   try {
-    putSave(name, ready.bytes, { board: ready.name });
+    const p = putSave(name, ready.bytes, { board: ready.name }, { sync });
+    await p;
     return true;
   } catch (e) {
     console.warn(`${name} failed:`, e);
@@ -3727,12 +3744,23 @@ function writeAuto(name) {
 }
 
 // One tier's tick: write if the board moved on since this tier last wrote.
-function autosave(tier) {
-  if (!ready || ready.key === tier.key) return;
-  if (writeAuto(tier.name)) {
-    tier.key = ready.key;
-    panel.setLocalSaves(listSaves());
-  }
+// `tier.writing` keeps a slow write from overlapping the next tick's.
+async function autosave(tier) {
+  if (!ready || ready.key === tier.key || tier.writing) return;
+  const key = ready.key;
+  tier.writing = true;
+  try {
+    if (await writeAuto(tier.name)) {
+      tier.key = key;
+      refreshLocalSaves();
+    }
+  } finally { tier.writing = false; }
+}
+
+// The saves list, and what the site stores, in the panel.
+function refreshLocalSaves(selected) {
+  panel.setLocalSaves(listSaves(), selected);
+  storageInfo().then(info => panel.setStorageInfo(info));
 }
 
 function exitSave() {
@@ -3740,7 +3768,7 @@ function exitSave() {
   // bytes may not be ready (compressing is asynchronous), in which case the
   // state one step back is written -- the price of saving with no warning.
   recordStep();
-  writeAuto(EXIT_NAME);
+  writeAuto(EXIT_NAME, true);
 }
 
 // The save to open with: the exitsave, unless the auto save is newer.
@@ -3765,19 +3793,19 @@ async function saveLocal(name) {
   if (lifted && !confirm(`${lifted} selected ${lifted === 1 ? "entity does" : "entities do"} not fit back on the board and will not be in the save. Save anyway?`)) return;
   if (listSaves().some(e => e.name === name) && !confirm(`Replace the saved board "${name}"?`)) return;
   try {
-    putSave(name, await board.toNpz());
+    await putSave(name, await board.toNpz());
   } catch (err) {
     alert(`Could not save "${name}": ${err.message}`);
     return;
   }
   panel.setBoardName(name);
   boardName = name;
-  panel.setLocalSaves(listSaves(), name);
+  refreshLocalSaves(name);
 }
 
 async function loadLocal(name) {
-  const bytes = getSave(name);
-  if (!bytes) { alert(`"${name}" is not in this browser's storage any more.`); panel.setLocalSaves(listSaves()); return; }
+  const bytes = await getSave(name);
+  if (!bytes) { alert(`"${name}" is not in this browser's storage any more.`); refreshLocalSaves(); return; }
   // An autosave opens under the name of the board it holds, so saving it
   // again does not write over the autosave itself.
   const entry = listSaves().find(e => e.name === name);
@@ -3785,8 +3813,8 @@ async function loadLocal(name) {
 }
 
 // Download a browser save as an .npz the desktop app can load.
-function exportLocal(name) {
-  const bytes = getSave(name);
+async function exportLocal(name) {
+  const bytes = await getSave(name);
   if (!bytes) { alert(`"${name}" is not in this browser's storage any more.`); return; }
   const url = URL.createObjectURL(new Blob([bytes], { type: "application/octet-stream" }));
   const a = document.createElement("a");
@@ -3798,10 +3826,10 @@ function exportLocal(name) {
   setTimeout(() => URL.revokeObjectURL(url), 10000);
 }
 
-function deleteLocal(name) {
+async function deleteLocal(name) {
   if (!confirm(`Delete the saved board "${name}" from this browser?`)) return;
-  deleteSave(name);
-  panel.setLocalSaves(listSaves());
+  await deleteSave(name);
+  refreshLocalSaves();
 }
 
 // A bundled save is a file in saves/, or a presentation's board, named
@@ -4042,6 +4070,11 @@ async function init() {
   if (presenting) { freezePersist(); document.body.classList.add("presenting"); }
   T = installWebTypes(await (await fetch("types.json")).json());
   startWorker();
+  // The browser saves' store, opened now and awaited before the saves are
+  // listed for real (just before resuming, below) -- not here, where the
+  // wait would let a frame paint before the panel exists. The exitsave is
+  // the one kept in localStorage (written synchronously as the app hides).
+  const savesOpen = presenting ? null : openSaves({ keep: (n) => n === EXIT_NAME });
 
   let lastMode = null;
   shell = new Shell(T, {
@@ -4072,6 +4105,7 @@ async function init() {
     onPlanCancel: () => cancelRun(),
     onPlanBuild: () => commitRun(),
     onPlaceCancel: () => { if (shell.activeStamp) exitPaste(); else endPlace(); },
+    onForceToggle: () => { forceOn = !forceOn; syncBar(); },
     onInspectValue: (v) => setInspectValue(v),
     onConvertSource: () => convertSource(),
     onButtonMode: () => cycleButtonMode(),
@@ -4148,7 +4182,14 @@ async function init() {
     onVideo: () => redraw(),
     onAudio: (p) => { if (audio) audio.setParams(p); touchAudio(); redraw(); },
     onAudioOpen: () => redraw(),
-    onTune: (t) => { setTune(t); redraw(); },
+    // Dev > force build is the bar's Block / Force by another route: turning
+    // it sets the toggle too, and it is what the toggle starts at.
+    onTune: (t) => {
+      const was = TUNE.forceBuild;
+      setTune(t);
+      if (TUNE.forceBuild !== was) { forceOn = !!TUNE.forceBuild; if (board) syncBar(); }
+      redraw();
+    },
     onClearStamps: () => shell.clearStamps(),
     ...presetActions,
     ...viewPresetActions,
@@ -4164,7 +4205,7 @@ async function init() {
     onAssembler: () => openAsm(),
     onPresent: (kind) => presentAction(kind),
   });
-  panel.setLocalSaves(listSaves());
+  refreshLocalSaves();
   refreshPresets();
   refreshViewPresets();
   view = { ...panel.view };
@@ -4236,6 +4277,8 @@ async function init() {
   // the player's edits.
   const editing = editName();
   if (editing) window.history.replaceState(null, "", location.pathname + location.search);
+  await savesOpen;
+  refreshLocalSaves();
   const resume = resumeSave();
   if (editing) await openForEditing(editing).catch(e => { alert(`Could not open “${editing}”: ${e.message}`); });
   else if (resume) await loadLocal(resume.name);

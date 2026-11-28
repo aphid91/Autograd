@@ -111,6 +111,11 @@ export class Panel {
       board.addButton({ title: "Export .npz" }).on("click", () => this.local.saved && cb.onExportLocal(this.local.saved)),
       board.addButton({ title: "Delete saved" }).on("click", () => this.local.saved && cb.onDeleteLocal(this.local.saved)),
     ];
+    // What the site stores (every save, the presets, the preferences)
+    // against the browser's quota, and whether the browser has promised to
+    // keep it (saves.js requestPersist()).
+    this.storageText = { text: "" };
+    this.storageBinding = board.addBinding(this.storageText, "text", { label: "storage", readonly: true });
 
     this.view = { grid: false, ports: true, labels: true, seedTint: true, notes: true, momentum: true, items: true, belts: true, gates: true, gateStatus: true, sources: true, beltStatus: true, beltActive: true, statusGlow: 15, statusGlowTime: false, statusGlowS: 0.5, statusSluggish: 0, fps: false, itemText: true, pixelAlpha: 0, pixelMax: 64, pixelTextBg: true, layers: false, simpleView: false, truthiness: false, ...LOOK_DEFAULTS, ...this.prefs.view };
     if (!/^#[0-9a-f]{6}$/i.test(this.view.bg)) this.view.bg = LOOK_DEFAULTS.bg;
@@ -560,6 +565,13 @@ export class Panel {
     const at = this.saveFolder.children.indexOf(this.localSaveBtn) + 1;
     this.localBinding = this.saveFolder.addBinding(this.local, "saved", { label: "saved", options, index: at });
     for (const b of this.localActions) b.disabled = !names.length;
+  }
+
+  // `info`: saves.js storageInfo(), or null where the browser does not say.
+  setStorageInfo(info) {
+    const mb = (b) => (b >= 1e9 ? `${(b / 1e9).toFixed(1)} GB` : `${(b / 1e6).toFixed(1)} MB`);
+    this.storageText.text = info ? `${mb(info.usage)} of ${mb(info.quota)}${info.persisted ? " · kept" : ""}` : "unknown";
+    this.storageBinding.refresh();
   }
 
   // The saved audio presets, by name; `selected` is kept if it is still

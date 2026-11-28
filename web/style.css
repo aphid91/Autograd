@@ -634,6 +634,7 @@ html, body {
 }
 .planbtn svg { width: calc(22 * var(--u)); height: calc(22 * var(--u)); }
 .planbtn.cancel { color: #f08a84; }
+.planbtn.forcebtn.on { color: #f0a04a; border-color: #f0a04a; }
 .planbtn.build {
   background: color-mix(in srgb, var(--accent) 22%, var(--chrome-2));
   border-color: var(--accent);

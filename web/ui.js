@@ -612,6 +612,7 @@ export class Shell {
     };
     btn("plan-cancel", "cancel", icon("x"), "Cancel", () => this.cb.onPlanCancel?.());
     btn("plan-route", `route${p.forced ? " forced" : ""}`, icon(p.routeIcon), p.routeName, () => this.cb.onPlanRoute?.());
+    row.append(this.forceButton(p.force, false));
     btn("plan-build", "build", icon("check"), "Build", () => this.cb.onPlanBuild?.());
   }
 
@@ -948,6 +949,7 @@ export class Shell {
     btn("place-cancel", "cancel", icon("x"), "Cancel", () => this.cb.onPlaceCancel?.());
     btn("place-ccw", "", icon("rotCcw"), "Left", () => this.turn(CCW));
     btn("place-cw", "", icon("rotCw"), "Right", () => this.turn(CW));
+    row.append(this.forceButton(this.state.planning.force));
     const tool = this.heldTool;
     const ascii = !!tool?.ascii;
     const values = ascii ? this.asciiRecent : this.state.planning.values;
@@ -962,6 +964,19 @@ export class Shell {
       row.append(this.convertButton(ascii, () => { if (ascii) delete tool.ascii; else tool.ascii = true; this.changed(); }, isButton));
       if (isButton) row.append(this.modeButton(modeOf(tool.mode), () => { tool.mode = nextMode(tool.mode); this.changed(); }));
     }
+  }
+
+  // Block / Force (main.js forceOn): it names the mode in force, and a tap
+  // switches. Force deletes whatever is in the way of what is being built.
+  forceButton(force, compact = true) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = `b planbtn${compact ? " compact" : ""} forcebtn${force ? " on" : ""}`;
+    b.id = "plan-force";
+    b.innerHTML = `${icon(force ? "force" : "block")}<span>${force ? "Force" : "Block"}</span>`;
+    b.title = force ? "Force: delete what is in the way (tap for Block)" : "Block: build only what fits (tap for Force)";
+    b.addEventListener("click", () => this.cb.onForceToggle?.());
+    return b;
   }
 
   // The button that turns a Source into an ASCII source and back: it names

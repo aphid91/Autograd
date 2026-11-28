@@ -26,6 +26,7 @@ const COL = {
   select: "#e8a33d",
   handle: "rgba(232,163,61,0.28)",
   frustrated: "rgba(230,64,56,0.55)",
+  forced: "rgba(240,150,40,0.55)",   // a blocked cell Force will clear
   lifted: "#5fd3e6",
   liftedFill: "rgba(95,211,230,0.12)",
   // A thin, translucent edge: enough to separate an arrow from a body of a
@@ -563,7 +564,7 @@ function drawGhost(ctx, T, g, z, px, on, S, ports, labels, seedTint = true) {
 
   ctx.beginPath();
   for (const c of g.blocked || []) if (on(c.x, c.y)) ctx.rect(c.x, c.y, 1, 1);
-  ctx.fillStyle = COL.frustrated;
+  ctx.fillStyle = g.force ? COL.forced : COL.frustrated;
   ctx.fill();
 
   const ring = (c, filled) => {

@@ -563,12 +563,35 @@ zoom also sets sizes, so it is not swapped out; each threshold is rescaled
 instead (`t * z / override`, against the zoom of the render in progress),
 which gives exactly the same yes or no. It applies to video frames too.
 
-**Force build** makes the builder tools win: a blocked machine or raw belt
-deletes whatever is in its way and is placed, and a belt run deletes what
-occupies its **blocked** cells (not the ones it tunnels under, which it
-never wanted) and is built in full. Whole entities go -- one cell of a
-machine takes the machine -- through the same erase as everywhere else.
-Stamps are unaffected; a paste already places whatever fits.
+**Force build** makes the builder tools win: a blocked machine, raw belt
+or **stamp** deletes whatever is in its way and is placed, and a belt run
+deletes what occupies its **blocked** cells (not the ones it tunnels under,
+which it never wanted) and is built in full. Whole entities go -- one cell
+of a machine takes the machine -- through the same erase as everywhere
+else; an inactive layer's entities are never deleted, and what they block
+simply does not go down. It applies to **every copy** the vector makes,
+not just the original.
+
+It is one feature reached two ways, both reading `forceOn` in main.js:
+
+- **Block / Force** on the bar, while placing (Cancel, Left, Right, Force)
+  and while planning a run (Cancel, Route, Force, Build). It **starts at
+  Block every time the bar appears** and lasts only while it is up. Block
+  is the old behaviour: a machine or raw belt needs every cell free, a
+  stamp places what fits, a run builds around what blocks it.
+- **Dev > force build**, persisted. While it is on the bar starts at Force
+  instead, and turning it sets the bar's toggle at once.
+
+**Everything in the way is cleared before anything is built** --
+`placeOnce()` and `commitRun()` collect the blocked cells of the original
+and every copy against the board as it stands, clear them in one go, then
+build in order. Clearing per placement would let a copy delete one laid a
+moment before. For the same reason the copies are laid (`placements()`,
+`busFor()`) with "occupied by something clearable" counted as free but an
+earlier copy's claim still counted as taken, so copies never overlap each
+other. Under Force the blocked cells of a ghost tint **orange**
+(`COL.forced`, `ghost.force`) rather than red: they will be cleared, not
+refused.
 
 ## The belt planner
 
@@ -678,8 +701,8 @@ half-shown. Everything a placement shows reads the tool, so turning the
 tool re-lays the copies at once (a 2-wide Shear on a (1, 0) vector of 8
 ghosts as 4; turned 1×2, all 8). A tap on any copy places them all, in
 order, each re-checked against the board as the ones before it left it,
-with **one** re-derive for the lot; force build clears the way for the
-original only.
+with **one** re-derive for the lot; Force clears the way for the original
+and every copy (see "Force build").
 
 **Belt runs.** A run begun with the vector on remembers it (`run.v0`):
 copy `k` starts at `start + k * v0` and ends at `end + k * v` with `v` the
@@ -2800,10 +2823,42 @@ replaces the board in front of you. Saving over an existing name asks first.
   notes gets `"[]"`, as the desktop writes). `npz.js` has the
   writer: `.npy` headers, deflate through the native `CompressionStream`,
   and a CRC-32 per member, which numpy checks.
-- **localStorage, base64, one key per save** plus an index key, in
-  [saves.js](saves.js). The quota is about 5 MB, and a deflated 512×512
-  board is tens of kilobytes (110 KB for `cpu.npz`), so dozens fit. A full
-  store is reported, not swallowed, and a failed write is not left listed.
+- **IndexedDB, not localStorage**, in [saves.js](saves.js): two stores
+  keyed by name, `meta` (the index) and `data` (the bytes, as a
+  `Uint8Array`), so listing never reads a board. `listSaves()` stays
+  synchronous off an in-memory index that `openSaves()` loads; reading,
+  writing and deleting are asynchronous.
+
+  **They used to be in localStorage, and that is what "storage full"
+  was.** localStorage is ~5.2M characters per site (measured in
+  Chromium); a save is 75-625 KB of `.npz` (`Default` 91 KB,
+  `GameOfLife_SLOW` 625 KB -- not "tens of KB") and a third more as
+  base64; and the four saves the app keeps by itself are **each a whole
+  copy**. A big board's autosaves alone took most of the quota, after
+  which every write -- the exitsave on close included -- failed. The
+  panel listed raw `.npz` sizes, so it never looked full. IndexedDB keeps
+  the bytes as they are under a quota that is a share of the disk.
+
+  **The exitsave alone stays in localStorage** (`putSave(..., { sync:
+  true })`). It is written as the app hides, the only warning a phone
+  gives of a close, and an IndexedDB write is asynchronous and may not
+  finish before the page is frozen; localStorage is synchronous, and one
+  copy fits easily. **A name lives in one store**: writing it to one
+  deletes it from the other, and `listSaves()` / `getSave()` prefer the
+  newer if both are briefly there.
+
+  `openSaves()` (started early in `init()`, **awaited only just before
+  resuming** -- awaiting it at the top let a frame paint before the panel
+  existed) moves any saves an older version left in localStorage across,
+  freeing the quota they filled only once the move has committed, and
+  calls `navigator.storage.persist()`: without it storage is "best
+  effort" and Chrome may evict the whole site under disk pressure;
+  Chrome grants it silently (an installed app normally is). It does not
+  change the quota. Board > **storage** shows the site's usage against
+  the quota (`storageInfo()`), "· kept" when persistent. Without
+  IndexedDB everything falls back to localStorage, as before; presenting
+  never opens it. A failed write is reported, not swallowed, and not
+  left listed.
 - **A lifted selection is put down before saving**, since lifted entities
   are off the board. Anything that still does not fit is asked about rather
   than silently left out of the file.
@@ -2977,7 +3032,7 @@ largest JS span left.
 | `video.js` | video export: the offline recorder (mediabunny); loaded on demand |
 | `vendor/` | Tweakpane 4.0.5 (MIT) and mediabunny 1.55.1 (MPL-2.0, with its licence), vendored |
 | `npz.js` | `.npz` reader and writer: zip directory + native `DecompressionStream` / `CompressionStream` + `.npy` headers |
-| `saves.js` | browser saves: whole `.npz` files in localStorage, and their index |
+| `saves.js` | browser saves: whole `.npz` files in IndexedDB (the exitsave in localStorage), the in-memory index, persistent storage |
 | `board.js` | the save's arrays, validation, derived render lists, `entityAt`/`describe`, placing, erasing, capturing, and the two setting writers |
 | `camera.js` | camera (world +Y up, zoom in CSS px/cell), pointer gestures, and taps |
 | `render.js` | Canvas 2D drawing under a world transform; labels in screen space; `part` splits a frame into a blur sample and the sharp marks over it |
