@@ -580,6 +580,17 @@ tuned for a cleaner look:
   machine wears (`keyInk` in render.js), since dark ink on a red or green
   cap does not read. The reason it exists: the pale beige is far above
   the bloom's cutoff, so with bloom on the keys glowed.
+- **They draw on top, and never bloom** (Dev > **keys on top**, on by
+  default). render.js splits them out of the board pass (`keyStructs`)
+  and draws them **after** the bloom takes its picture (`onWorld`), so the
+  pale caps add no glow, and over the items and the layer washout -- what
+  the player talks to sits on top. Costs nothing: the same drawing, moved.
+  Consequences: an item entering a button's input disappears under the cap
+  rather than at its edge; a neighbour's glow can still spill onto a cap
+  and is then covered by it; an inactive layer's key is washed out again
+  after it is drawn (the board pass's washout is under it); and with
+  motion blur the keys are drawn in the overlay pass, sharp, like the
+  ghosts. Off, they draw with the other machines as before.
 - **Their glyphs and values draw at every zoom** (`keyFree()` in
   render.js): the zoom thresholds, override zoom and simple view do not
   apply, and neither does View > source values. Only their glyph and

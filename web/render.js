@@ -220,6 +220,27 @@ export function render(ctx, board, cam, dpr, opts = {}) {
   const L = view.lists || board;
   const structs = view.gates === false ? []
     : view.sources === false ? L.structs.filter(s => board.T.types[s.type].name !== "source") : L.structs;
+  // Keyboards and buttons draw ON TOP (Dev > keys on top, on by default):
+  // after the bloom takes its picture, so they never glow, and over the
+  // items and the inactive washout -- they are what the player talks to.
+  // The board pass draws the rest; `keyStructs` are drawn after the bloom
+  // (or in a blurred frame's overlay pass, so they are never smeared).
+  const keysTop = TUNE.keysOnTop && !!keyTypes && structs.some(s => keyTypes.has(s.type));
+  const keyStructs = keysTop ? structs.filter(s => keyTypes.has(s.type)) : null;
+  const boardStructs = keysTop ? structs.filter(s => !keyTypes.has(s.type)) : structs;
+  const drawKeys = () => {
+    if (!keyStructs) return;
+    ctx.save();
+    ctx.setTransform(world);
+    span("keys", () => drawStructs(ctx, board.T, keyStructs, z, px, on, S, view.ports, view.labels, view.gateTint || null));
+    // An inactive layer's key is washed out like the rest of its layer.
+    const rows = view.dim?.rows;
+    if (rows?.size) {
+      const rects = keyStructs.filter(s => rows.has(s.row)).map(s => [s.x, s.y, s.w, s.h]);
+      if (rects.length) drawDim(ctx, rects, on, world);
+    }
+    ctx.restore();
+  };
   const ghosts = (view.ghosts || [view.ghost]).filter(Boolean);
   const drawGhosts = () => { if (ghosts.length) span("ghosts", () => { for (const g of ghosts) drawGhost(ctx, board.T, g, z, px, on, S, view.ports, view.labels, view.seedTint); }); };
 
@@ -263,7 +284,7 @@ export function render(ctx, board, cam, dpr, opts = {}) {
     // computer, and they hide the machines worth looking at). Still there.
     // View > gates off hides every machine, Sources included -- for a look at
     // the belts underneath. Still there, and still tappable.
-    span("structs", () => drawStructs(ctx, board.T, structs, z, px, on, S, view.ports, view.labels, view.gateTint || null));
+    span("structs", () => drawStructs(ctx, board.T, boardStructs, z, px, on, S, view.ports, view.labels, view.gateTint || null));
 
     ctx.strokeStyle = COL.border;
     ctx.lineWidth = 2 * px;
@@ -301,6 +322,7 @@ export function render(ctx, board, cam, dpr, opts = {}) {
   if (part === "overlay") {
     ctx.setTransform(world);
     drawGhosts();
+    drawKeys();
   }
 
   // Everything so far is the board itself; what follows is editing marks
@@ -311,6 +333,8 @@ export function render(ctx, board, cam, dpr, opts = {}) {
     span("bloom", () => view.onWorld(ctx));
     ctx.restore();
   }
+  // The keys, over the board and its glow (see `keysTop`).
+  if (!part) drawKeys();
 
   // The video frame (Video folder open): the crop box now, solid, and the
   // end camera's, dashed. Screen-pixel lines, over everything on the board.

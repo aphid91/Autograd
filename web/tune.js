@@ -26,6 +26,7 @@ export const TUNE_DEFAULTS = {
   lodGrid: 6,            // grid lines
   lodMarks: 5,           // machine glyphs and Source values
   keysFollowZoom: false, // keyboards' and buttons' glyphs and values drop out with the rest (off: drawn at every zoom)
+  keysOnTop: true,       // keyboards and buttons drawn last: over items, and never bloomed
   lodPorts: 8,           // port arrows
   lodPortEdge: 14,       // the ports' outline
   lodChevrons: 10,       // belt chevrons
@@ -61,6 +62,7 @@ export const TUNE_SPEC = [
   ["lodGrid", "grid from", { min: 0, max: 40, step: 0.5 }],
   ["lodMarks", "glyphs, values from", { min: 0, max: 40, step: 0.5 }],
   ["keysFollowZoom", "keys follow zoom"],
+  ["keysOnTop", "keys on top"],
   ["lodPorts", "ports from", { min: 0, max: 40, step: 0.5 }],
   ["lodPortEdge", "port edges from", { min: 0, max: 60, step: 0.5 }],
   ["lodChevrons", "chevrons from", { min: 0, max: 60, step: 0.5 }],
