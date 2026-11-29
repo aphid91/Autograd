@@ -2120,9 +2120,10 @@ function gateStatus(s = sim, at = s ? s.tick + clock.alpha : 0, rate = clock.rat
   s.sync();   // may rebuild, which moves the version
   const pal = statusPalette(), fade = glowTicks(rate), c = cacheOf(s);
   const truth = !!view.truthiness;
-  const key = `${s.version}|${at}|${fade}|${pal.key}|${truth}`;
+  const keys = !!view.keysStatus;
+  const key = `${s.version}|${at}|${fade}|${pal.key}|${truth}|${keys}`;
   if (c.gate?.[0] === key) return c.gate[1];
-  if (c.gateState?.[0] !== s.version) c.gateState = [s.version, gateStateOf(s)];
+  if (c.gateState?.[0] !== `${s.version}|${keys}`) c.gateState = [`${s.version}|${keys}`, gateStateOf(s, keys)];
   const out = new Map();
   if (truth) {
     const T = s.truth;
@@ -2138,12 +2139,13 @@ function gateStatus(s = sim, at = s ? s.tick + clock.alpha : 0, rate = clock.rat
 // Keyboards and buttons are left out: they are what the player talks to,
 // and keep their own colour (a layer tint still applies) so their legends
 // stay readable however the rest is coloured -- gate status colours,
-// truthiness or not.
+// truthiness or not. Dev > View > keys obey status colours (`keys`) puts
+// them back in, and render.js then inks their legends white.
 const INTERACTIVE = new Set(["Keyboard", "Button"]);
-function gateStateOf(s) {
+function gateStateOf(s, keys = false) {
   const out = new Map();
   for (const g of s.gates) {
-    if (INTERACTIVE.has(g.td.class)) continue;
+    if (!keys && INTERACTIVE.has(g.td.class)) continue;
     const blocked = g.drains.some(ch => s.outHeld(g.row, ch));
     const starved = (g.sim.n_in > 0 || g.sim.keyboard) && !s.inputsReady(g);
     out.set(g.row, blocked ? GATE_BLOCKED : starved ? GATE_STARVED : GATE_RUNNING);

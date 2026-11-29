@@ -97,6 +97,7 @@ function emitSize(s, z) {
 // (Their bodies keep their own colour too: main.js leaves them out of the
 // gate status colours.) `keyTypes` is set per render() from the board.
 let keyTypes = null;   // type ids of Keyboard and Button
+let keyInk = false;    // keys take status colours, so a button's legend is light (set per render())
 const keyFree = (s) => !TUNE.keysFollowZoom && !!keyTypes?.has(s.type);
 const emitShown = (s, z, labels) => s.emit !== null && (keyFree(s) || (labels && z >= LOD.marks));
 
@@ -194,6 +195,7 @@ export function render(ctx, board, cam, dpr, opts = {}) {
     keyTypes.T = board.T;
   }
   charMode = !!view.asciiChars;
+  keyInk = !!view.keysStatus;
   litSim = view.sim && view.sim.buttonLit ? view.sim : null;
   LOOK.corner = Math.max(0, +view.corner || 0);
   LOOK.chevrons = view.chevronAlpha ?? 1;
@@ -725,7 +727,9 @@ function drawStructs(ctx, T, structs, z, px, on, S, ports, labels, tint = null) 
   begin("glyphs");
   // Two inks: the light mark every machine wears, and a button's dark one
   // (a printed legend on a pale keycap).
-  const inks = [[COL.mark, "", new Map()], [COL.buttonMark, "", new Map()]];
+  // With Dev > View > keys obey status colours the cap takes a status
+  // colour like any machine, so its legend is the light ink too.
+  const inks = [[COL.mark, "", new Map()], [keyInk ? COL.mark : COL.buttonMark, "", new Map()]];
   for (const s of structs) {
     if (!on(s.x, s.y, s.w, s.h)) continue;
     if (!full && !keyFree(s)) continue;
@@ -803,7 +807,7 @@ function drawLabels(ctx, T, structs, cam, dpr, on, dimRows = null, labels = true
     ctx.globalAlpha = dimRows?.has(s.row) ? a0 * DIM_TEXT : a0;
     const t = sourceText(s);
     // A button's legend is dark ink on its pale cap.
-    ctx.fillStyle = s.button ? COL.buttonText : COL.label;
+    ctx.fillStyle = s.button && !keyInk ? COL.buttonText : COL.label;
     // A character on a lime body needs the item numbers' dark halo to read.
     if (s.ascii && !s.button) {
       ctx.lineJoin = "round";

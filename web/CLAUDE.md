@@ -573,6 +573,13 @@ tuned for a cleaner look:
 - **No status colours.** `gateStateOf()` leaves them out (`INTERACTIVE`),
   so gate status colours and truthiness colours never reach them; their
   own beige stays, and a **layer tint still applies** over it.
+  **Dev > View > keys obey status colours** (off by default; a View key,
+  `keysStatus`, so it rides presets and presentation views) puts them back
+  in: the cap takes the status colour like any machine, and a button's
+  legend and glyph switch from dark ink to the light ink every other
+  machine wears (`keyInk` in render.js), since dark ink on a red or green
+  cap does not read. The reason it exists: the pale beige is far above
+  the bloom's cutoff, so with bloom on the keys glowed.
 - **Their glyphs and values draw at every zoom** (`keyFree()` in
   render.js): the zoom thresholds, override zoom and simple view do not
   apply, and neither does View > source values. Only their glyph and

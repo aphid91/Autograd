@@ -117,7 +117,7 @@ export class Panel {
     this.storageText = { text: "" };
     this.storageBinding = board.addBinding(this.storageText, "text", { label: "storage", readonly: true });
 
-    this.view = { grid: false, ports: true, labels: true, seedTint: true, notes: true, momentum: true, items: true, belts: true, gates: true, gateStatus: true, sources: true, beltStatus: true, beltActive: true, statusGlow: 15, statusGlowTime: false, statusGlowS: 0.5, statusSluggish: 0, fps: false, itemText: true, pixelAlpha: 0, pixelMax: 64, pixelTextBg: true, layers: false, layersMenu: true, simpleView: false, truthiness: false, ...LOOK_DEFAULTS, ...this.prefs.view };
+    this.view = { grid: false, ports: true, labels: true, seedTint: true, notes: true, momentum: true, items: true, belts: true, gates: true, gateStatus: true, sources: true, beltStatus: true, beltActive: true, statusGlow: 15, statusGlowTime: false, statusGlowS: 0.5, statusSluggish: 0, fps: false, itemText: true, pixelAlpha: 0, pixelMax: 64, pixelTextBg: true, layers: false, layersMenu: true, keysStatus: false, simpleView: false, truthiness: false, ...LOOK_DEFAULTS, ...this.prefs.view };
     if (!/^#[0-9a-f]{6}$/i.test(this.view.bg)) this.view.bg = LOOK_DEFAULTS.bg;
     const view = this.pane.addFolder({ title: "View", expanded: false });
     this.viewBindings = [];
@@ -129,9 +129,9 @@ export class Panel {
     };
     // Rarely changed, so they live in Dev > View instead (added there, below,
     // in this order). Same keys and the same handler: only where they show.
-    const DEV_VIEW = new Set(["grid", "ports", "labels", "momentum", "beltActive", "pixelMax"]);
+    const DEV_VIEW = new Set(["grid", "ports", "labels", "momentum", "beltActive", "pixelMax", "keysStatus"]);
     const devView = [];
-    for (const [key, label] of [["grid", "grid lines"], ["ports", "ports"], ["labels", "source values"], ["seedTint", "seed tint"], ["notes", "labels (notes)"], ["momentum", "pan momentum"], ["items", "items"], ["itemText", "item numbers"], ["belts", "belts"], ["gates", "gates"], ["gateStatus", "gate status colours"], ["beltStatus", "belt status colours"], ["beltActive", "stalled but moving: green"], ["truthiness", "truthiness colours"], ["sources", "sources"], ["fps", "fps counter"], ["layers", "layers"], ["layersMenu", "layers menu"], ["simpleView", "simple view"]]) {
+    for (const [key, label] of [["grid", "grid lines"], ["ports", "ports"], ["labels", "source values"], ["seedTint", "seed tint"], ["notes", "labels (notes)"], ["momentum", "pan momentum"], ["items", "items"], ["itemText", "item numbers"], ["belts", "belts"], ["gates", "gates"], ["gateStatus", "gate status colours"], ["beltStatus", "belt status colours"], ["beltActive", "stalled but moving: green"], ["truthiness", "truthiness colours"], ["sources", "sources"], ["fps", "fps counter"], ["layers", "layers"], ["layersMenu", "layers menu"], ["simpleView", "simple view"], ["keysStatus", "keys obey status colours"]]) {
       if (DEV_VIEW.has(key)) { devView.push([key, label, {}]); continue; }
       this.viewBindings.push(view.addBinding(this.view, key, { label }).on("change", pushView));
     }
