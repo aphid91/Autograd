@@ -90,7 +90,15 @@ function emitSize(s, z) {
   if (s.button) return TUNE.emitSize * Math.min(s.h * z * 0.5, (s.w * z * 0.8) / (Math.max(1, text.length) * 0.62));
   return TUNE.emitSize * Math.min(EMIT_SCALE * z, (s.w * z * 0.8) / (text.length * 0.62));
 }
-const emitShown = (s, z, labels) => s.emit !== null && labels && z >= LOD.marks;
+// Keyboards and buttons are what the player talks to, so their glyphs and
+// values ignore the zoom thresholds -- simple view and override zoom
+// included -- and View > source values, and draw at every zoom; Dev > keys
+// follow zoom puts them back under the thresholds with everything else.
+// (Their bodies keep their own colour too: main.js leaves them out of the
+// gate status colours.) `keyTypes` is set per render() from the board.
+let keyTypes = null;   // type ids of Keyboard and Button
+const keyFree = (s) => !TUNE.keysFollowZoom && !!keyTypes?.has(s.type);
+const emitShown = (s, z, labels) => s.emit !== null && (keyFree(s) || (labels && z >= LOD.marks));
 
 import { structGlyph } from "./glyphs.js";
 import { glyphOf, signedGlyph, isPrintable, NULL_GLYPH, ASCII_COLOUR } from "./ascii.js";
@@ -179,6 +187,12 @@ export function render(ctx, board, cam, dpr, opts = {}) {
   const z = cam.zoom;
   lodZ = z;
   lodO = view.simpleView ? 1 : TUNE.lodZoom;
+  // (types is an object keyed by id.)
+  if (board && keyTypes?.T !== board.T) {
+    keyTypes = new Set();
+    for (const [id, t] of Object.entries(board.T.types)) if (t && (t.class === "Keyboard" || t.class === "Button")) keyTypes.add(+id);
+    keyTypes.T = board.T;
+  }
   charMode = !!view.asciiChars;
   litSim = view.sim && view.sim.buttonLit ? view.sim : null;
   LOOK.corner = Math.max(0, +view.corner || 0);
@@ -364,8 +378,10 @@ export function render(ctx, board, cam, dpr, opts = {}) {
   }
   if (view.indexLabels?.length) drawIndexLabels(ctx, view.indexLabels, cam, dpr);
 
+  // Always called: a keyboard's or a button's value draws at every zoom and
+  // whatever View > source values says (emitShown() decides per machine).
+  span("emitLabels", () => drawLabels(ctx, board.T, structs, cam, dpr, on, view.dim?.rows, view.labels));
   if (view.labels && z >= LOD.marks) {
-    span("emitLabels", () => drawLabels(ctx, board.T, structs, cam, dpr, on, view.dim?.rows));
     ctx.globalAlpha = 0.7;
     for (const g of ghosts) if (g.structs?.length) drawLabels(ctx, board.T, g.structs, cam, dpr, on);
     ctx.globalAlpha = 1;
@@ -660,7 +676,10 @@ function drawStructs(ctx, T, structs, z, px, on, S, ports, labels, tint = null) 
     if (any) { ctx.fillStyle = PRESSED; ctx.fill(); }
   }
   end();
-  if (z < LOD.marks) return;
+  // Below the glyph zoom only keyboards and buttons go on (keyFree()).
+  const full = z >= LOD.marks;
+  if (!full && !structs.some(keyFree)) return;
+  if (full) {
   begin("overlay");
 
   // The control overlay: a faint belt straight through each cell a channel
@@ -699,6 +718,7 @@ function drawStructs(ctx, T, structs, z, px, on, S, ports, labels, tint = null) 
   ctx.lineJoin = "miter";
   strokeChevrons(ctx, chev);
   end();
+  }
 
   // The glyph, centred on the footprint. A Source whose number is shown
   // wears the number instead.
@@ -708,6 +728,7 @@ function drawStructs(ctx, T, structs, z, px, on, S, ports, labels, tint = null) 
   const inks = [[COL.mark, "", new Map()], [COL.buttonMark, "", new Map()]];
   for (const s of structs) {
     if (!on(s.x, s.y, s.w, s.h)) continue;
+    if (!full && !keyFree(s)) continue;
     if (emitShown(s, z, labels)) continue;
     const g = structGlyph(types[s.type].glyph, s.x, s.y, s.w, s.h, TUNE.glyphScale, TUNE.glyphWeight);
     const ink = inks[s.button ? 1 : 0];
@@ -725,7 +746,7 @@ function drawStructs(ctx, T, structs, z, px, on, S, ports, labels, tint = null) 
   ctx.lineCap = "butt";
   end();
 
-  if (!ports || z < LOD.ports) return;
+  if (!ports || !full || z < LOD.ports) return;
   begin("ports");
   // Ports: blue triangles pointing in at inputs, red pointing out at outputs.
   const ins = new Path2D(), outs = new Path2D();
@@ -768,14 +789,14 @@ function port(path, x, y, f, inward) {
 // Text is drawn in screen space: under the world transform it would be
 // mirrored by the y flip.
 // `dimRows`: inactive layers' machines, whose values fade with their washout.
-function drawLabels(ctx, T, structs, cam, dpr, on, dimRows = null) {
+function drawLabels(ctx, T, structs, cam, dpr, on, dimRows = null, labels = true) {
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
   ctx.fillStyle = COL.label;
   const z = cam.zoom, a0 = ctx.globalAlpha;
   for (const s of structs) {
-    if (!on(s.x, s.y, s.w, s.h) || !emitShown(s, z, true)) continue;
+    if (!on(s.x, s.y, s.w, s.h) || !emitShown(s, z, labels)) continue;
     const size = emitSize(s, z);
     ctx.font = `600 ${size.toFixed(1)}px system-ui, sans-serif`;
     const [sx, sy] = cam.worldToScreen(s.x + s.w / 2, s.y + s.h / 2);

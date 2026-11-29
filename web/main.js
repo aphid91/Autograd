@@ -13,7 +13,7 @@ import { render, BASE_COLOURS } from "./render.js";
 import { LayerPanel } from "./layerpanel.js";
 import { SCALE_PRESETS, SCALE_NAMES, compileScale, parseLut, scaleTable, scaleHz, noteName } from "./scale.js";
 import { BACKGROUND, byId, addLayer, removeLayer, renameLayer, setCurrent, isVisible, isActive,
-         setForActive, layerStats, mix, parseCss, rgbCss, isolate, tagLayers, resolveLayers, layerKey } from "./layers.js";
+         setForActive, layerStats, mix, parseCss, rgbCss, isolate, tagLayers, resolveLayers, layerKey, mutedIds } from "./layers.js";
 import { Shell } from "./ui.js";
 import { Panel, STATUS_COLOUR_DEFAULTS } from "./panel.js";
 import { ROUTE_NAMES, ROUTE_H_FIRST, ROUTE_V_FIRST, chooseRoute, planRun, routeWorks, turnTip } from "./planner.js";
@@ -159,6 +159,7 @@ const debug = window.gates = {
   get run() { return run; },
   get place() { return place; },
   get force() { return forceOn; },
+  audioCells: () => audioCells(),
   get sel() { return sel; },
   selEntries: () => (sel ? selAbs() : []),
   lift: (rows) => { lift(rows); redraw(); },
@@ -263,7 +264,7 @@ function setAudio(on) {
       audioStarting = false;
       if (!soundWanted) { a.close(); return; }   // switched off while starting
       audio = a;
-      a.rec.setSelection(soundSel?.cells ?? null);
+      a.rec.setSelection(audioCells());
       a.rec.setSpace(currentSpace());
       redraw();
     })
@@ -284,7 +285,7 @@ function meterText(m) {
     (m.underruns || m.skips ? `\nran dry ${m.underruns || 0} · skipped ${m.skips || 0}` : "") +
     (bakedPlay ? "  (baked)" : "") + "\n" + bakeStatus() +
     (audioNote && performance.now() < audioNote.until ? `\n${audioNote.text}` : "") +
-    (audio?.rec.selInfo ? `\n${panel.audio.camAudio ? "in earshot of the screen" : soundSel?.region ? "in earshot of the region" : "sound selection"}: ` +
+    (audio?.rec.selInfo ? `\n${panel.audio.camAudio ? "in earshot of the screen" : soundSel?.region ? "in earshot of the region" : soundSel ? "sound selection" : "unmuted layers"}: ` +
       `${audio.rec.selInfo.runs} runs, ${audio.rec.selInfo.gates} gates` : "");
 }
 
@@ -583,7 +584,7 @@ async function recordVideoNow() {
     const [{ recordVideo }, bakeMod] = await Promise.all([import("./video.js"), withSound ? import("./audio-bake.js") : null]);
     const res = await recordVideo({
       sim: copy, settings, startCam, endCam, draw: drawVideoFrame, blur: videoBlur(),
-      audio: withSound ? { params: { ...panel.audio }, bake: bakeMod.bakeAudio, selection: soundSel?.cells ?? null,
+      audio: withSound ? { params: { ...panel.audio }, bake: bakeMod.bakeAudio, selection: audioCells(),
                            space: currentSpace(), spaceAt: videoSpaceAt(settings, startCam, endCam, copy.tick) } : null,
       writable: choice.kind === "file" ? choice.writable : null,
       onProgress: (p) => panel.setVideoProgress(p.phase === "audio"
@@ -663,7 +664,48 @@ function currentSpace(camera = camState()) {
 }
 // Each frame: the recorder hears where the camera is now. It sends weights
 // only when the box (to a hundredth of a cell) or a dial actually moved.
-function syncSpace() { if (audio) audio.rec.setSpace(currentSpace()); }
+// And what may sound: audioCells() is the same object until the selection
+// or the mutes change, so this reconfigures only then.
+function syncSpace() { if (audio) { audio.rec.setSelection(audioCells()); audio.rec.setSpace(currentSpace()); } }
+
+// --- layer muting ---------------------------------------------------------------
+//
+// A layer's mute toggle (layers panel) takes its entities out of the sound:
+// they are not eligible, exactly as if a sound selection left them out --
+// a run sounds if any of its cells is on an unmuted layer, a gate clicks in
+// the silent group, and normalisation counts only what is left. It ignores
+// View > layers (a hidden or inactive layer's mute still holds); Audio >
+// layer muting switches the whole thing off.
+//
+// The recorder asks `cells.has(y * W + x)` when it configures, on this
+// thread (the worker's tap is handed the result), so muting is a filter on
+// the sound selection, read off the board as it stands. The object is kept
+// while nothing it depends on changes -- the selection, the muted ids, the
+// layer table's revision (a deleted layer retags its rows without a
+// rebuild) and the board -- since a new one reconfigures the recorder.
+let audioSel = null;   // { board, key, cells }
+function audioSelKey() {
+  const ids = board && panel?.audio.layerMute ? [...mutedIds(board.layers)].sort((a, b) => a - b) : [];
+  return `${soundSelId()}|${ids.join(",")}|${ids.length ? board.layersRev : 0}`;
+}
+function audioCells() {
+  const base = soundSel?.cells ?? null;
+  if (!board) return base;
+  const key = audioSelKey();
+  if (audioSel?.board === board && audioSel.key === key) return audioSel.cells;
+  const muted = panel.audio.layerMute ? mutedIds(board.layers) : new Set();
+  let cells = base;
+  if (muted.size) {
+    const b = board, W = b.width;
+    cells = { has: (i) => {
+      if (base && !base.has(i)) return false;
+      const row = b.entityAt(i % W, (i / W) | 0);
+      return row < 0 || !muted.has(b.layerOf(row));
+    } };
+  }
+  audioSel = { board, key, cells };
+  return cells;
+}
 
 // The audio's box on the board: the core dashed, the fringe's outer edge
 // fainter and rounded (distance is Euclidean, so the fade's limit has round
@@ -790,7 +832,7 @@ function bakeStale() {
   if (!bake) return null;
   if (!bakeLive()) return "the board changed";
   if (bake.key !== bakeKey(panel.audio)) return "the dials changed";
-  if (bake.sel !== soundSelId()) return "the sound selection changed";
+  if (bake.sel !== audioSelKey()) return "the sound selection or the muted layers changed";
   if (clock.rate !== bake.rate) return `the rate is not ${bake.rate}`;
   return null;
 }
@@ -958,7 +1000,7 @@ function openScaleDialog() {
   const drawHist = (f) => {
     const p = panel.audio;
     if (sim) sim.sync();
-    let runs = sim ? eligibleRuns(sim, p.beltMinLen, p.beltCutoff, soundSel?.cells ?? null) : [];
+    let runs = sim ? eligibleRuns(sim, p.beltMinLen, p.beltCutoff, audioCells()) : [];
     // With a space, the runs it leaves audible at all (a hard edge: those
     // touching the box).
     const sp = currentSpace();
@@ -1118,13 +1160,13 @@ async function runBake(seconds, rate, show) {
   const own = { cancel: false };
   baking = own;
   const startSim = sim, revision = board.revision, rebuilds = sim.stats.rebuilds;
-  const params = { ...panel.audio }, key = bakeKey(params), sel = soundSelId();
+  const params = { ...panel.audio }, key = bakeKey(params), sel = audioSelKey();
   const t = performance.now();
   const { bakeAudio } = await import("./audio-bake.js");
   let res = null;
   try {
     res = await bakeAudio({
-      start: snap, params, rate, seconds, sampleRate: audioCtx?.sampleRate || 48000, selection: soundSel?.cells ?? null,
+      start: snap, params, rate, seconds, sampleRate: audioCtx?.sampleRate || 48000, selection: audioCells(),
       space: currentSpace(),
       onProgress: (f, tick, end) => show(`Baking… ${Math.round(f * 100)}%  (tick ${tick} of ${end})`),
       shouldStop: () => own.cancel || sim !== startSim || board.revision !== revision,
@@ -1864,7 +1906,8 @@ function layerOpts(lv, gTint, bTint, forVideo = false) {
 // Counts include what is lifted in the selection, so Adopt shows at once.
 function syncLayerPanel(lv = layerView()) {
   if (!layerPanel) return;
-  layerPanel.show(layersOn());
+  // View > layers menu hides the box alone; the tints and labels stay.
+  layerPanel.show(layersOn() && view.layersMenu !== false);
   shell.setInspectLayer(inspectLayerOf(inspectRow));
   if (!lv) return;
   const t = board.layers;
@@ -1881,7 +1924,9 @@ function syncLayerPanel(lv = layerView()) {
   const ref = cur && cur.id !== BACKGROUND ? cur : t.list.find(l => l.id !== BACKGROUND && isActive(t, l.id));
   layerPanel.update({
     rows: t.list.map(l => ({ id: l.id, name: l.name, colour: l.colour, visible: isVisible(t, l.id),
-                             active: isActive(t, l.id), current: l.id === t.current, count: counts.get(l.id) || 0 })),
+                             active: isActive(t, l.id), muted: l.muted === true, current: l.id === t.current,
+                             count: counts.get(l.id) || 0 })),
+    muting: !!panel.audio.layerMute,
     tint: ref?.tint ?? 0, labelsOn: t.showLabels !== false,
     // The label slider shows and sets the current layer only.
     label: cur && cur.id !== BACKGROUND ? cur.label : 0, labelEditable: !!cur && cur.id !== BACKGROUND,
@@ -1959,6 +2004,9 @@ const layerActions = {
   },
   onVisible: (id, v) => { const l = byId(board.layers, id); if (l) l.visible = v; layersChanged(false); },
   onActive: (id, v) => { const l = byId(board.layers, id); if (l) l.active = v; layersChanged(false); },
+  // Saved with the table (like the eye), never an undo step; the recorder
+  // picks it up next frame (syncSpace()).
+  onMute: (id, v) => { const l = byId(board.layers, id); if (l) l.muted = v; layersChanged(false); },
   onColour: (id, hex) => { const l = byId(board.layers, id); if (l && l.colour !== hex) { l.colour = hex; layersChanged(true); } },
   onTint: (v) => { setForActive(board.layers, "tint", v); redraw(); },
   // The label slider is the current layer's alone (Background has none);
@@ -2087,9 +2135,15 @@ function gateStatus(s = sim, at = s ? s.tick + clock.alpha : 0, rate = clock.rat
   c.gate = [key, out];
   return out;
 }
+// Keyboards and buttons are left out: they are what the player talks to,
+// and keep their own colour (a layer tint still applies) so their legends
+// stay readable however the rest is coloured -- gate status colours,
+// truthiness or not.
+const INTERACTIVE = new Set(["Keyboard", "Button"]);
 function gateStateOf(s) {
   const out = new Map();
   for (const g of s.gates) {
+    if (INTERACTIVE.has(g.td.class)) continue;
     const blocked = g.drains.some(ch => s.outHeld(g.row, ch));
     const starved = (g.sim.n_in > 0 || g.sim.keyboard) && !s.inputsReady(g);
     out.set(g.row, blocked ? GATE_BLOCKED : starved ? GATE_STARVED : GATE_RUNNING);

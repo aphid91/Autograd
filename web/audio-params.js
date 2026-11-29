@@ -57,6 +57,10 @@ export const AUDIO_DEFAULTS = {
   // newest item is <= 0 plays its drone with the falsy settings, crossfaded
   // on a change. Off, none of it runs. The falsy dials start as copies of
   // the truthy ones; the truthy half is the existing dials.
+  // Layer muting: a layer's mute toggle (layers panel) silences its
+  // entities, like a sound selection that leaves them out (main.js
+  // audioCells()). Off, the toggles are hidden and mutes do nothing.
+  layerMute: true,
   truthAudio: false,
   beltGainF: 1,
   beltShapeF: 0.3,
@@ -106,6 +110,7 @@ export const AUDIO_SPEC = [
   ["fadeMs", "fade in ms", { min: 0, max: 10000, step: 10 }],
   ["truthAudio", "truthiness"],
   ["advAudio", "advanced audio"],
+  ["layerMute", "layer muting"],
   ["gateSteady", "gates: steady loudness"],
   ["---", "belts"],
   ["beltGain", "gain", { min: 0, max: 4, step: 0.01 }],

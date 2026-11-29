@@ -28,7 +28,7 @@ export const PALETTE = [
 export const LABEL_MAX = 6;
 
 function background() {
-  return { id: BACKGROUND, name: "Background", colour: null, visible: true, active: true, tint: 0, label: 0 };
+  return { id: BACKGROUND, name: "Background", colour: null, visible: true, active: true, muted: false, tint: 0, label: 0 };
 }
 
 // `showLabels`: the layer labels' master switch (a long press on the Label
@@ -59,6 +59,7 @@ export function parseLayers(text) {
         const bg = t.list[0];
         bg.visible = l.visible !== false;
         bg.active = l.active !== false;
+        bg.muted = l.muted === true;
       }
       continue;
     }
@@ -69,6 +70,9 @@ export function parseLayers(text) {
       colour: isHex(l.colour) ? l.colour.toLowerCase() : PALETTE[(l.id - 1) % PALETTE.length],
       visible: l.visible !== false,
       active: l.active !== false,
+      // Muted: none of its entities sound (main.js audioCells()), while
+      // Audio > layer muting is on. Independent of visible and active.
+      muted: l.muted === true,
       tint: clamp01(l.tint),
       label: Math.min(LABEL_MAX, Math.max(0, Number(l.label) || 0)),
       // Where the player dragged the label to, as an offset in cells from the
@@ -90,6 +94,11 @@ export function serialiseLayers(t) {
 
 export const byId = (t, id) => t.list.find(l => l.id === id) || null;
 
+// The ids of the muted layers (an empty set when none is).
+export function mutedIds(t) {
+  return new Set(t.list.filter(l => l.muted === true).map(l => l.id));
+}
+
 // A layer the rows name but the table does not (a table lost to an editor
 // that dropped the key, say) gets an entry rather than being folded into
 // Background, so the grouping survives even when its name did not.
@@ -97,7 +106,7 @@ export function adoptOrphans(t, ids) {
   for (const id of ids) {
     if (!Number.isInteger(id) || id <= 0 || byId(t, id)) continue;
     t.list.push({ id, name: `Layer ${id}`, colour: PALETTE[(id - 1) % PALETTE.length],
-                  visible: true, active: true, tint: 0, label: 0, labelDx: 0, labelDy: 0 });
+                  visible: true, active: true, muted: false, tint: 0, label: 0, labelDx: 0, labelDy: 0 });
     t.next = Math.max(t.next, id + 1);
   }
 }
@@ -111,7 +120,7 @@ export function addLayer(t) {
   while (names.has(`Layer ${n}`)) n++;
   const id = t.next++;
   t.list.push({ id, name: `Layer ${n}`, colour: PALETTE[(t.list.length - 1) % PALETTE.length],
-                visible: true, active: true, tint: 0, label: 0, labelDx: 0, labelDy: 0 });
+                visible: true, active: true, muted: false, tint: 0, label: 0, labelDx: 0, labelDy: 0 });
   return id;
 }
 
@@ -158,7 +167,7 @@ export function resolveLayers(t, entries) {
       const name = String(e.layerRef.name).trim().slice(0, 40);
       id = t.next++;
       t.list.push({ id, name, colour: isHex(e.layerRef.colour) ? e.layerRef.colour.toLowerCase() : PALETTE[(t.list.length - 1) % PALETTE.length],
-                    visible: true, active: true, tint: 0, label: 0, labelDx: 0, labelDy: 0 });
+                    visible: true, active: true, muted: false, tint: 0, label: 0, labelDx: 0, labelDy: 0 });
       byKey.set(key, id);
       created.push(id);
     }

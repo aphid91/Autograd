@@ -24,7 +24,12 @@ test("a value is a character by its whole part, 0..127", () => {
   assert.equal(glyphOf(61), "=");
   assert.equal(glyphOf(61.75), "=");
   assert.equal(glyphOf(32), "␣", "space shows as an open box");
-  assert.equal(glyphOf(10), "␊", "control codes as their pictures");
+  assert.equal(glyphOf(10), "↵", "newline as the arrow on its key");
+  assert.equal(glyphOf(9), "⇥");
+  assert.equal(glyphOf(8), "⌫");
+  assert.equal(glyphOf(13), "⏎");
+  assert.equal(glyphOf(27), "⎋");
+  assert.equal(glyphOf(7), "␇", "other control codes as their pictures");
   assert.equal(glyphOf(127), "␡");
   assert.equal(glyphOf(-78.3584), null, "not ASCII: the null glyph");
   assert.equal(NULL_GLYPH, "□");

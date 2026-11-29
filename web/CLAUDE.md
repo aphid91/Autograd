@@ -375,10 +375,13 @@ and written back untouched, not drawn.
 AutoCAD-LT-style layers: named groups that **partition** the entities, all
 on the one shared grid. [layers.js](layers.js) is the model (pure, tested in
 `tests/layers.test.mjs`), [layerpanel.js](layerpanel.js) the panel, and
-main.js's "layers" section applies them. View > **layers** shows the panel
-(top left, under the sound button); while it is off, layers change
-nothing -- everything draws and can be touched -- but new entities still go
-on the current layer.
+main.js's "layers" section applies them. View > **layers** turns them on
+and shows the panel (top left, under the sound button); while it is off,
+layers change nothing -- everything draws and can be touched -- but new
+entities still go on the current layer. View > **layers menu** (on by
+default) hides **only the panel**: the tints, labels, hiding and locking
+stay, for a clean screen over a layered board. The panel shows only with
+both ticked.
 
 - **The tag is in the entity row, slot `F_LAYER` (27)**: the last slot
   spare at the desktop's stride (24..25 a belt's seed, 26 the desktop's
@@ -488,6 +491,13 @@ on the current layer.
   reads at a glance where an open lock against a closed one did not. The
   current layer's pair show on (and cannot be turned off); a hidden
   layer's star is faint and disabled.
+- **Mute** (a speaker, crossed out and red when muted), a third toggle,
+  shown only while Audio > **layer muting** is on. A muted layer's
+  entities are not eligible to sound -- exactly as if a sound selection
+  left them out (see "Set audio selection" under Audio). It ignores View >
+  layers and the layer's own eye and star, and is allowed on the current
+  layer, since it never stops an edit. Saved with the table (`muted`),
+  never an undo step.
 - **The Hand's bar** shows the inspected entity's layer -- its colour box
   and name (shortened to about 110 px) -- with a small icon-only **Make
   current** button under them, unless it already is current. No "Layer"
@@ -555,6 +565,20 @@ one. `render.js`'s `LOD` reads them live through getters.
 **View > simple view** is exactly override zoom 1, and wins over the Dev
 dial while ticked (unticked, the dial applies as usual). It is in View, so
 it rides presets and presentation views.
+
+**Keyboards and buttons are exempt** from the look of the rest, because
+they are what the player talks to and must stay readable while the rest is
+tuned for a cleaner look:
+
+- **No status colours.** `gateStateOf()` leaves them out (`INTERACTIVE`),
+  so gate status colours and truthiness colours never reach them; their
+  own beige stays, and a **layer tint still applies** over it.
+- **Their glyphs and values draw at every zoom** (`keyFree()` in
+  render.js): the zoom thresholds, override zoom and simple view do not
+  apply, and neither does View > source values. Only their glyph and
+  value: their ports still follow the thresholds. **Dev > keys follow
+  zoom** (off by default) puts them back under the thresholds with
+  everything else.
 
 **Override zoom** (first in the zoom thresholds; 0 is off): above 0, the
 thresholds decide as if the zoom were that value, whatever the real zoom
@@ -973,7 +997,10 @@ board, the picker, the index preview and the keyboard; tested in
   saturation and brightness) where a Source is light blue, and the
   value's character where a Source shows its number: printable ones as
   themselves (a space as `␣`), control codes and DEL as their Unicode
-  control pictures (`␊` a newline, `␈` backspace), a **negated character**
+  control pictures (`␇` bell) -- except newline, tab, backspace, carriage
+  return and escape, which get the arrows printed on their keys (`↵ ⇥ ⌫ ⏎
+  ⎋`, `CONTROL_ARROWS`), since the pictures read as two tiny letters ("LF")
+  and a newline is a common character -- a **negated character**
   -- a negative value whose magnitude is ASCII -- as `-` and that character
   (`-70` is `-F`, `signedGlyph()`), and anything else -- -200.5, say,
   which an ASCII source is allowed to emit -- as the **null glyph**, a
@@ -1158,8 +1185,10 @@ consumed and answered with one token out -- the value while the button is
   narrower to fit the width (`emitSize()`), not the fixed per-cell size a
   Source's number uses, which left it tiny in the middle of a 3×3. Below
   the glyph zoom the type glyph shows instead, also dark (`COL.buttonMark`,
-  and on the swatch). With gate status colours on (the default) the body
-  takes the status colour, as every machine's does.
+  and on the swatch) -- only with Dev > keys follow zoom on, since by
+  default a button's legend draws at every zoom. Its body keeps its own
+  colour under gate status colours (see "The Dev folder": keyboards and
+  buttons are exempt).
 - **It clicks** -- see "Button clicks" under Audio: one sound when a finger
   lands on it, another when it leaves.
 - The Hand's bar: the value swatches and box, **Number/ASCII**, and the
@@ -2045,6 +2074,25 @@ Unselected gates click in the silent group, as a Source does, so it costs
 nothing per tick, and **normalisation counts only the selection**, so an
 isolated part fills the mix. A change of sound selection makes a bake stale,
 and a video's soundtrack uses it.
+
+**Layer muting** (Audio > **layer muting**, on by default; a dial, so it
+rides saves and presets) applies each layer's mute toggle (see "Layers"):
+a muted layer's entities are treated exactly as if a sound selection left
+them out -- a run sounds if any of its cells is on an unmuted layer, a
+gate on a muted one clicks in the silent group, and normalisation counts
+only what is left. It narrows a sound selection or region rather than
+replacing it. `audioCells()` in main.js is the effective selection every
+consumer uses (the recorder, the Lengths plot, bakes, videos): the sound
+selection's cells, filtered by the board's muted layers through the same
+`has(y * W + x)` the recorder already asks at configure time -- so the
+worker's tap, which is handed the result, needed nothing. It returns the
+**same object** until the selection, the muted ids or the table's
+revision change (a deleted layer retags its rows without a rebuild),
+since a new one reconfigures the recorder; `syncSpace()` hands it over
+each frame. Off, the toggles disappear from the panel and mutes do
+nothing. A mute change makes a bake stale. Checked in Chromium on
+`cpu.npz`: half the runs moved to a muted layer took the eligible runs
+from 613 to 306, and back to 613 with layer muting off.
 
 **Set audio region** (the next button) is the other way to choose: a
 **place**, not a set of entities. The button arms it ("drag a box…"); the

@@ -26,7 +26,8 @@ export function isPrintable(v) {
 // How a character shows on the board. Printable characters as themselves
 // (space as an open box, so it is visible); the control codes and DEL as
 // their Unicode control pictures (U+2400..U+241F, U+2421), which is what a
-// terminal shows for them -- "␊" for a newline, "␈" for backspace. Not
+// terminal shows for them -- except the five common ones, which get the
+// arrows printed on their keys (CONTROL_ARROWS: "↵" for a newline). Not
 // ASCII at all: null, drawn as the null glyph (a hollow box).
 export function glyphOf(v) {
   const c = codeOf(v);
@@ -34,10 +35,15 @@ export function glyphOf(v) {
   if (c === 32) return "␣";
   if (c > 32 && c < 127) return String.fromCharCode(c);
   if (c === 127) return "␡";
+  // The common control codes as the arrows a keyboard prints on the key --
+  // the control pictures for these read as two tiny letters ("LF").
+  if (CONTROL_ARROWS[c]) return CONTROL_ARROWS[c];
   return String.fromCharCode(0x2400 + c);
 }
 
 export const NULL_GLYPH = "□";
+// Newline, tab, backspace, carriage return, escape.
+const CONTROL_ARROWS = { 10: "↵", 9: "⇥", 8: "⌫", 13: "⏎", 27: "⎋" };
 
 // A negated character: a negative value whose magnitude is ASCII shows as
 // "-" and that character's glyph, so -70 is "-F" (and -70.5, by its whole

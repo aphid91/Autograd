@@ -151,8 +151,8 @@ export class LayerPanel {
     g.addEventListener("pointercancel", end);
   }
 
-  // model: { rows: [{ id, name, colour, visible, active, current, count }],
-  //          tint, label, selCount, canEdit }
+  // model: { rows: [{ id, name, colour, visible, active, muted, current, count }],
+  //          tint, label, selCount, canEdit, muting }
   update(m) {
     const sig = JSON.stringify(m);
     if (sig === this.sig) return;
@@ -216,6 +216,14 @@ export class LayerPanel {
       const act = this.toggle("ly-star", "star", r.active, r.current || !r.visible,
                               r.active ? "Make inactive" : "Make active", () => this.cb.onActive(r.id, !r.active));
       row.append(sw, name, count, vis, act);
+      // Mute: whether the layer's entities may sound. Shown only while
+      // Audio > layer muting is on; independent of the eye and the star,
+      // and allowed on the current layer, since it never stops an edit.
+      if (m.muting) {
+        row.dataset.mute = "true";
+        row.append(this.toggle("ly-mute", r.muted ? "soundOff" : "soundOn", !r.muted, false,
+                               r.muted ? "Unmute" : "Mute", () => this.cb.onMute(r.id, !r.muted)));
+      }
       this.list.append(row);
     }
     this.list.scrollTop = keep;
