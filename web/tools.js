@@ -8,6 +8,7 @@
 // Machines come from types.json, so a new machine in core/entity.py appears
 // in the picker with no change here.
 
+import { orientFor } from "./orient.js";
 import { isValidStamp, typeByName } from "./stamp.js";
 import { structGlyph } from "./glyphs.js";
 import { ASCII_COLOUR } from "./ascii.js";
@@ -191,7 +192,7 @@ export function stampArt(T, stamp) {
   for (const e of stamp.entries) {
     const t = typeByName(T, e.type);
     if (!t) continue;
-    const o = t.td.orient[`${e.dir}${e.flip ? 1 : 0}`];
+    const o = orientFor(t.td, e.dir, e.flip, e.size);
     if (t.td.kind === "belt") {
       const [fx, fy] = STEP[e.dir];
       const cx = e.dx + 0.5, cy = e.dy + 0.5;

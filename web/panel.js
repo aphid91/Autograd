@@ -610,7 +610,7 @@ export class Panel {
       size: `${info.w} × ${info.h}`,
     };
     for (const k of Object.keys(ro)) this.status.addBinding(ro, k, { disabled: true });
-    if (info.td.kind === "structure" && info.td.chiral) {
+    if (info.td.kind === "structure" && info.chiral) {
       this.status.addBinding({ flipped: info.flip }, "flipped", { disabled: true });
     }
 

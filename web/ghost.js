@@ -2,6 +2,7 @@
 // with the same code as the real thing. Used for the selection (entities
 // lifted off the board) and for a paste.
 
+import { orientFor } from "./orient.js";
 import { typeByName } from "./stamp.js";
 import { BUTTON_DEFAULT_VALUE } from "./button.js";
 
@@ -14,7 +15,7 @@ export function emitMask(board, entries, at) {
   const claim = (x, y, mask) => { const k = y * W + x; mine.set(k, (mine.get(k) || 0) | mask); };
   entries.forEach((e, i) => {
     const { id, td } = typeByName(T, e.type);
-    const o = td.orient[`${e.dir}${e.flip ? 1 : 0}`];
+    const o = orientFor(td, e.dir, e.flip, e.size);
     const [x, y] = at[i];
     if (id === C.TYPE_BELT) claim(x, y, 1 << e.dir);
     else if (id === C.TYPE_UNDER) claim(x, y, e.exit ? 1 << e.dir : 0);
@@ -45,7 +46,7 @@ export function stampGhost(board, entries, at) {
 
   entries.forEach((e, i) => {
     const { id, td } = typeByName(T, e.type);
-    const o = td.orient[`${e.dir}${e.flip ? 1 : 0}`];
+    const o = orientFor(td, e.dir, e.flip, e.size);
     const [x, y] = at[i];
     const b = board.entryBlocked(e, x, y);
     blocked.push(...b);
@@ -57,7 +58,7 @@ export function stampGhost(board, entries, at) {
       unders.push({ x, y, dir: e.dir, exit: e.exit,
         span: !e.exit && p !== null && p !== undefined && at[p] ? at[p] : null });
     } else {
-      structs.push({ type: id, x, y, dir: e.dir, flip: e.flip ? 1 : 0, w: o.w, h: o.h, o,
+      structs.push({ type: id, x, y, dir: e.dir, flip: e.flip ? 1 : 0, w: o.w, h: o.h, o, size: e.size ?? null,
         emit: td.name === "source" ? (e.emit ?? 0) : td.name === "button" ? (e.emit ?? BUTTON_DEFAULT_VALUE) : null,
         ascii: (td.name === "source" || td.name === "button") && !!e.ascii, button: td.name === "button" });
     }

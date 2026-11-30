@@ -7,6 +7,8 @@
 // redraw(), which coalesces into one frame. While it plays, each frame asks
 // for the next, banks real time on the clock and spends it in whole ticks.
 
+import { orientFor, sizeOrDefault, isButtonType, authoredSize } from "./orient.js";
+import { clampSide } from "./button.js";
 import { Board } from "./board.js";
 import { Camera, attachGestures } from "./camera.js";
 import { render, BASE_COLOURS } from "./render.js";
@@ -1649,6 +1651,7 @@ function paint(now) {
   if (MB.drawn) P.span("blur composite", () => blurComposite(ctx, MB.accs.get("screen"), bloomHook("screen")));
   render(ctx, board, cam, dpr, { ...view, selected: info, ghosts, sim, alpha: clock.alpha, hide, vector: vectorMarks(), asciiChars: asciiChars(),
                                 indexLabels: indexLabels(), noteSel: noteEdit, noteGrips: labelHeld(),
+                                buttonGrips: shell?.state.mode === "build" ? buttonBoxes() : null,
                                 ghostNotes: ghostNotes(),
                                 pixels: sim?.screen ? { screen, alpha: view.pixelAlpha, max: view.pixelMax, textBg: view.pixelTextBg } : null,
                                 frameBoxes: videoBoxes(),
@@ -2542,6 +2545,50 @@ const GRIP_PX = 22;
 
 function touchNotes() { board.notesRev++; redraw(); }
 
+// --- resizing buttons (resizable_buttons.md) --------------------------------
+//
+// With a selection of buttons and nothing else (no other machine, belt or
+// label), every selected button wears a resize grip at its bottom-right
+// corner, sized and hit in screen pixels like a label's. Dragging one
+// resizes THAT button by the finger's motion -- its top-left corner fixed,
+// whole cells, 1 to BUTTON_MAX_SIDE a side -- and every other selected
+// button snaps to the same placed width and height, each keeping its own
+// top-left. The selection stays lifted, so clashes tint red and putting it
+// down is the usual deselect: an edit, one undo step. The grip is checked
+// before the selection's body, so grabbing a corner never moves the lot.
+
+// The selection's buttons' boxes, absolute, or null when the selection is
+// not buttons alone.
+function buttonBoxes() {
+  if (!sel || !sel.stamp.entries.length || (sel.stamp.notes || []).length) return null;
+  const abs = selAbs();
+  if (!abs.every(e => isButtonType(typeByName(T, e.type)?.td))) return null;
+  return abs.map(e => { const { w, h } = entrySize(T, e); return { x: e.dx, y: e.dy, w, h }; });
+}
+
+// The selected button whose grip holds screen point (sx, sy), or -1. The
+// topmost (last) wins where grips overlap.
+function buttonGripHit(sx, sy) {
+  const boxes = buttonBoxes();
+  if (!boxes) return -1;
+  for (let i = boxes.length - 1; i >= 0; i--) {
+    const b = boxes[i];
+    const [cx, cy] = cam.worldToScreen(b.x + b.w, b.y);
+    if (sx >= cx - GRIP_PX && sx <= cx + GRIP_PX * 0.4 && sy >= cy - GRIP_PX && sy <= cy + GRIP_PX * 0.4) return i;
+  }
+  return -1;
+}
+
+// Every selected button at the placed size w x h, each keeping its own
+// top-left corner. `abs0` is the selection as it was at the press.
+function resizeButtons(abs0, w, h) {
+  return abs0.map(e => {
+    const old = entrySize(T, e);
+    const top = e.dy + old.h;                  // world +Y is up: the top edge
+    return { ...e, dy: top - h, size: authoredSize(w, h, e.dir) };
+  });
+}
+
 function createNote(wx, wy) {
   const n = { kind: "text", colour: lastNote.colour, size: lastNote.size, text: "", rect: newRect(wx, wy, lastNote.size) };
   board.notes.push(n);
@@ -2770,6 +2817,10 @@ function matchRow(e, x, y) {
   if ((board.field(row, E.F_DIR) | 0) !== e.dir) return -1;
   if (!!board.field(row, E.F_FLIPPED) !== !!e.flip) return -1;
   if (type === T.cell.TYPE_UNDER && !!board.field(row, E.F_UNDER_IS_EXIT) !== !!e.exit) return -1;
+  // A button's size is part of the pattern: a 5 x 2 at the same origin is
+  // not a repeat of a 3 x 3.
+  const size = board.sizeOf(row), want = sizeOrDefault(T.types[type], e.size);
+  if (size && (want[0] !== size[0] || want[1] !== size[1])) return -1;
   return row;
 }
 
@@ -3087,8 +3138,10 @@ function currentPlacement() {
   return placementAt(tool, originFor(w, h, place.px, place.py));
 }
 
+// A tool places a fresh machine, so its type's own orientation (a button
+// tool places a 3 x 3: a resized one is placed by copying it).
 function orientOf(tool) {
-  return T.types[typeIdOf(tool.type)].orient[`${tool.dir | 0}${tool.flip ? 1 : 0}`];
+  return orientFor(T.types[typeIdOf(tool.type)], tool.dir | 0, tool.flip);
 }
 
 // The cells a placement would occupy, as [x, y].
@@ -3139,7 +3192,7 @@ function placementAt(tool, origin) {
              blocked: free ? [] : [{ x: origin[0], y: origin[1] }] };
   }
   const type = typeIdOf(tool.type);
-  const o = T.types[type].orient[`${dir}${flip ? 1 : 0}`];
+  const o = orientFor(T.types[type], dir, flip);
   const { blocked } = board.footprint(type, origin, dir, flip);
   return { tool, kind: "structure", type, origin, dir, flip, w: o.w, h: o.h, o,
            value: toolValue(tool), ascii: tool.ascii ?? null, mode: tool.mode ?? null, wait: toolWait(tool), blocked };
@@ -3583,6 +3636,7 @@ const dragHooks = {
     if (run || place) return true;
     if (!shell.selecting) return false;
     if (sx === undefined) return false;
+    if (buttonGripHit(sx, sy) >= 0) return true;
     return selIndexAt(...cellUnder(sx, sy)) >= 0 || selNoteAt(...cam.screenToWorld(sx, sy)) >= 0;
   },
   begin(sx, sy) {
@@ -3611,7 +3665,14 @@ const dragHooks = {
     // read as confusing in practice: Cancel and re-tap is the way to move it.
     if (run) grab = { cell0: run.end.slice(), world0 };
     else if (place) grab = { p0: [place.px, place.py], world0 };
-    else if (sel) grab = { sel: true, p0: [sel.px, sel.py], world0 };
+    else if (sel) {
+      // A button's grip first: grabbing its corner must never move the lot.
+      const g = buttonGripHit(sx, sy);
+      if (g >= 0) {
+        const abs0 = selAbs(), { w, h } = entrySize(T, abs0[g]);
+        grab = { btnResize: true, abs0, w0: w, h0: h, world0, size: null };
+      } else grab = { sel: true, p0: [sel.px, sel.py], world0 };
+    }
   },
   move(sx, sy) {
     if (!grab) return;
@@ -3649,6 +3710,15 @@ const dragHooks = {
       const v = [grab.v0[0] + Math.round(dx), grab.v0[1] + Math.round(dy)];
       const cur = pickV();
       if (v[0] !== cur[0] || v[1] !== cur[1]) { setPickV(v); syncVector(); }
+      return;
+    }
+    if (grab.btnResize) {
+      // Width grows to the right; height grows DOWN (world +Y is up and the
+      // grip is at the bottom), the top edge staying put.
+      const w = clampSide(grab.w0 + Math.round(dx)), h = clampSide(grab.h0 - Math.round(dy));
+      if (grab.size && grab.size[0] === w && grab.size[1] === h) return;
+      grab.size = [w, h];
+      setSel(resizeButtons(grab.abs0, w, h));
       return;
     }
     if (grab.sel) {

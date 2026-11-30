@@ -17,6 +17,10 @@
 // terms so a copied pair re-pairs with itself on paste. `emit` is a Source's
 // value and `seed` a belt's seed value, each null when absent; `ascii` a
 // Source's ASCII flag (board.js F_ASCII), absent or false on a plain one.
+// `size` is a button's authored size [aw, ah] (orient.js), absent on
+// everything else and on a 3 x 3 button from before buttons were resizable.
+
+import { orientFor, chiralFor } from "./orient.js";
 
 const byNameCache = new WeakMap();
 
@@ -34,7 +38,7 @@ export function typeByName(T, name) {
 // The footprint an entry covers at its orientation: { w, h }.
 export function entrySize(T, e) {
   const t = typeByName(T, e.type);
-  const o = t.td.orient[`${e.dir}${e.flip ? 1 : 0}`];
+  const o = orientFor(t.td, e.dir, e.flip, e.size);
   return { w: o.w, h: o.h };
 }
 
@@ -150,7 +154,8 @@ export function rotated(T, s, cw) {
 export function mirrored(T, s) {
   const out = s.entries.map(e => {
     const { w } = entrySize(T, e);
-    const chiral = typeByName(T, e.type).td.chiral;
+    // A button's chirality depends on its size (orient.js chiralFor()).
+    const chiral = chiralFor(typeByName(T, e.type).td, e.size);
     return { ...e, dx: -(e.dx + w - 1), dir: (6 - e.dir) % 4, flip: chiral ? !e.flip : e.flip };
   });
   // Cell cx -> -cx is the continuous x -> 1 - x; the text is not mirrored.

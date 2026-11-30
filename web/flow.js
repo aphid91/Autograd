@@ -36,6 +36,8 @@
 // The paths' ends are where the next tick's state draws the same item, so
 // the motion is continuous (tests/flow.test.mjs checks exactly that).
 
+import { shapeKey } from "./orient.js";
+
 // --- the machines' internal links -------------------------------------------
 //
 // Which output port each input port's item can leave by, as indices into the
@@ -261,7 +263,9 @@ export function itemPoints(sim, alpha, opts = {}) {
   };
 
   const gateGeom = (g) => {
-    const key = `${sim.dirOf(g.row)}${sim.f(g.row, E.F_FLIPPED) ? 1 : 0}`;
+    // A button's size is part of its shape: a resized one must not reuse
+    // the geometry cached for another size.
+    const key = shapeKey(sim.dirOf(g.row), sim.f(g.row, E.F_FLIPPED), sim.sizeOf(g.row));
     const [ox, oy] = sim.originOf(g.row);
     return { geo: geomFor(g.td, key, sim.orientOf(g.row)), ox, oy };
   };

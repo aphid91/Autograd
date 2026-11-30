@@ -383,6 +383,21 @@ export function render(ctx, board, cam, dpr, opts = {}) {
 
   if (cargo && view.itemText !== false) span("itemLabels", () => drawItemLabels(ctx, cargo, cam, dpr));
   if (view.notes !== false && board.notes?.length) drawNotes(ctx, board.notes, cam, dpr, view.noteSel ?? -1, !!view.noteGrips);
+  // A selection of buttons: each wears a resize grip at its bottom-right
+  // corner, sized in screen px like its hit area (main.js buttonGripHit()).
+  if (view.buttonGrips?.length) {
+    ctx.save();
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.lineCap = "round";
+    for (const b of view.buttonGrips) {
+      const [sx, sy] = cam.worldToScreen(b.x + b.w, b.y);
+      if (sx < -20 || sy < -20 || sx > cam.w + 20 || sy > cam.h + 20) continue;
+      const path = () => { ctx.beginPath(); ctx.moveTo(sx - 14, sy - 4); ctx.lineTo(sx - 4, sy - 4); ctx.lineTo(sx - 4, sy - 14); ctx.stroke(); };
+      ctx.strokeStyle = "rgba(0,0,0,0.7)"; ctx.lineWidth = 5; path();
+      ctx.strokeStyle = COL.lifted; ctx.lineWidth = 2.5; path();
+    }
+    ctx.restore();
+  }
   // Labels lifted into a selection, or about to be pasted: ghosted, and a
   // selected one outlined as a lifted entity is.
   for (const g of view.ghostNotes || []) {

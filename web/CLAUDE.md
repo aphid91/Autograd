@@ -1245,7 +1245,65 @@ consumed and answered with one token out -- the value while the button is
 - The Hand's bar: the value swatches and box, **Number/ASCII**, the
   **mode** button (tap for the next) and the **Wait** box. The placing bar
   has the same four for the tool (`tool.mode`, `tool.wait`).
-- **Resizing** is specced, not built: [resizable_buttons.md](resizable_buttons.md).
+- **Resizable**: any whole-cell rectangle, 1 to `BUTTON_MAX_SIDE` (64) a
+  side. See "Resizing buttons" below.
+
+#### Resizing buttons
+
+The design is [resizable_buttons.md](resizable_buttons.md); this is what
+was built, and where it went further.
+
+- **The gesture** is in Build, on a selection of **buttons and nothing
+  else** (no other machine, belt or label): every selected button wears a
+  **grip** at its bottom-right corner, sized and hit in screen pixels like
+  a label's (`buttonGripHit()` in main.js), checked before the selection's
+  body so grabbing a corner never moves the lot. Dragging one resizes
+  **that** button by the finger's motion -- whole cells, top-left fixed,
+  height growing **down** -- and **every other selected button snaps to
+  the same placed width and height**, each keeping its own top-left, so a
+  mixed row of buttons becomes a uniform keypad in one drag. The selection
+  stays lifted: clashes are what a moved selection's are, and putting it
+  down is the usual deselect -- an edit, one undo step. A tool does not
+  carry a size (a Button tool places a 3 x 3); copy a resized one, or bake
+  it into a stamp slot.
+- **The size is the row's `F_W`/`F_H`** -- the placed extent every row
+  already has -- un-rotated by the facing into the **authored** size
+  (`authoredSize()`), so turning a button never changes it. No new slot.
+  Stamp entries carry `size` (authored); one without it (an old stamp, an
+  old save) is a 3 x 3.
+- **Ports**: in on the west face of the middle row, out on the east face
+  straight across, authored at +X (`buttonPorts()`); for an even height the
+  **lower** middle row, so a flip has the upper and the button is chiral
+  exactly when its height is even (`buttonChiral()`, `chiralFor()` --
+  stamp mirrors and the Status panel ask the instance, not the type).
+- **One accessor**: [orient.js](orient.js) `orientFor(td, dir, flip,
+  size)` is every machine's placed `{ w, h, inputs, outputs, pass }` -- the
+  type's table, or a button's at its own size (`buttonOrient()`,
+  memoised). Every reader goes through it -- the sim (`orientOf()`), the
+  board (`footprint()`, `entryBlocked()`, the render list, `orientOfRow()`),
+  ghosts, stamps, tool art, placement -- so none can read a resized button
+  at 3 x 3. Two readers needed more than the swap: **flow.js** caches item
+  geometry per shape, keyed now by size too (`shapeKey()`), or a resized
+  button reused the first size's edges; and **vectored selection's pattern
+  match** compares the size, or a 5 x 2 at the same origin read as a
+  repeat of a 3 x 3.
+
+`tests/resize.test.mjs`: the port rule at every size to 6 x 6, facing and
+flip (facing out, straight across, the lower middle row, flip the identity
+iff the height is odd); the row holding the size at every facing; the sim
+and the board agreeing on 40 random sizes; a poll driven through a resized
+button at six sizes, every facing and flip, landing on the belt at its
+real output; the size through capture, paste, four turns and mirrors, and a
+size-less entry as 3 x 3; a resize changing the content hash.
+Mutation-tested: the sim reading the type's table, a capture without the
+size, and the upper middle row each fail it. Checked in Chromium (Pixel 7,
+CDP touches): grips show on an all-button selection and not with a Shear in
+it (the same drag then moves the lot); a 3 x 3 and a turned 2 x 4 dragged
+from one grip became 6 x 5 placed, each top-left kept, and went down; a
+stretch over a placed button stayed lifted on deselect; a shrink to 1 x 1
+went down and undo brought back 6 x 5. **Known gap**: placed buttons draw
+on top ("keys on top"), so a lifted button's red clash tint is hidden where
+it overlaps another placed button.
 
 `tests/button.test.mjs`: the geometry at every facing; value, mode and flag
 in the row and through a capture; wait stored beside the mode, each kept by
@@ -3121,7 +3179,8 @@ largest JS span left.
 | `pixel.js` | the Pixel machine (web-only, in Sink's id), its screen, and the overlay's drawing |
 | `keyboard.js` | the Keyboard machine (web-only, type id 13): answers polls with what is typed |
 | `audio-keys.js` | the buttons' press and release clicks |
-| `button.js` | the Button machine (web-only, type id 14): answers each poll with its value while pressed, by mode |
+| `button.js` | the Button machine (web-only, type id 14): answers each poll with its value while pressed, by mode; its ports at any size |
+| `orient.js` | `orientFor()`: every machine's placed ports and extent -- its type's, or a button's at its own size |
 | `webtypes.js` | `installWebTypes()`: Pixel and Keyboard into a loaded types.json |
 | `keycapture.js` | the hidden field that takes a keyboard's keys, physical or on-screen |
 | `ascii.js` | what a value means as a character: glyphs, the value box, recents, key codes (pure) |

@@ -10,6 +10,7 @@ import { parseNotes } from "./notes.js";
 import { F_LAYER, BACKGROUND, parseLayers, serialiseLayers, adoptOrphans, byId } from "./layers.js";
 import { parseAudio } from "./audio-params.js";
 import { F_BTN_VALUE, F_BTN_MODE, BUTTON_DEFAULT_VALUE, rawMode, rawWait, packMode } from "./button.js";
+import { orientFor, isButtonType, authoredSize, chiralFor } from "./orient.js";
 
 export const FORMAT_VERSION = 1;
 
@@ -192,6 +193,18 @@ export class Board {
   emitOf(row, td) { const es = emitSlot(this.T, td); return es === null ? null : this.field(row, es); }
   // A button's mode (button.js), else null.
   modeOf(row, td) { return td?.name === "button" ? rawMode(this.field(row, F_BTN_MODE)) : null; }
+  // A button's authored size [aw, ah] (orient.js), else null. Its row's
+  // F_W / F_H are the placed extent, the one source of truth.
+  sizeOf(row, td = this.T.types[this.field(row, this.T.entity.F_TYPE) | 0]) {
+    if (!isButtonType(td)) return null;
+    const E = this.T.entity;
+    return authoredSize(this.field(row, E.F_W) | 0, this.field(row, E.F_H) | 0, this.field(row, E.F_DIR) | 0);
+  }
+  // A row's placed orientation: its type's, or a button's at its own size.
+  orientOfRow(row) {
+    const E = this.T.entity, td = this.T.types[this.field(row, E.F_TYPE) | 0];
+    return orientFor(td, this.field(row, E.F_DIR) | 0, !!this.field(row, E.F_FLIPPED), this.sizeOf(row, td));
+  }
   // A button's or a keyboard's wait flag, else null.
   waitOf(row, td) { return hasWait(td) ? rawWait(this.field(row, F_BTN_MODE)) : null; }
   setField(row, f, v) { this.entities[row * this.T.entity.STRIDE + f] = v; }
@@ -224,6 +237,8 @@ export class Board {
       ascii: hasAsciiFlag(this.T, td) ? !!this.field(row, F_ASCII) : null,
       mode: this.modeOf(row, td),
       wait: this.waitOf(row, td),
+      size: this.sizeOf(row, td),
+      chiral: td.kind === "structure" ? chiralFor(td, this.sizeOf(row, td)) : false,
       seedOn: td.kind === "belt" ? !!this.field(row, E.F_SEED_ON) : null,
       seedValue: td.kind === "belt" ? this.field(row, E.F_SEED_VALUE) : null,
     };
@@ -356,8 +371,9 @@ export class Board {
   // The cells a machine of `type` would cover at `origin`, facing `dir`,
   // and which of them are not free. The footprint fills its bounding box,
   // so the box is the cell set (core/entity.py cells_for()).
-  footprint(type, [ox, oy], dir, flip) {
-    const o = this.T.types[type].orient[`${dir}${flip ? 1 : 0}`];
+  // `size`: a button's authored size (orient.js), null for the fresh one.
+  footprint(type, [ox, oy], dir, flip, size = null) {
+    const o = orientFor(this.T.types[type], dir, flip, size);
     const cells = [], blocked = [];
     for (let lx = 0; lx < o.w; lx++) {
       for (let ly = 0; ly < o.h; ly++) {
@@ -375,10 +391,11 @@ export class Board {
   // Each cell's .y holds its offset within the PLACED footprint, which is
   // what Gameboard._stamp_footprint() writes and what the desktop renderer
   // un-places to find a port.
-  // `wait` null: the type's default (waitDefault()).
-  spawnStructure(type, origin, dir, flip, { emit = null, ascii = null, mode = null, wait = null, derive = true, layer } = {}) {
+  // `wait` null: the type's default (waitDefault()). `size`: a button's
+  // authored size, null for the fresh one; written as its placed F_W/F_H.
+  spawnStructure(type, origin, dir, flip, { emit = null, ascii = null, mode = null, wait = null, size = null, derive = true, layer } = {}) {
     const E = this.T.entity, C = this.T.cell, S = E.STRIDE;
-    const { o, blocked } = this.footprint(type, origin, dir, flip);
+    const { o, blocked } = this.footprint(type, origin, dir, flip, size);
     if (blocked.length) return -1;
     const [ox, oy] = origin;
     const row = this.claimRow();
@@ -510,6 +527,7 @@ export class Board {
         ascii: hasAsciiFlag(this.T, td) && !!this.field(r, F_ASCII),
         mode: this.modeOf(r, td),
         wait: this.waitOf(r, td),
+        size: this.sizeOf(r, td),
         seed: td.kind === "belt" && this.field(r, E.F_SEED_ON) ? this.field(r, E.F_SEED_VALUE) : null,
         layer: this.field(r, F_LAYER) | 0,
       };
@@ -520,7 +538,7 @@ export class Board {
   // cells; empty means yes.
   entryBlocked(e, x, y) {
     const t = this.typeId(e.type);
-    const o = this.T.types[t].orient[`${e.dir}${e.flip ? 1 : 0}`];
+    const o = orientFor(this.T.types[t], e.dir, e.flip, e.size);
     const out = [];
     for (let lx = 0; lx < o.w; lx++) {
       for (let ly = 0; ly < o.h; ly++) if (!this.isFree(x + lx, y + ly)) out.push({ x: x + lx, y: y + ly });
@@ -554,7 +572,7 @@ export class Board {
       // none (a copy being pasted) puts it on the current layer.
       if (t === C.TYPE_BELT) row = this.spawnBelt(x, y, e.dir, e.seed ?? null, e.layer);
       else if (t === C.TYPE_UNDER) row = this.spawn1(t, x, y, e.dir, { isExit: e.exit, layer: e.layer });
-      else row = this.spawnStructure(t, [x, y], e.dir, e.flip, { emit: e.emit, ascii: !!e.ascii, mode: e.mode ?? null, wait: e.wait ?? null, derive: false, layer: e.layer });
+      else row = this.spawnStructure(t, [x, y], e.dir, e.flip, { emit: e.emit, ascii: !!e.ascii, mode: e.mode ?? null, wait: e.wait ?? null, size: e.size ?? null, derive: false, layer: e.layer });
       rows.set(i, row);
     });
     const E = this.T.entity;
@@ -726,7 +744,7 @@ export class Board {
       const y = this.field(r, E.F_ORIGIN_Y) | 0;
       const dir = this.field(r, E.F_DIR) | 0;
       const flip = this.field(r, E.F_FLIPPED) ? 1 : 0;
-      const o = td.orient[`${dir}${flip}`];
+      const o = td.kind === "structure" ? orientFor(td, dir, flip, this.sizeOf(r, td)) : td.orient[`${dir}${flip}`];
       minX = Math.min(minX, x); minY = Math.min(minY, y);
       maxX = Math.max(maxX, x + o.w); maxY = Math.max(maxY, y + o.h);
 
@@ -739,7 +757,7 @@ export class Board {
           exit: !!this.field(r, E.F_UNDER_IS_EXIT),
           partner: this.field(r, E.F_UNDER_PARTNER) | 0, span: null });
       } else {
-        structs.push({ row: r, type, x, y, dir, flip, w: o.w, h: o.h, o,
+        structs.push({ row: r, type, x, y, dir, flip, w: o.w, h: o.h, o, size: this.sizeOf(r, td),
           emit: this.emitOf(r, td),
           ascii: hasAsciiFlag(this.T, td) && !!this.field(r, F_ASCII),
           button: td.name === "button" });

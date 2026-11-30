@@ -1,6 +1,13 @@
 # Resizable buttons — spec
 
-Status: **not built**. The fixed 3×3 button ([button.js](button.js), "The
+Status: **built** -- see "Resizing buttons" in [CLAUDE.md](CLAUDE.md) for
+what shipped. Two departures from this spec: the grip shows on a selection
+of any number of buttons (not exactly one) and dragging one snaps them all
+to its size; and the max side is 64, not 16. A toolbar slot does not carry
+a size (the open question below: answered no). The text below is the
+original spec, kept as the design record.
+
+Original status: **not built**. The fixed 3×3 button ([button.js](button.js), "The
 button" in [CLAUDE.md](CLAUDE.md)) is. This file specs the second step: a
 button whose footprint the player resizes by dragging its corner, to any
 whole-number rectangle. It is written so another agent can pick it up cold.
@@ -9,7 +16,7 @@ Read web/CLAUDE.md's "The button", "Selecting" and "Placing machines" first.
 ## What the player sees
 
 - A button is any **w × h** rectangle of whole cells, `1 ≤ w, h ≤ BUTTON_MAX_SIDE`
-  (suggest 16). A fresh one is 3 × 3, as now.
+  (built: 64). A fresh one is 3 × 3, as now.
 - In **Build**, with **exactly one button selected** (and nothing else), a
   **resize grip** draws at the selection ghost's **screen bottom-right
   corner**: a small right-angle mark, sized in screen pixels (about 22 CSS px,

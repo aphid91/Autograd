@@ -37,10 +37,42 @@
 import { placePorts } from "./pixel.js";
 
 export const BUTTON_TYPE = 14;
-const FOOTPRINT = [3, 3];
-// [lx, ly, face] at facing +X; faces 0 +X, 1 +Y, 2 -X, 3 -Y.
-const IN = [[0, 1, 2]];
-const OUT = [[2, 1, 0]];
+// A fresh button's size, authored at facing +X: [aw, ah]. Every button
+// may be resized (resizable_buttons.md) to any whole-cell rectangle up to
+// BUTTON_MAX_SIDE a side; its size is its row's F_W / F_H (the PLACED
+// extent), un-rotated by its facing (orient.js authoredSize()).
+export const BUTTON_SIZE = [3, 3];
+export const BUTTON_MAX_SIDE = 64;
+const FOOTPRINT = BUTTON_SIZE;
+
+// The ports at an authored size, as [lx, ly, face] at facing +X (faces 0
+// +X, 1 +Y, 2 -X, 3 -Y): in on the west face of the middle row, out on the
+// east face straight across. For an even height the middle row is the
+// LOWER of the two, so a flip moves both ports to the upper one -- a real
+// second orientation; for an odd height a flip changes nothing.
+export function buttonPorts(aw, ah) {
+  const my = Math.floor((ah - 1) / 2);
+  return { IN: [[0, my, 2]], OUT: [[aw - 1, my, 0]] };
+}
+// Whether a button of authored size [aw, ah] has a distinct mirror image.
+export const buttonChiral = (size) => !!size && size[1] % 2 === 0;
+export const clampSide = (n) => Math.max(1, Math.min(BUTTON_MAX_SIDE, Math.round(n)));
+
+// The placed orientation of a button of authored size [aw, ah] -- the
+// same shape every type's `orient[dir + flip]` entry has. Memoised: there
+// are few distinct sizes on a board.
+const orientCache = new Map();
+export function buttonOrient(aw, ah, dir, flip) {
+  const key = `${aw}x${ah}:${dir}${flip ? 1 : 0}`;
+  let o = orientCache.get(key);
+  if (!o) {
+    const { IN, OUT } = buttonPorts(aw, ah);
+    const [w, h] = dir % 2 ? [ah, aw] : [aw, ah];
+    o = { w, h, inputs: placePorts([aw, ah], IN, dir, !!flip), outputs: placePorts([aw, ah], OUT, dir, !!flip), pass: [] };
+    orientCache.set(key, o);
+  }
+  return o;
+}
 // A classic beige keycap: pale and warm.
 export const BUTTON_COLOUR = [0.87, 0.83, 0.70];
 
@@ -80,14 +112,10 @@ export function installButton(T) {
   if (T.entity.STRIDE <= F_BTN_MODE || F_BTN_VALUE < T.entity.F_EMIT + 4 * T.sim.MAX_CHANNELS) {
     throw new Error(`entity slots ${F_BTN_VALUE}, ${F_BTN_MODE} are not free for a button`);
   }
+  // The type's own table is the fresh 3 x 3's; a resized button's ports
+  // come from buttonOrient() through orient.js.
   const orient = {};
-  for (let d = 0; d < 4; d++) {
-    for (const fl of [0, 1]) {
-      const [w, h] = d % 2 ? [FOOTPRINT[1], FOOTPRINT[0]] : FOOTPRINT;
-      orient[`${d}${fl}`] = { w, h, inputs: placePorts(FOOTPRINT, IN, d, !!fl),
-                              outputs: placePorts(FOOTPRINT, OUT, d, !!fl), pass: [] };
-    }
-  }
+  for (let d = 0; d < 4; d++) for (const fl of [0, 1]) orient[`${d}${fl}`] = buttonOrient(FOOTPRINT[0], FOOTPRINT[1], d, fl);
   T.types[BUTTON_TYPE] = {
     name: "button", class: "Button", kind: "structure", footprint: FOOTPRINT,
     colour: BUTTON_COLOUR, chiral: false, glyph: "button", orient,

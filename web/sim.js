@@ -35,6 +35,7 @@
 // job, as ctrl+R's on the desktop.
 
 import { RATE_MIN, RATE_MAX } from "./rate.js";
+import { orientFor, isButtonType, authoredSize } from "./orient.js";
 import { F_BTN_VALUE, F_BTN_MODE, BTN_EVENT, BTN_TOGGLE, BTN_HOLD, BUTTON_EVENT_MAX, rawMode, rawWait, freshButton, copyButtons } from "./button.js";
 
 const BELT = 1, UNDER = 7, EMPTY = 0;
@@ -146,9 +147,17 @@ export class Sim {
   dirOf(row) { return this.f(row, this.T.entity.F_DIR) | 0; }
 
   // The placed port table for a row: { inputs, outputs } as [lx, ly, face].
+  // A button's comes from its own size (orient.js), never the type's table,
+  // or a resized one would connect at the cells a 3 x 3 has.
   orientOf(row) {
-    const td = this.T.types[this.typeOf(row)];
-    return td.orient[`${this.dirOf(row)}${this.f(row, this.T.entity.F_FLIPPED) ? 1 : 0}`];
+    const td = this.T.types[this.typeOf(row)], E = this.T.entity;
+    const size = isButtonType(td) ? authoredSize(this.f(row, E.F_W) | 0, this.f(row, E.F_H) | 0, this.dirOf(row)) : null;
+    return orientFor(td, this.dirOf(row), !!this.f(row, E.F_FLIPPED), size);
+  }
+  // A button's authored size, else null (flow.js's geometry key).
+  sizeOf(row) {
+    const td = this.T.types[this.typeOf(row)], E = this.T.entity;
+    return isButtonType(td) ? authoredSize(this.f(row, E.F_W) | 0, this.f(row, E.F_H) | 0, this.dirOf(row)) : null;
   }
 
   // Is the row a ghost? Read where Entity.is_ghost reads it: the .z ghost
