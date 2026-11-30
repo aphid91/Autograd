@@ -68,6 +68,17 @@ export function hasValue(slot) {
   return !!slot && (slot.kind === "rawbelt" || (slot.kind === "structure" && (slot.type === "source" || slot.type === "button")));
 }
 
+// Whether a button or keyboard tool places with WAIT on (button.js
+// WAIT_BIT), else null for any other tool. A keyboard waits unless told not
+// to (board.js waitDefault()); a button does not.
+export function hasWaitTool(slot) {
+  return !!slot && slot.kind === "structure" && (slot.type === "button" || slot.type === "keyboard");
+}
+export function toolWait(slot) {
+  if (!hasWaitTool(slot)) return null;
+  return slot.wait ?? slot.type === "keyboard";
+}
+
 export function toolValue(slot) {
   if (!hasValue(slot)) return null;
   if (slot.kind === "rawbelt") return slot.value ?? null;

@@ -35,7 +35,7 @@
 // job, as ctrl+R's on the desktop.
 
 import { RATE_MIN, RATE_MAX } from "./rate.js";
-import { F_BTN_VALUE, F_BTN_MODE, BTN_EVENT, BTN_TOGGLE, BTN_HOLD, BUTTON_EVENT_MAX, modeOf, freshButton, copyButtons } from "./button.js";
+import { F_BTN_VALUE, F_BTN_MODE, BTN_EVENT, BTN_TOGGLE, BTN_HOLD, BUTTON_EVENT_MAX, rawMode, rawWait, freshButton, copyButtons } from "./button.js";
 
 const BELT = 1, UNDER = 7, EMPTY = 0;
 const NEVER = -(2 ** 30);   // an activity stamp for "never" (see flush())
@@ -608,19 +608,22 @@ export class Sim {
   // A finger arriving on button `row` (+1) or leaving it (-1). Arriving is
   // a press: an event queued (at most `max`) or the toggle flipped, by the
   // button's mode; the fingers are counted in every mode, for Hold and for
-  // drawing it lit. Not an edit. Nothing need be woken: a button acts only
-  // when polled, and a poll's own arrival wakes it. Returns whether `row`
-  // is a live button.
+  // drawing it lit. Not an edit. A button that does not wait acts only when
+  // polled, and a poll's own arrival wakes it; one that WAITS may already
+  // hold the poll, asleep, so an arrival -- the only thing that can arm it
+  // -- asks it again on the coming tick (touch(), as a key press does).
+  // Returns whether `row` is a live button.
   press(row, delta, max = BUTTON_EVENT_MAX) {
     const g = this.gateOf.get(row);
     if (!g || !g.sim.button || (delta !== 1 && delta !== -1)) return false;
     let b = this.buttons.get(row);
     if (!b) this.buttons.set(row, b = freshButton());
     if (delta > 0) {
-      const mode = modeOf(this.f(row, F_BTN_MODE));
+      const mode = this.btnMode(row);
       if (mode === BTN_EVENT) b.ev = Math.min(max, b.ev + 1);
       else if (mode === BTN_TOGGLE) b.on = !b.on;
       b.held++;
+      if (this.sched && this.waits(row)) this.touch(row);
     } else b.held = Math.max(0, b.held - 1);
     this.keysVersion = (this.keysVersion || 0) + 1;
     if (this.track) this.track.keys = true;
@@ -629,11 +632,17 @@ export class Sim {
     return true;
   }
 
-  // Whether button `row` answers a poll now with its value (else 0).
+  // A button's mode and either machine's wait flag (button.js WAIT_BIT),
+  // from the row.
+  btnMode(row) { return rawMode(this.f(row, F_BTN_MODE)); }
+  waits(row) { return rawWait(this.f(row, F_BTN_MODE)); }
+
+  // Whether button `row` answers a poll now with its value (else 0) -- and,
+  // waiting, whether it is armed at all.
   buttonOn(row) {
     const b = this.buttons.get(row);
     if (!b) return false;
-    const mode = modeOf(this.f(row, F_BTN_MODE));
+    const mode = this.btnMode(row);
     return mode === BTN_EVENT ? b.ev > 0 : mode === BTN_HOLD ? b.held > 0 : b.on;
   }
 
@@ -641,7 +650,7 @@ export class Sim {
   buttonLit(row) {
     const b = this.buttons.get(row);
     if (!b) return false;
-    return b.held > 0 || (b.on && modeOf(this.f(row, F_BTN_MODE)) === BTN_TOGGLE);
+    return b.held > 0 || (b.on && this.btnMode(row) === BTN_TOGGLE);
   }
 
   // A key press on keyboard `row`: queue its code. Returns whether it was
@@ -891,27 +900,12 @@ export class Sim {
     if (s.n_in === 0) {
       // A generator fills whichever connected zones are free, independently.
       if (!drains.length) return false;
-      // A keyboard's constant is the head of its queue, and with nothing
-      // typed it has nothing to emit. The head is taken only when it went
-      // somewhere, and never by a forecast (which rolls everything back but
-      // does not know the queue).
-      let q = null;
-      if (s.keyboard) {
-        q = this.keys.get(row);
-        if (!q || !q.length) return false;
-      }
-      const emit = q ? q[0] : this.f(row, this.T.entity.F_EMIT);
-      const results = evalOps(this.T, s.ops, [], emit);
+      const results = evalOps(this.T, s.ops, [], this.f(row, this.T.entity.F_EMIT));
       const produced = [];
       for (const c of drains) {
         if (this.outHeld(row, c) || c >= results.length || results[c] === null) continue;
         this.setOut(row, c, results[c]);
         produced.push(c);
-      }
-      if (q && produced.length && !this.rec) {
-        q.shift();
-        this.keysVersion = (this.keysVersion || 0) + 1;
-        if (this.track) this.track.keys = true;
       }
       if (this.rec && produced.length) this.rec.fires.set(row, { values: [], results, consumed: [], produced });
       if (this.truthOn && !this.rec && produced.length) this.truth[row] = truthOf(g, null, results);
@@ -921,15 +915,28 @@ export class Sim {
     const values = [];
     for (let c = 0; c < s.n_in; c++) values.push(this.inHeld(row, c) ? this.inValue(row, c) : null);
     // A button answers a poll with its value while on, else 0; an event is
-    // taken by the poll it answers, never by a forecast.
+    // taken by the poll it answers, never by a forecast. A keyboard answers
+    // with the head of its queue, else 0, and takes the head the same way
+    // (a forecast rolls everything back but does not know the queue). With
+    // wait on, inputsReady() has already refused the "else 0".
     let konst = 0;
     if (s.button && this.buttonOn(row)) {
       konst = this.f(row, F_BTN_VALUE);
       const b = this.buttons.get(row);
-      if (!this.rec && modeOf(this.f(row, F_BTN_MODE)) === BTN_EVENT) {
+      if (!this.rec && this.btnMode(row) === BTN_EVENT) {
         b.ev--;
         this.keysVersion = (this.keysVersion || 0) + 1;
         if (this.track) this.track.keys = true;
+      }
+    } else if (s.keyboard) {
+      const q = this.keys.get(row);
+      if (q && q.length) {
+        konst = q[0];
+        if (!this.rec) {
+          q.shift();
+          this.keysVersion = (this.keysVersion || 0) + 1;
+          if (this.track) this.track.keys = true;
+        }
       }
     }
     const results = evalOps(this.T, s.ops, values, konst);
@@ -950,9 +957,11 @@ export class Sim {
 
   inputsReady(g) {
     const row = g.row, s = g.sim, R = this.T.sim;
-    // A keyboard is ready only with something typed (gate status colours
-    // then call an idle one starved, which it is).
-    if (s.keyboard) return this.keysWaiting(row) > 0;
+    // A waiting button or keyboard is ready only once armed -- a press, or
+    // something typed -- on top of its poll (gate status colours then call
+    // it starved, which it is).
+    if ((s.button || s.keyboard) && this.waits(row) &&
+        !(s.keyboard ? this.keysWaiting(row) > 0 : this.buttonOn(row))) return false;
     if (s.n_in === 0) return true;
     if (s.fire_rule === R.FIRE_SELECT) {
       const [ctl, pos, neg] = s.select;

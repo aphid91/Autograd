@@ -1,8 +1,8 @@
-// The keyboard (keyboard.js): a generator that emits what is typed. These
-// hold the sim's side of it -- the queue, the firing, back pressure, the
-// wake list, the forecast, a fresh start -- and the worker's: a key sent to
-// the worker while it ticks reaches the mirror exactly as a reference
-// timeline that was typed into directly.
+// The keyboard (keyboard.js): a polled machine that answers with what is
+// typed. These hold the sim's side of it -- the queue, the firing, wait and
+// polled, back pressure, the wake list, the forecast, a fresh start -- and
+// the worker's: a key sent to the worker while it ticks reaches the mirror
+// exactly as a reference timeline that was typed into directly.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -21,14 +21,20 @@ const root = join(here, "..", "..");
 const T = installWebTypes(JSON.parse(readFileSync(join(here, "..", "types.json"), "utf8")));
 const buf = (b) => b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength);
 
+const SOURCE = Number(Object.keys(T.types).find(k => T.types[k].name === "source"));
+const POLL = 99;
+
 // cpu.npz with a keyboard in a free corner, feeding a run of `len` belts
-// north from its output that ends dangling (items pile up at its head).
-async function rig(len = 8) {
+// north from its output that ends dangling (items pile up at its head). A
+// Source abutting its input (south) polls it every tick it can; `feed`
+// false leaves the input unfed. `wait` null is the type's default (on).
+async function rig(len = 8, { feed = true, wait = null } = {}) {
   const board = await Board.fromNpz(T, buf(readFileSync(join(root, "cpu.npz"))));
   const x = 440, y = 440;
-  for (let dx = 0; dx < 5; dx++) for (let dy = 0; dy < 3 + len; dy++) assert.ok(board.isFree(x + dx, y + dy), "the corner is free");
-  const row = board.spawnStructure(KEYBOARD_TYPE, [x, y], 0, false, { derive: false });
+  for (let dx = 0; dx < 5; dx++) for (let dy = -1; dy < 3 + len; dy++) assert.ok(board.isFree(x + dx, y + dy), "the corner is free");
+  const row = board.spawnStructure(KEYBOARD_TYPE, [x, y], 0, false, { wait, derive: false });
   assert.ok(row > 0);
+  if (feed) assert.ok(board.spawnStructure(SOURCE, [x + 2, y - 1], 0, false, { emit: POLL, derive: false }) > 0);
   for (let i = 0; i < len; i++) board.spawnBelt(x + 2, y + 3 + i, 1);
   board.derive();
   return { board, row, x, y };
@@ -38,18 +44,23 @@ const runOf = (sim, x, y) => sim.order.find(s => s.cells.some(([cx, cy]) => cx =
 const itemsOf = (sim, seg) => { const out = []; for (let k = seg.head; k < seg.tail; k++) out.push(seg.payload[k % seg.cap]); return out; };
 const codes = (s) => Array.from(s, c => c.codePointAt(0));
 
-test("the keyboard type: 5x3, one output in the middle of a long side", () => {
+test("the keyboard type: 5x3, an output in the middle of a long side, the input across", () => {
   const td = T.types[KEYBOARD_TYPE];
   assert.equal(td.class, "Keyboard");
   for (let d = 0; d < 4; d++) {
     const o = td.orient[`${d}0`];
     assert.deepEqual([o.w, o.h], d % 2 ? [3, 5] : [5, 3]);
     assert.equal(o.outputs.length, 1);
-    assert.equal(o.inputs.length, 0);
-    const [lx, ly, f] = o.outputs[0];
-    // The middle of a long side, facing out of it.
+    assert.equal(o.inputs.length, 1);
+    const [lx, ly, f] = o.outputs[0], [ix, iy, fi] = o.inputs[0];
+    // The middle of a long side, facing out of it; the input on the
+    // opposite face, straight across.
     if (d % 2 === 0) { assert.equal(lx, 2); assert.equal(f % 2, 1); assert.ok(ly === 0 || ly === 2); }
     else { assert.equal(ly, 2); assert.equal(f % 2, 0); assert.ok(lx === 0 || lx === 2); }
+    assert.equal(fi, (f + 2) % 4, "the input faces the other way");
+    if (d % 2 === 0) { assert.equal(ix, lx); assert.equal(Math.abs(iy - ly), 2); }
+    else { assert.equal(iy, ly); assert.equal(Math.abs(ix - lx), 2); }
+    assert.deepEqual(td.orient[`${d}1`].inputs.length, 1);
   }
   assert.equal(installWebTypes(T), T, "installing twice changes nothing");
 });
@@ -203,4 +214,74 @@ test("a keyboard carries an ASCII flag, on by default, that changes nothing it e
   assert.ok(sim.inject(row, 66));
   for (let t = 0; t < 12; t++) sim.step();
   assert.deepEqual(itemsOf(sim, runOf(sim, x + 2, y + 3)), [65, 66]);
+});
+
+// Wait (button.js WAIT_BIT, slot 26): on for a fresh keyboard, so a poll
+// waits for a key; off, a POLLED keyboard answers every poll, 0 with nothing
+// typed. Changing it is an edit, and it travels through a copy.
+test("wait: on by default; off, every poll is answered, 0 with nothing typed", async () => {
+  const on = await rig(30);
+  assert.equal(on.board.describe(on.row).wait, true, "a fresh keyboard waits");
+  const { board, row, x, y } = await rig(30, { wait: false });
+  assert.equal(board.describe(row).wait, false);
+  const sim = new Sim(T, board);
+  for (let t = 0; t < 5; t++) sim.step();
+  const seg = runOf(sim, x + 2, y + 3);
+  const n0 = itemsOf(sim, seg).length;
+  assert.ok(n0 >= 3, "polled and answered");
+  assert.ok(itemsOf(sim, seg).every(v => v === 0), "with nothing typed, 0s");
+  for (const c of codes("ab")) sim.inject(row, c);
+  for (let t = 0; t < 5; t++) sim.step();
+  const after = itemsOf(sim, seg).slice(n0);
+  assert.deepEqual(after.filter(v => v !== 0), codes("ab"), "the keys, in order, among the 0s");
+  assert.ok(!after.includes(POLL), "the poll's own value never comes out");
+  // Toggling is an edit (the sim restarts); setting it again is no change.
+  const rev = board.revision;
+  assert.equal(board.setWait(row, false), false);
+  assert.equal(board.revision, rev);
+  assert.ok(board.setWait(row, true));
+  assert.notEqual(board.revision, rev, "an edit");
+  // Copied with it off, it pastes off: explicit beats the default.
+  board.setWait(row, false);
+  const [e] = board.capture([row]);
+  assert.equal(e.wait, false);
+  const before = new Set([...Array(board.rows).keys()].filter(r => board.describe(r)?.td.name === "keyboard"));
+  assert.equal(board.placeEntries([e], [[x, y - 20]], { derive: false }).size, 1);
+  const pasted = [...Array(board.rows).keys()].filter(r => board.describe(r)?.td.name === "keyboard" && !before.has(r));
+  assert.equal(board.describe(pasted[0]).wait, false);
+});
+
+test("waiting, a poll is held unconsumed until a key comes", async () => {
+  const { board, row, x, y } = await rig(30);
+  const sim = new Sim(T, board);
+  for (let t = 0; t < 10; t++) sim.step();
+  assert.ok(sim.inHeld(row, 0), "the poll waits on the input");
+  assert.equal(sim.inValue(row, 0), POLL);
+  assert.equal(sim.inputsReady(sim.gates.find(g => g.row === row)), false, "starved until a key");
+  assert.equal(itemsOf(sim, runOf(sim, x + 2, y + 3)).length, 0);
+});
+
+test("an unfed keyboard is starved, whatever is typed", async () => {
+  for (const wait of [true, false]) {
+    const { board, row, x, y } = await rig(8, { feed: false, wait });
+    const sim = new Sim(T, board);
+    for (const c of codes("xyz")) assert.ok(sim.inject(row, c));
+    for (let t = 0; t < 20; t++) sim.step();
+    assert.equal(itemsOf(sim, runOf(sim, x + 2, y + 3)).length, 0, `wait ${wait}: nothing out`);
+    assert.equal(sim.keysWaiting(row), 3, "the keys stay queued");
+    assert.equal(sim.inputsReady(sim.gates.find(g => g.row === row)), false);
+  }
+});
+
+test("the wake list agrees with a full timeline on a polled keyboard", async () => {
+  const a = await rig(30, { wait: false }), b = await rig(30, { wait: false });
+  const sa = new Sim(T, a.board), sb = new Sim(T, b.board);
+  sb.setSleeping(false);
+  const text = codes("polled keys");
+  let k = 0;
+  for (let t = 0; t < 200; t++) {
+    if (t % 17 === 3 && k < text.length) { sa.inject(a.row, text[k]); sb.inject(b.row, text[k]); k++; }
+    sa.step(); sb.step();
+    assert.equal(stateLine(sa), stateLine(sb), `tick ${t}`);
+  }
 });

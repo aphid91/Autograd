@@ -9,7 +9,7 @@ import { readNpz, writeNpz } from "./npz.js";
 import { parseNotes } from "./notes.js";
 import { F_LAYER, BACKGROUND, parseLayers, serialiseLayers, adoptOrphans, byId } from "./layers.js";
 import { parseAudio } from "./audio-params.js";
-import { F_BTN_VALUE, F_BTN_MODE, BUTTON_DEFAULT_VALUE, modeOf } from "./button.js";
+import { F_BTN_VALUE, F_BTN_MODE, BUTTON_DEFAULT_VALUE, rawMode, rawWait, packMode } from "./button.js";
 
 export const FORMAT_VERSION = 1;
 
@@ -46,6 +46,12 @@ export function hasAsciiFlag(T, td) {
   return emitSlot(T, td) !== null || td?.name === "keyboard";
 }
 export function asciiDefault(td) { return td?.name === "keyboard"; }
+
+// Which machines carry the WAIT flag (button.js WAIT_BIT, in F_BTN_MODE):
+// the button and the keyboard. A fresh keyboard waits (it emits what is
+// typed, and nothing else); a fresh button does not (it answers every poll).
+export function hasWait(td) { return td?.name === "button" || td?.name === "keyboard"; }
+export function waitDefault(td) { return td?.name === "keyboard"; }
 
 export class Board {
   constructor(T, arrays) {
@@ -162,7 +168,7 @@ export class Board {
       const row = this.cellId(x);
       const es = emitSlot(this.T, this.T.types[(x >> C.TYPE_SHIFT) & C.TYPE_MASK]);
       if (es !== null) { f32[0] = this.field(row, es); mix(u32[0]); }
-      if (es === F_BTN_VALUE) mix(this.field(row, F_BTN_MODE));
+      if (hasWait(this.T.types[(x >> C.TYPE_SHIFT) & C.TYPE_MASK])) mix(this.field(row, F_BTN_MODE));
       if (g[i + 2] & C.SEED_BIT) { f32[0] = this.field(row, E.F_SEED_VALUE); mix(u32[0]); }
     }
     return h;
@@ -185,7 +191,9 @@ export class Board {
   // A Source's or a button's value (emitSlot()), else null.
   emitOf(row, td) { const es = emitSlot(this.T, td); return es === null ? null : this.field(row, es); }
   // A button's mode (button.js), else null.
-  modeOf(row, td) { return td?.name === "button" ? modeOf(this.field(row, F_BTN_MODE)) : null; }
+  modeOf(row, td) { return td?.name === "button" ? rawMode(this.field(row, F_BTN_MODE)) : null; }
+  // A button's or a keyboard's wait flag, else null.
+  waitOf(row, td) { return hasWait(td) ? rawWait(this.field(row, F_BTN_MODE)) : null; }
   setField(row, f, v) { this.entities[row * this.T.entity.STRIDE + f] = v; }
 
   // The entity row covering cell (x, y), or -1. Every cell of a multi-cell
@@ -215,6 +223,7 @@ export class Board {
       emit: this.emitOf(row, td),
       ascii: hasAsciiFlag(this.T, td) ? !!this.field(row, F_ASCII) : null,
       mode: this.modeOf(row, td),
+      wait: this.waitOf(row, td),
       seedOn: td.kind === "belt" ? !!this.field(row, E.F_SEED_ON) : null,
       seedValue: td.kind === "belt" ? this.field(row, E.F_SEED_VALUE) : null,
     };
@@ -366,7 +375,8 @@ export class Board {
   // Each cell's .y holds its offset within the PLACED footprint, which is
   // what Gameboard._stamp_footprint() writes and what the desktop renderer
   // un-places to find a port.
-  spawnStructure(type, origin, dir, flip, { emit = null, ascii = null, mode = null, derive = true, layer } = {}) {
+  // `wait` null: the type's default (waitDefault()).
+  spawnStructure(type, origin, dir, flip, { emit = null, ascii = null, mode = null, wait = null, derive = true, layer } = {}) {
     const E = this.T.entity, C = this.T.cell, S = E.STRIDE;
     const { o, blocked } = this.footprint(type, origin, dir, flip);
     if (blocked.length) return -1;
@@ -386,8 +396,9 @@ export class Board {
     if (hasAsciiFlag(this.T, this.T.types[type]) && (ascii ?? asciiDefault(this.T.types[type]))) this.setField(row, F_ASCII, 1);
     if (es !== null) {
       this.setField(row, es, emit ?? (es === F_BTN_VALUE ? BUTTON_DEFAULT_VALUE : 0));
-      if (es === F_BTN_VALUE) this.setField(row, F_BTN_MODE, modeOf(mode));
     }
+    const td = this.T.types[type];
+    if (hasWait(td)) this.setField(row, F_BTN_MODE, packMode(td.name === "button" ? mode : 0, wait ?? waitDefault(td)));
     this.tagLayer(row, layer);
     this.liveCount++;
     const wordX = (dir << C.DIR_SHIFT) | (type << C.TYPE_SHIFT) | (row << C.ID_SHIFT);
@@ -498,6 +509,7 @@ export class Board {
         emit: this.emitOf(r, td),
         ascii: hasAsciiFlag(this.T, td) && !!this.field(r, F_ASCII),
         mode: this.modeOf(r, td),
+        wait: this.waitOf(r, td),
         seed: td.kind === "belt" && this.field(r, E.F_SEED_ON) ? this.field(r, E.F_SEED_VALUE) : null,
         layer: this.field(r, F_LAYER) | 0,
       };
@@ -542,7 +554,7 @@ export class Board {
       // none (a copy being pasted) puts it on the current layer.
       if (t === C.TYPE_BELT) row = this.spawnBelt(x, y, e.dir, e.seed ?? null, e.layer);
       else if (t === C.TYPE_UNDER) row = this.spawn1(t, x, y, e.dir, { isExit: e.exit, layer: e.layer });
-      else row = this.spawnStructure(t, [x, y], e.dir, e.flip, { emit: e.emit, ascii: !!e.ascii, mode: e.mode ?? null, derive: false, layer: e.layer });
+      else row = this.spawnStructure(t, [x, y], e.dir, e.flip, { emit: e.emit, ascii: !!e.ascii, mode: e.mode ?? null, wait: e.wait ?? null, derive: false, layer: e.layer });
       rows.set(i, row);
     });
     const E = this.T.entity;
@@ -644,8 +656,21 @@ export class Board {
   // and a fresh start is what tells the worker.
   setButtonMode(row, mode) {
     if (this.T.types[this.field(row, this.T.entity.F_TYPE) | 0]?.name !== "button") return;
-    this.setField(row, F_BTN_MODE, modeOf(mode));
+    this.setField(row, F_BTN_MODE, packMode(mode, rawWait(this.field(row, F_BTN_MODE))));
     this.derive();
+  }
+
+  // A button's or a keyboard's wait flag (button.js WAIT_BIT). An edit, like
+  // the mode beside it: the sim reads it. Setting what it already has is no
+  // change and does not restart the simulation.
+  setWait(row, on) {
+    const td = this.T.types[this.field(row, this.T.entity.F_TYPE) | 0];
+    if (!hasWait(td)) return false;
+    const raw = this.field(row, F_BTN_MODE);
+    if (rawWait(raw) === !!on) return false;
+    this.setField(row, F_BTN_MODE, packMode(td.name === "button" ? rawMode(raw) : 0, !!on));
+    this.derive();
+    return true;
   }
 
   // An ASCII source is an ordinary Source that draws its value as a

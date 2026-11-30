@@ -26,11 +26,11 @@ const V = 7;
 // cpu.npz with a button in a free strip. A Source two belts to its west
 // polls it every tick (its east port feeds the button's input); `len` belts
 // east of the button take its answers to a dangling end.
-async function rig(mode = BTN_EVENT, len = 140) {
+async function rig(mode = BTN_EVENT, len = 140, wait = false) {
   const board = await Board.fromNpz(T, buf(readFileSync(join(root, "cpu.npz"))));
   const x = 300, y = 440;
   for (let dx = -4; dx < 3 + len; dx++) for (let dy = 0; dy < 3; dy++) assert.ok(board.isFree(x + dx, y + dy), "the corner is free");
-  const row = board.spawnStructure(BUTTON_TYPE, [x, y], 0, false, { emit: V, mode, derive: false });
+  const row = board.spawnStructure(BUTTON_TYPE, [x, y], 0, false, { emit: V, mode, wait, derive: false });
   assert.ok(row > 0);
   const src = board.spawnStructure(SOURCE, [x - 4, y + 1], 0, false, { emit: 99, derive: false });
   assert.ok(src > 0);
@@ -207,4 +207,81 @@ test("presses sent to the worker reach the mirror as pressed into a reference", 
   mirror.press(a.row, 1);
   send({ ...exportFull(mirror), epoch: ++epoch });
   assert.equal(host.sim.buttons.get(a.row).ev, 1, "a full state carries the button");
+});
+
+// Wait (button.js WAIT_BIT, beside the mode in slot 26): a poll is not
+// answered with 0 but waits, unconsumed, until the button is on.
+test("wait: off for a fresh button; stored beside the mode, each kept by the other's setter", async () => {
+  const { board, row } = await rig(BTN_TOGGLE, 4, true);
+  assert.equal(board.describe(row).wait, true);
+  assert.equal(board.describe(row).mode, BTN_TOGGLE, "Toggle + wait is still Toggle");
+  board.setButtonMode(row, BTN_HOLD);
+  assert.deepEqual([board.describe(row).mode, board.describe(row).wait], [BTN_HOLD, true], "the mode keeps the wait");
+  assert.ok(board.setWait(row, false));
+  assert.deepEqual([board.describe(row).mode, board.describe(row).wait], [BTN_HOLD, false], "the wait keeps the mode");
+  const [e] = board.capture([row]);
+  assert.deepEqual([e.mode, e.wait], [BTN_HOLD, false]);
+  const fresh = await rig(BTN_EVENT, 4);
+  assert.equal(fresh.board.describe(fresh.row).wait, false, "a fresh button answers every poll");
+  assert.equal(board.setWait(board.structs.find(s => s.emit !== null && s.row !== row).row, true), false, "only a button or keyboard waits");
+});
+
+test("wait + event: a tap arms it, and it fires once per tap, never 0", async () => {
+  const r = await rig(BTN_EVENT, 140, true);
+  const sim = new Sim(T, r.board);
+  for (let t = 0; t < 10; t++) sim.step();
+  assert.equal(out(sim, r).length, 0, "unpressed, nothing");
+  assert.ok(sim.inHeld(r.row, 0), "the poll waits on the input");
+  tap(sim, r.row); tap(sim, r.row);
+  for (let t = 0; t < 10; t++) sim.step();
+  assert.deepEqual(out(sim, r), [V, V], "one per tap");
+  tap(sim, r.row);
+  for (let t = 0; t < 10; t++) sim.step();
+  assert.deepEqual(out(sim, r), [V, V, V]);
+});
+
+test("wait + hold: it fires only while held", async () => {
+  const r = await rig(BTN_HOLD, 140, true);
+  const sim = new Sim(T, r.board);
+  for (let t = 0; t < 10; t++) sim.step();
+  assert.equal(out(sim, r).length, 0);
+  sim.press(r.row, 1);
+  for (let t = 0; t < 6; t++) sim.step();
+  sim.press(r.row, -1);
+  const n = out(sim, r).length;
+  assert.ok(n >= 5, "a poll a tick while held");
+  for (let t = 0; t < 10; t++) sim.step();
+  assert.equal(out(sim, r).length, n, "nothing once let go");
+  assert.ok(out(sim, r).every(v => v === V));
+});
+
+test("wait + toggle: it fires only while toggled on", async () => {
+  const r = await rig(BTN_TOGGLE, 140, true);
+  const sim = new Sim(T, r.board);
+  for (let t = 0; t < 10; t++) sim.step();
+  assert.equal(out(sim, r).length, 0, "off: nothing");
+  tap(sim, r.row);
+  for (let t = 0; t < 6; t++) sim.step();
+  tap(sim, r.row);
+  const n = out(sim, r).length;
+  assert.ok(n >= 5);
+  for (let t = 0; t < 10; t++) sim.step();
+  assert.equal(out(sim, r).length, n, "toggled off: nothing");
+  assert.ok(out(sim, r).every(v => v === V));
+});
+
+test("the wake list: a waiting button asleep on its poll wakes on a press", async () => {
+  for (const mode of [BTN_EVENT, BTN_HOLD, BTN_TOGGLE]) {
+    const a = await rig(mode, 20, true), b = await rig(mode, 20, true);
+    const sa = new Sim(T, a.board), sb = new Sim(T, b.board);
+    sb.setSleeping(false);
+    for (let t = 0; t < 200; t++) {
+      // Long quiet stretches first, so the waiting button falls asleep.
+      if (t % 29 === 13) { sa.press(a.row, 1); sb.press(b.row, 1); }
+      if (t % 29 === 17) { sa.press(a.row, -1); sb.press(b.row, -1); }
+      sa.step(); sb.step();
+      assert.equal(stateLine(sa), stateLine(sb), `mode ${mode}, tick ${t}`);
+    }
+    assert.ok(count(out(sa, a), V) > 0, `mode ${mode}: it fired`);
+  }
 });

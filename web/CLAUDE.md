@@ -817,8 +817,9 @@ tables, the file parser, `a*x+b`), tested in `tests/indexer.test.mjs`.
   sheet's **ASCII** box (named for what is indexed: Sources, buttons or
   both) covers them too. A **mode** button beside it sets every indexed
   button's mode at once, cycling Event, Hold, Toggle; it starts at their
-  shared mode, or **Mixed** (each keeps its own) until tapped. Fresh on
-  each opening, like the ASCII box.
+  shared mode, or **Mixed** (each keeps its own) until tapped. A **Wait**
+  box under it does the same for their wait flag (indeterminate while
+  mixed). Both fresh on each opening, like the ASCII box.
 - **Position has three switches** on the bar while it is the order:
   **Transpose** (up each column, columns left to right), **Reverse X**
   and **Reverse Y**. Together they reach all eight ways a rectangle can be
@@ -1061,23 +1062,32 @@ board, the picker, the index preview and the keyboard; tested in
 ### The keyboard
 
 **Keyboard** ([keyboard.js](keyboard.js)) is a second web-only machine: 5×3,
-beige, one output in the middle of a long side (authored on the north face
-of the middle top cell; flip is not offered, since it would only do what a
-half turn does). It is the first thing on the board the player talks to
-**while the simulation runs**. Tap it in the Hand and the device's keyboard
-comes up; each key press is one ASCII code (`ascii.js keyCode()`: Enter is
-10, Backspace 8, Delete 127, Tab 9, Escape 27, ctrl+letter its control code;
-keys with no code, like the arrows, nothing). It emits them in order, one
-per tick at most, holding the rest under back pressure.
+beige, one output in the middle of a long side and one **input** straight
+across on the other (authored on the north face of the middle top cell and
+the south face of the middle bottom one; flip is not offered, since it
+would only do what a half turn does). It is the first thing on the board
+the player talks to **while the simulation runs**. Tap it in the Hand and
+the device's keyboard comes up; each key press is one ASCII code
+(`ascii.js keyCode()`: Enter is 10, Backspace 8, Delete 127, Tab 9, Escape
+27, ctrl+letter its control code; keys with no code, like the arrows,
+nothing). It answers **polls** with them, in order, holding the rest under
+back pressure.
 
 - **A new type id, 13**, so a save holding one is **web-only**: the desktop
   does not know the id (accepted). `installWebTypes()` ([webtypes.js](webtypes.js))
   installs the web-only machines (Pixel, Keyboard, and Button), wherever types.json
   is loaded.
-- **To the engine it is a generator** -- no inputs, one output, a constant
-  -- whose constant is the head of its queue, and which is not ready
-  (`inputsReady()`) with nothing queued, so gate status colours call an idle
-  keyboard starved. `Sim.keys` is the queues (row -> codes, at most
+- **To the engine it is a button whose events are the keys**: a token on
+  its input is consumed and answered with one token out, the head of its
+  queue (taken by that poll). With **Wait** on -- the default for a fresh
+  keyboard -- a poll waits on the input, unconsumed, until a key is queued
+  (`inputsReady()`), so a keyboard fed by a Source emits exactly what is
+  typed, one per tick at most. With Wait off it is a **polled keyboard**:
+  every poll is answered, 0 with nothing queued, as an off button answers.
+  **An unfed input starves it**, like any gate -- there is no generator
+  fallback, so a keyboard from a save made before the input existed does
+  nothing until something feeds it (accepted: put a Source under it).
+  Gate status colours call it starved while it waits. `Sim.keys` is the queues (row -> codes, at most
   `KEY_QUEUE_MAX`, 256); `Sim.inject(row, code)` queues one and `touch()`es
   the row, since a sleeping gate reads nothing and would never notice
   (mutation-tested: without the touch the wake-list test fails).
@@ -1135,8 +1145,16 @@ per tick at most, holding the rest under back pressure.
   (`entry.ascii`, explicit, so a copied Number keyboard pastes as Number).
   Toggling is not an edit, and the keys are unchanged. The body stays beige:
   only a Source turns lime.
+- **Wait** is the button's flag (see "The button"): the same bit in slot
+  26, a **Wait** box on the Hand's bar and on the placing bar (`tool.wait`;
+  `toolWait()` in tools.js, null meaning the type's default). Changing it
+  is an edit. A keyboard has no mode, so the bit is all slot 26 holds.
 
-`tests/keyboard.test.mjs`: the type's geometry at every facing; typed codes
+`tests/keyboard.test.mjs`: the type's geometry at every facing (the input
+across from the output); wait on by default, a waiting poll held
+unconsumed, a polled keyboard answering 0s with the keys among them and
+never the poll's own value, an unfed keyboard starved either way, Wait an
+edit that survives a copy; typed codes
 come out in order, one a tick, and nothing without a key; back pressure
 holds the rest (nothing lost or made); a sleeping and a full timeline agree
 tick for tick with keys typed mid-run after quiet stretches; a forecast
@@ -1177,6 +1195,20 @@ consumed and answered with one token out -- the value while the button is
   poll with one waiting takes it and answers the value. **Hold** -- the
   value while any finger is on it. **Toggle** -- each arrival flips it. The
   queue count is deliberately not shown anywhere.
+- **Wait** (a box beside the mode, off for a fresh button): the button
+  never answers 0. A poll waits on the input, **unconsumed**, until the
+  button is on (`buttonOn()`) -- for Event a tap arms it and the poll it
+  answers takes the arm, for Hold it fires only while a finger is on it,
+  for Toggle only while toggled on. One rule in `inputsReady()`, shared
+  with the keyboard. Stored as a bit (`WAIT_BIT`, 4) beside the mode in
+  slot 26, so no new slot: **read the slot only through `rawMode()` /
+  `rawWait()`** (button.js), since `modeOf()` reads any unknown number as
+  Event and would make Toggle+wait an Event button -- mutation-tested.
+  `setButtonMode()` keeps the bit and `setWait()` keeps the mode; both are
+  edits. A quick tap between two ticks never fires a Hold+wait button, by
+  definition. **A press now wakes a waiting button** (`touch()`), since it
+  may be asleep holding its poll -- mutation-tested: without it the wake
+  list's differential test diverges.
 - **Row slots**: the value in **25** and the mode in **26** (a belt's seed
   value; the desktop's sleep flag -- nothing reads either on a machine
   here), the ASCII flag in **24** as on a Source. **Not `F_EMIT`**: on a
@@ -1192,8 +1224,9 @@ consumed and answered with one token out -- the value while the button is
   the keyboards' queues (the same `Tracker.keys` flag), and a forecast never
   takes an event. A press goes to the worker as a `press` message carrying
   the board's revision (a stale one is dropped), or into the mirror while
-  this thread ticks or the clock is paused. Pressing needs no wake: a button
-  acts only when polled, and a poll's arrival wakes it.
+  this thread ticks or the clock is paused. Pressing a button that does not
+  wait needs no wake: it acts only when polled, and a poll's arrival wakes
+  it (a waiting one is woken: see Wait above).
 - **Drawn sunk**: a strong dark shadow over the whole cap, whatever the
   status colour, while a finger is on it or it is toggled on
   (`Sim.buttonLit()`, read from the mirror, so a press made while the
@@ -1209,16 +1242,18 @@ consumed and answered with one token out -- the value while the button is
   buttons are exempt).
 - **It clicks** -- see "Button clicks" under Audio: one sound when a finger
   lands on it, another when it leaves.
-- The Hand's bar: the value swatches and box, **Number/ASCII**, and the
-  **mode** button (tap for the next). The placing bar has the same three for
-  the tool (`tool.mode`).
+- The Hand's bar: the value swatches and box, **Number/ASCII**, the
+  **mode** button (tap for the next) and the **Wait** box. The placing bar
+  has the same four for the tool (`tool.mode`, `tool.wait`).
 - **Resizing** is specced, not built: [resizable_buttons.md](resizable_buttons.md).
 
 `tests/button.test.mjs`: the geometry at every facing; value, mode and flag
-in the row and through a capture; each mode's answers poll by poll, the
+in the row and through a capture; wait stored beside the mode, each kept by
+the other's setter; each mode with wait firing only when armed and never
+answering 0; each mode's answers poll by poll, the
 event cap; a forecast keeps the event, a clone owns its state, Reset and an
 edit forget; a sleeping and a full timeline agree with presses mid-run in
-every mode; presses sent to a ticking worker reach the mirror exactly as a
+every mode, with and without wait; presses sent to a ticking worker reach the mirror exactly as a
 reference pressed directly, a stale press is dropped, a full state carries
 the state back. Mutation-tested: the forecast taking an event, and the
 delta dropping the buttons, each fail it. Checked in Chromium with Pixel 7
@@ -3084,7 +3119,7 @@ largest JS span left.
 | `viewpresets.js` | view presets: a presentation view (View, colours, Dev, layers) under a name, in the browser and as `.json` files |
 | `audio-bake.js` | baking: a stretch of ticks rendered offline, and the WAV writer; loaded on demand |
 | `pixel.js` | the Pixel machine (web-only, in Sink's id), its screen, and the overlay's drawing |
-| `keyboard.js` | the Keyboard machine (web-only, type id 13): a generator that emits what is typed |
+| `keyboard.js` | the Keyboard machine (web-only, type id 13): answers polls with what is typed |
 | `audio-keys.js` | the buttons' press and release clicks |
 | `button.js` | the Button machine (web-only, type id 14): answers each poll with its value while pressed, by mode |
 | `webtypes.js` | `installWebTypes()`: Pixel and Keyboard into a loaded types.json |

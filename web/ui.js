@@ -9,7 +9,7 @@
 
 import { icon } from "./icons.js";
 import { RATE_MAX, RATE_MIN, RATE_PRESETS } from "./sim.js";
-import { CW, CCW, canFlip, catalog, isKnown, labelFor, sameTool, stampArt, toolArt, toolValue } from "./tools.js";
+import { CW, CCW, canFlip, catalog, isKnown, labelFor, sameTool, stampArt, toolArt, toolValue, hasWaitTool, toolWait } from "./tools.js";
 import { copyStamp, mirrored, rotated } from "./stamp.js";
 import { TABLES, TABLE_NAMES, parseTable, loadRecentFiles, saveRecentFiles, pushRecentFile } from "./indexer.js";
 import { assemble, asciiCodes } from "./hack.js";
@@ -683,6 +683,8 @@ export class Shell {
     // The buttons' mode cycle (button.js): null until touched, meaning each
     // keeps its own; else every indexed button is set to that mode.
     st.buttonMode = null;
+    // ... and their Wait box: null (each keeps its own) until touched.
+    st.buttonWait = null;
     const srcRow = m.querySelector("#index-src");
     const tables = m.querySelector("#index-tables"), extra = m.querySelector("#index-extra");
     const ain = m.querySelector("#index-a"), bin = m.querySelector("#index-b");
@@ -704,9 +706,9 @@ export class Shell {
     const opts = () => {
       if (st.kind === "hack") {
         const h = hackWords();
-        return { kind: "hack", ascii: st.ascii, file: h.words || null, hackError: h.error || null, hackName: st.hack, a: 1, b: 0, asciiSources: st.asciiSources, buttonMode: st.buttonMode };
+        return { kind: "hack", ascii: st.ascii, file: h.words || null, hackError: h.error || null, hackName: st.hack, a: 1, b: 0, asciiSources: st.asciiSources, buttonMode: st.buttonMode, buttonWait: st.buttonWait };
       }
-      return { kind: st.kind, file: st.file, seed: st.seed, a: num(ain, 1), b: num(bin, 0), asciiSources: st.asciiSources, buttonMode: st.buttonMode };
+      return { kind: st.kind, file: st.file, seed: st.seed, a: num(ain, 1), b: num(bin, 0), asciiSources: st.asciiSources, buttonMode: st.buttonMode, buttonWait: st.buttonWait };
     };
     const refresh = () => {
       tables.replaceChildren(...TABLES.map(k => {
@@ -849,6 +851,24 @@ export class Shell {
         line.className = "idx-line";
         line.append(b, note);
         srcRow.append(line);
+        // Wait, all at once: a checkbox, indeterminate while they differ.
+        const wlab = document.createElement("label");
+        wlab.className = "idx-check";
+        const wbox = document.createElement("input");
+        wbox.type = "checkbox";
+        const w = st.buttonWait ?? btn.wait;
+        wbox.checked = !!w;
+        wbox.indeterminate = w === null;
+        wbox.onchange = () => { st.buttonWait = wbox.checked; refresh(); };
+        wlab.append(wbox, " Wait");
+        const wnote = document.createElement("span");
+        wnote.className = "idx-note";
+        wnote.textContent = w === null ? `${btn.n} button${btn.n === 1 ? "" : "s"}, mixed: each keeps its own`
+          : w ? "fire only when pressed" : "answer every poll (0 when off)";
+        const wline = document.createElement("div");
+        wline.className = "idx-line";
+        wline.append(wlab, wnote);
+        srcRow.append(wline);
       }
       apply.disabled = !!res.error || !res.n;
       apply.textContent = res.n ? `Apply to ${res.n}` : "Apply";
@@ -951,6 +971,9 @@ export class Shell {
     btn("place-cw", "", icon("rotCw"), "Right", () => this.turn(CW));
     row.append(this.forceButton(this.state.planning.force));
     const tool = this.heldTool;
+    const flipWait = () => { tool.wait = !toolWait(tool); this.changed(); };
+    // A keyboard has no number to pick: only its Wait box.
+    if (hasWaitTool(tool) && tool.type === "keyboard") row.append(this.waitButton(toolWait(tool), flipWait, "keyboard"));
     const ascii = !!tool?.ascii;
     const values = ascii ? this.asciiRecent : this.state.planning.values;
     if (!this.state.planning.values || !tool) return;
@@ -963,6 +986,7 @@ export class Shell {
       const isButton = tool.type === "button";
       row.append(this.convertButton(ascii, () => { if (ascii) delete tool.ascii; else tool.ascii = true; this.changed(); }, isButton));
       if (isButton) row.append(this.modeButton(modeOf(tool.mode), () => { tool.mode = nextMode(tool.mode); this.changed(); }));
+      if (isButton) row.append(this.waitButton(toolWait(tool), flipWait));
     }
   }
 
@@ -1004,6 +1028,23 @@ export class Shell {
     const art = ["•", "▁", "⏻"][mode] ?? "•";
     b.innerHTML = `<span class="conv-art">${art}</span><span>${BUTTON_MODE_NAMES[mode] ?? "Event"}</span>`;
     b.title = "Interaction mode: Event (each press queues one value), Hold (the value while touched), Toggle (each press switches it on or off). Tap for the next.";
+    b.addEventListener("click", fn);
+    return b;
+  }
+
+  // Wait (button.js WAIT_BIT), a checkbox on the bar: on, a poll waits for
+  // a press (a button) or a key (a keyboard) instead of being answered
+  // with 0. Names the state it is in; a tap switches.
+  waitButton(on, fn, what = "button") {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = `b planbtn compact waitbtn${on ? " on" : ""}`;
+    b.setAttribute("role", "checkbox");
+    b.setAttribute("aria-checked", String(!!on));
+    b.innerHTML = `<span class="conv-art">${on ? "☑" : "☐"}</span><span>Wait</span>`;
+    b.title = what === "keyboard"
+      ? (on ? "Wait: a poll waits for a key (tap: answer every poll, 0 with nothing typed)" : "Polled: every poll is answered, 0 with nothing typed (tap: wait for a key)")
+      : (on ? "Wait: a poll waits until the button is on (tap: answer every poll, 0 when off)" : "Every poll is answered, 0 when off (tap: wait until the button is on)");
     b.addEventListener("click", fn);
     return b;
   }
@@ -1116,6 +1157,7 @@ export class Shell {
     if (iv.kind === "emit") row.append(this.convertButton(ascii, () => this.cb.onConvertSource?.(), iv.mode !== null && iv.mode !== undefined));
     // A button (button.js): its mode, cycled.
     if (iv.mode !== null && iv.mode !== undefined) row.append(this.modeButton(iv.mode, () => this.cb.onButtonMode?.()));
+    if (iv.wait !== null && iv.wait !== undefined) row.append(this.waitButton(iv.wait, () => this.cb.onWait?.()));
   }
 
   // A keyboard in the Hand: whether it has the keys, a button to raise the
@@ -1135,7 +1177,8 @@ export class Shell {
     info.textContent = `${last}${iv.waiting} waiting`;
     // Number / ASCII: how the board shows values while this keyboard is
     // inspected (main.js asciiChars()); the keys are unchanged.
-    row.append(b, info, this.convertButton(!!iv.ascii, () => this.cb.onConvertSource?.(), "keyboard"));
+    row.append(b, info, this.convertButton(!!iv.ascii, () => this.cb.onConvertSource?.(), "keyboard"),
+      this.waitButton(!!iv.wait, () => this.cb.onWait?.(), "keyboard"));
   }
 
   setInspectValue(iv) {

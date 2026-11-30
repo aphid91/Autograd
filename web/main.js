@@ -18,7 +18,7 @@ import { Shell } from "./ui.js";
 import { Panel, STATUS_COLOUR_DEFAULTS } from "./panel.js";
 import { ROUTE_NAMES, ROUTE_H_FIRST, ROUTE_V_FIRST, chooseRoute, planRun, routeWorks, turnTip } from "./planner.js";
 import { originFor } from "./placer.js";
-import { VALUE_CHOICES, hasValue, toolValue } from "./tools.js";
+import { VALUE_CHOICES, hasValue, toolValue, toolWait } from "./tools.js";
 import { makeStamp, mirrored, noteTouches, reversedGate, rotated, shiftNote, stampCells, subset } from "./stamp.js";
 import { emitMask, emitsWith, stampGhost } from "./ghost.js";
 import { traceRun } from "./segtrace.js";
@@ -2216,8 +2216,8 @@ function liveText(row) {
       }
       lines.push(`out  ${outs.join("   ")}`);
     }
-    if (g.sim.keyboard) lines.push(`typed, waiting  ${sim.keysWaiting(row)}`);
-    if (g.sim.button) lines.push(`mode  ${BUTTON_MODE_NAMES[info.mode] ?? "?"}   ${sim.buttonOn(row) ? "on" : "off"}`);
+    if (g.sim.keyboard) lines.push(`typed, waiting  ${sim.keysWaiting(row)}${info.wait ? "   waits" : "   polled"}`);
+    if (g.sim.button) lines.push(`mode  ${BUTTON_MODE_NAMES[info.mode] ?? "?"}${info.wait ? " + wait" : ""}   ${sim.buttonOn(row) ? "on" : "off"}`);
     lines.push(`tick ${sim.tick}`);
     return lines.join("\n");
   }
@@ -2337,8 +2337,8 @@ function handValueOf(row) {
   const info = board?.describe(row);
   // An inactive layer's entities can be inspected but not edited.
   if (!info || !pickable(row)) return null;
-  if (info.emit !== null) return { kind: "emit", ascii: info.ascii, values: VALUE_CHOICES, current: info.emit, mode: info.mode };
-  if (info.td.class === "Keyboard") return { kind: "keyboard", ascii: info.ascii, waiting: sim?.keysWaiting(row) ?? 0, last: lastKey, typing: !!capture?.active };
+  if (info.emit !== null) return { kind: "emit", ascii: info.ascii, values: VALUE_CHOICES, current: info.emit, mode: info.mode, wait: info.wait };
+  if (info.td.class === "Keyboard") return { kind: "keyboard", ascii: info.ascii, wait: info.wait, waiting: sim?.keysWaiting(row) ?? 0, last: lastKey, typing: !!capture?.active };
   if (info.seedOn !== null) return { kind: "seed", values: VALUE_CHOICES, current: info.seedOn ? info.seedValue : null };
   return null;
 }
@@ -2363,6 +2363,15 @@ function cycleButtonMode() {
   const info = board?.describe(inspectRow);
   if (!info || info.mode === null || !pickable(inspectRow)) return;
   board.setButtonMode(inspectRow, nextMode(info.mode));
+  syncInspect();
+}
+
+// The Hand's Wait box on a button or a keyboard (button.js WAIT_BIT): an
+// edit, like the mode.
+function toggleWait() {
+  const info = board?.describe(inspectRow);
+  if (!info || info.wait === null || !pickable(inspectRow)) return;
+  board.setWait(inspectRow, !info.wait);
   syncInspect();
 }
 
@@ -2631,7 +2640,9 @@ function indexPreview(o) {
   // mixed) -- what the sheet's mode cycle starts from.
   const btns = list.filter(({ e }) => e.type === "button");
   const modes = new Set(btns.map(({ e }) => e.mode ?? 0));
-  const buttons = { n: btns.length, mode: modes.size === 1 ? [...modes][0] : null };
+  const waits = new Set(btns.map(({ e }) => !!e.wait));
+  const buttons = { n: btns.length, mode: modes.size === 1 ? [...modes][0] : null,
+                    wait: waits.size === 1 ? [...waits][0] : null };
   const asciiOut = o.asciiSources ?? (sources.ascii && !sources.mixed);
   // ASCII: each code with the character it is, so the stream can be read.
   const stream = o.kind === "hack" && o.ascii;
@@ -2698,6 +2709,8 @@ function indexApply(o) {
       else if (o.asciiSources === false) delete entry.ascii;
       // The mode cycle: every indexed button set to it (null: each keeps).
       if (e.type === "button" && o.buttonMode !== null && o.buttonMode !== undefined) entry.mode = o.buttonMode;
+      // The Wait box: every indexed button set to it (null: each keeps).
+      if (e.type === "button" && o.buttonWait !== null && o.buttonWait !== undefined) entry.wait = o.buttonWait;
     }
     else entry.seed = v;                 // null: no seed
   });
@@ -3129,7 +3142,7 @@ function placementAt(tool, origin) {
   const o = T.types[type].orient[`${dir}${flip ? 1 : 0}`];
   const { blocked } = board.footprint(type, origin, dir, flip);
   return { tool, kind: "structure", type, origin, dir, flip, w: o.w, h: o.h, o,
-           value: toolValue(tool), ascii: tool.ascii ?? null, mode: tool.mode ?? null, blocked };
+           value: toolValue(tool), ascii: tool.ascii ?? null, mode: tool.mode ?? null, wait: toolWait(tool), blocked };
 }
 
 function placeGhost(pl) {
@@ -3226,7 +3239,7 @@ function placeOne(pl, original) {
   if (placementCells(pl).some(([x, y]) => !board.isFree(x, y))) return false;
   const [x, y] = pl.origin;
   if (pl.kind === "rawbelt") board.spawnBelt(x, y, pl.dir, pl.value);
-  else board.spawnStructure(pl.type, pl.origin, pl.dir, pl.flip, { emit: pl.value, ascii: pl.ascii, mode: pl.mode, derive: false });
+  else board.spawnStructure(pl.type, pl.origin, pl.dir, pl.flip, { emit: pl.value, ascii: pl.ascii, mode: pl.mode, wait: pl.wait, derive: false });
   return true;
 }
 
@@ -4165,6 +4178,7 @@ async function init() {
     onInspectValue: (v) => setInspectValue(v),
     onConvertSource: () => convertSource(),
     onButtonMode: () => cycleButtonMode(),
+    onWait: () => toggleWait(),
     onKeyboardFocus: () => { if (isKeyboard(inspectRow)) { keycap().start(); syncInspect(); } },
     onPlanRoute: () => {
       run.route = ROUTES[(ROUTES.indexOf(run.route) + 1) % ROUTES.length];

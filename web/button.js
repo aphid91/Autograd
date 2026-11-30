@@ -11,6 +11,10 @@
 //   HOLD    a poll answers the value while a finger is on the button.
 //   TOGGLE  each press flips it; a poll answers the value while it is on.
 //
+// With WAIT on (a flag beside the mode, WAIT_BIT), a poll is not answered
+// with 0: it waits, unconsumed, until the button is on, and is then
+// answered with the value (and, in Event mode, takes the event).
+//
 // A "press" is a finger arriving on the button while a button is inspected
 // in the Hand -- a tap, a hold, or a drag from another button sliding onto
 // this one (main.js pressHooks). The events, the toggle and the fingers
@@ -25,7 +29,7 @@
 //
 // Its type id is new (BUTTON_TYPE), so a save holding one is web-only.
 //
-// Row slots: the value in 25 and the mode in 26 (a belt's seed value and
+// Row slots: the value in 25 and the mode (with the wait bit) in 26 (a belt's seed value and
 // the desktop's sleep flag -- nothing reads either on a machine here), the
 // ASCII flag in 24 as on a Source (board.js F_ASCII). Not F_EMIT: on a
 // Source that is a dead input slot, but the button's input is live there.
@@ -54,6 +58,19 @@ export const BUTTON_DEFAULT_VALUE = 1;
 
 export const modeOf = (m) => (BUTTON_MODES.includes(m) ? m : BTN_EVENT);
 export const nextMode = (m) => BUTTON_MODES[(BUTTON_MODES.indexOf(modeOf(m)) + 1) % BUTTON_MODES.length];
+
+// WAIT: the button (or keyboard) does not fire until it is ARMED -- a poll
+// waits on its input, unconsumed, rather than being answered with 0. Armed
+// is "on" (buttonOn()): an Event button with an event queued, a Hold
+// button with a finger on it, a Toggle button toggled on; a keyboard with a
+// key queued. Stored as a bit beside the mode in F_BTN_MODE (the mode is
+// 0..2), so a row needs no new slot; on a keyboard, whose slot 26 holds no
+// mode, the bit is all there is. Every read of the slot goes through these
+// two -- modeOf() alone would read Toggle+wait (6) as Event.
+export const WAIT_BIT = 4;
+export const rawMode = (raw) => modeOf((raw | 0) & 3);
+export const rawWait = (raw) => !!((raw | 0) & WAIT_BIT);
+export const packMode = (mode, wait) => modeOf(mode) | (wait ? WAIT_BIT : 0);
 
 export function installButton(T) {
   if (T.types[BUTTON_TYPE]) {
