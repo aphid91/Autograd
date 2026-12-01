@@ -967,8 +967,13 @@ stamps naming "sink" resolve through `T.aliases` (`typeByName()`).
   `g` is the square's height, centred -- not the font's declared cell,
   whose metrics vary by browser and pushed glyphs up out of the square on
   a phone;
-  32 draws an empty square; every other code draws the ordinary square at
-  that same fractional value. V of exactly 1 is still a plain full square.
+  32 draws an empty square; the control codes 1..31 and DEL draw what a
+  key or an ASCII source shows for them (`glyphOf()`: `↵ ⇥ ⌫ ⏎ ⎋` for
+  newline, tab, backspace, return and escape, the Unicode control pictures
+  for the rest -- code 0 is unreachable, since V must exceed 1), so a
+  streamed `\n` or backspace is visible; codes past 127 draw the ordinary
+  square at that same fractional value. V of exactly 1 is still a plain
+  full square.
   **View > pixel text on black** puts a black square behind a character
   (and behind a space); off, the board shows through. The glyph is drawn
   at a fixed 100px font and scaled into place, since canvas text a few
@@ -3210,6 +3215,7 @@ largest JS span left.
 | `notes.js` | labels: the desktop's text-box records, hit-testing, wrapping, fitting a box to its text |
 | `indexer.js` | indexing: the orders, the value tables, the file parser, a·x+b |
 | `hack.js` | the Hack assembler and its `#define` preprocessor (pure) |
+| `roms/comp-lut.txt` | a disassembly ROM for indexing's Hack… ASCII stream: the 18 comp mnemonics, 3 characters each, at address `c1 c2 c3 c4 (c5 and not c6)` (32 slots, blanks unused) |
 | `hackstore.js` | saved Hack programs and the editor's draft, in localStorage |
 | `assembler.js` | the full-screen Hack editor |
 | `toast.js` | a brief message that fades by itself |

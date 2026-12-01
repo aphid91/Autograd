@@ -17,6 +17,8 @@
 // Z its size. A V above 1 is a character instead (see pixelOf()). While View > pixel overlay is above 0, each fire records them
 // on the Screen; at 0 a fire does nothing beyond consuming its inputs.
 
+import { glyphOf } from "./ascii.js";
+
 export const PIXEL_TYPE = 6;   // Sink's id
 
 // [lx, ly, face] at facing +X, unflipped; port index = channel (H S V Z).
@@ -68,7 +70,11 @@ export function installPixel(T) {
 // part the value -- except that a fractional part of exactly 0 means full
 // value, so 55 is a full-brightness '7' and 55.5 a half-brightness one.
 // The printable codes 33..126 draw their character and 32 an empty space;
-// any other code draws the ordinary square, at the same fractional value.
+// the control codes (1..31; 0 cannot be reached, since V must exceed 1) and
+// DEL draw what a key or an ASCII source shows for them (ascii.js glyphOf():
+// the arrows on the keys for newline, tab, backspace, return and escape,
+// the Unicode control pictures for the rest); any other code -- past 127 --
+// draws the ordinary square, at the same fractional value.
 // `ch` is the character to draw, or null for the square.
 export function pixelOf(values) {
   const n = (x) => (x === null || x === undefined || x !== x ? 0 : x);
@@ -78,6 +84,7 @@ export function pixelOf(values) {
     const code = Math.floor(raw), f = raw - code;
     v = f === 0 ? 1 : f;
     if (code >= 32 && code <= 126) ch = String.fromCharCode(code);
+    else if (code <= 127) ch = glyphOf(code);
   }
   return {
     h: ((h % 1) + 1) % 1,

@@ -74,10 +74,14 @@ test("V above 1 is an ASCII code; its fractional part is the value, 0 meaning fu
   assert.deepEqual(V(55.25), ["7", 0.25], "the fractional part is the value itself, not 1 - it");
   assert.deepEqual(V(33), ["!", 1]); assert.deepEqual(V(126.75), ["~", 0.75]);
   assert.deepEqual(V(32), [" ", 1], "a space is printable: an empty square");
-  // Non-printable codes are the square, with the same value rule.
-  assert.deepEqual(V(1.5), [null, 0.5]);
-  assert.deepEqual(V(10), [null, 1]);
-  assert.deepEqual(V(127.25), [null, 0.25]);
+  // Control codes and DEL draw what a key shows for them, with the same value rule.
+  assert.deepEqual(V(8), ["⌫", 1], "backspace: the arrow on its key");
+  assert.deepEqual(V(10.5), ["↵", 0.5], "newline: the return arrow");
+  assert.deepEqual(V(9), ["⇥", 1]); assert.deepEqual(V(13), ["⏎", 1]); assert.deepEqual(V(27), ["⎋", 1]);
+  assert.deepEqual(V(1.5), ["␁", 0.5], "the rest as their control pictures");
+  assert.deepEqual(V(127.25), ["␡", 0.25]);
+  // Past ASCII is still the square.
+  assert.deepEqual(V(128), [null, 1]);
   assert.deepEqual(V(200), [null, 1]);
   assert.deepEqual(V(1e9 + 0.5), [null, 0.5]);
   const scr = new Screen(); scr.fire(0, [0, 0, 55.5, 1]);
