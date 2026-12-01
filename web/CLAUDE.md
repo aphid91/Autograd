@@ -3215,7 +3215,7 @@ largest JS span left.
 | `notes.js` | labels: the desktop's text-box records, hit-testing, wrapping, fitting a box to its text |
 | `indexer.js` | indexing: the orders, the value tables, the file parser, a·x+b |
 | `hack.js` | the Hack assembler and its `#define` preprocessor (pure) |
-| `roms/comp-lut.txt` | a disassembly ROM for indexing's Hack… ASCII stream: the 18 comp mnemonics, 3 characters each, at address `c1 c2 c3 c4 (c5 and not c6)` (32 slots, blanks unused) |
+| `roms/comp-lut.txt` | a disassembly ROM for indexing's Hack… ASCII stream: the 18 comp mnemonics, 3 characters each, at address `c1 c2 c3 c4 (c5 and not c6)` (32 slots; an unused address reads `???`) |
 | `hackstore.js` | saved Hack programs and the editor's draft, in localStorage |
 | `assembler.js` | the full-screen Hack editor |
 | `toast.js` | a brief message that fades by itself |
