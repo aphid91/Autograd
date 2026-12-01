@@ -109,3 +109,21 @@ test("the synth: the distance low-pass takes the top off a saw", () => {
   const open = energy(0), closed = energy(400);
   assert.ok(closed < open / 10, `filtered ${closed} vs open ${open}`);
 });
+
+test("a layer factor with no box: each run and gate times its layer's gain, nothing filtered, and the key moves with it", async () => {
+  const board = await load("cpu.npz");
+  const sim = new Sim(T, board);
+  sim.sync();
+  const runs = eligibleRuns(sim, 1, 512, null), gates = sim.gates.slice(0, 50);
+  // Every other run's first cell, and every other gate, "inactive" at 0.3.
+  const quiet = new Set(runs.filter((_, i) => i % 2).map(s => `${s.cells[0][0]},${s.cells[0][1]}`));
+  const quietRows = new Set(gates.filter((_, i) => i % 2).map(g => g.row));
+  const layer = { key: "k", cell: (x, y) => (quiet.has(`${x},${y}`) ? 0.3 : 1), row: (r) => (quietRows.has(r) ? 0.3 : 1) };
+  const w = spaceWeights(sim, runs, gates, { rect: null, fringe: 0, lp: 0, layer });
+  runs.forEach((_, i) => assert.ok(Math.abs(w.gain[i] - (i % 2 ? 0.3 : 1)) < 1e-6));
+  gates.forEach((_, i) => assert.ok(Math.abs(w.gateGain[i] - (i % 2 ? 0.3 : 1)) < 1e-6));
+  assert.ok(w.lp.every(v => v === 0), "no box, no low-pass");
+  assert.ok(Math.abs(w.runSum - runs.reduce((a, _, i) => a + (i % 2 ? 0.3 : 1), 0)) < 1e-3, "normalised by the weights");
+  assert.notEqual(spaceKey({ rect: null, layer }), spaceKey({ rect: null, layer: { ...layer, key: "k2" } }));
+  assert.equal(spaceKey(null), "");
+});

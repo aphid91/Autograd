@@ -338,6 +338,13 @@ export function hueLock(rgb, layer) {
   return layer[1] < GREY_S ? [v, v, v] : hsvRgb(layer[0], s, v);
 }
 
+// View > layer status > min brightness on solo: `rgb` with its value
+// raised to at least `v`, hue and saturation kept.
+export function liftValue(rgb, v) {
+  const [h, s, val] = rgbToHsv(rgb);
+  return val >= v ? rgb : hsvRgb(h, s, v);
+}
+
 // View > layer status > label status fade: how lit a layer's label is, 1
 // down to 0, from the tick its layer last acted (`end`, Infinity while
 // something on it is still acting), the time on screen and the fade in

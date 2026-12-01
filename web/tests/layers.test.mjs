@@ -13,7 +13,7 @@ import {
   renameLayer, setCurrent, isVisible, isActive, setForActive, layerStats, byId,
   isolate, isOnlyActive, wrapLabel, LABEL_MAX,
 } from "../layers.js";
-import { rgbToHsv, hsvRgb, hueLock, fadeLevel } from "../layers.js";
+import { rgbToHsv, hsvRgb, hueLock, fadeLevel, liftValue } from "../layers.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = join(here, "..", "..");
@@ -354,4 +354,11 @@ test("a label's fade: lit while acting and for two ticks, then linear to 0", () 
   assert.equal(fadeLevel(50, 100, 10), 0);
   assert.equal(fadeLevel(90, 100, 0), 0, "no fade: dark once the hold is over");
   assert.equal(fadeLevel(-Infinity, 100, 10), 0, "never acted");
+});
+
+test("min brightness on solo lifts a dim colour's value and keeps its hue and saturation; a bright one is untouched", () => {
+  const dim = [0.25, 0.08, 0.08], out = rgbToHsv(liftValue(dim, 0.6)), was = rgbToHsv(dim);
+  assert.ok(Math.abs(out[2] - 0.6) < 1e-9 && Math.abs(out[0] - was[0]) < 1e-9 && Math.abs(out[1] - was[1]) < 1e-9);
+  const bright = [0.9, 0.2, 0.2];
+  assert.equal(liftValue(bright, 0.6), bright);
 });

@@ -468,6 +468,15 @@ both ticked.
     is invisible). A label below 2% is not drawn and so cannot be tapped.
   - **label box opacity**: the black box behind every layer label (0.82
     was the fixed value before).
+  - **min brightness on solo**, 0 off: while **any** layer is inactive
+    (an isolate, or stars turned off by hand; hidden counts), a status
+    colour on an **active** layer has its value lifted to at least this
+    (`liftValue()`, hue and saturation kept), override or not -- so the
+    idle parts of what is soloed still stand out from the washed-out
+    rest. Status colours only: a machine's own colour is left alone.
+    Applied after the tint. Checked in Chromium with dark starved/blocked
+    pickers and the board isolated on one layer: 0 left them dark, 0.6
+    lifted them.
 - **The colour swatch opens Tweakpane's picker** (`openPicker()` in
   layerpanel.js; the native `<input type=color>` neither showed the colour
   on Android nor took a typed one): a box beside the panel with the
@@ -2248,6 +2257,21 @@ each frame. Off, the toggles disappear from the panel and mutes do
 nothing. A mute change makes a bake stale. Checked in Chromium on
 `cpu.npz`: half the runs moved to a muted layer took the eligible runs
 from 613 to 306, and back to 613 with layer muting off.
+
+**Audio > inactive layer gain** (0..1, 1 by default: no effect) is the
+soft form of a solo: while View > layers is on and some layer is inactive
+(hidden ones included), whatever is on those layers sounds at that gain
+relative to the active layers -- 0.5 half, 0 silent. It is a **gain, not
+a filter**: `layerGains()` (main.js) hands the space (space.js) a factor
+per run (its first cell's layer, the one-layer-per-run contract) and per
+gate, so it rides the existing weights path -- recomputed only when its
+key (the dial, the inactive ids, `layersRev`) changes, gliding 40 ms, a
+run at 0 taking no voice, and normalised by the weights' sum like the
+camera's falloff. The stored mutes are untouched and it works whether or
+not layer muting is on. With no box (no region, camera-aware off) the
+space is `{ rect: null, layer }`: distance gain 1, no low-pass, and
+nothing drawn. Null when it changes nothing, so every path is then as
+before. A video's soundtrack takes it at the press; a bake too.
 
 **Set audio region** (the next button) is the other way to choose: a
 **place**, not a set of entities. The button arms it ("drag a box…"); the

@@ -15,7 +15,7 @@ import { render, BASE_COLOURS } from "./render.js";
 import { LayerPanel } from "./layerpanel.js";
 import { SCALE_PRESETS, SCALE_NAMES, compileScale, parseLut, scaleTable, scaleHz, noteName } from "./scale.js";
 import { BACKGROUND, byId, addLayer, removeLayer, renameLayer, setCurrent, isVisible, isActive,
-         setForActive, layerStats, mix, parseCss, rgbCss, rgbToHsv, hueLock, fadeLevel, isolate, tagLayers, resolveLayers, layerKey, mutedIds } from "./layers.js";
+         setForActive, layerStats, mix, parseCss, rgbCss, rgbToHsv, hueLock, liftValue, fadeLevel, isolate, tagLayers, resolveLayers, layerKey, mutedIds } from "./layers.js";
 import { Shell } from "./ui.js";
 import { Panel, STATUS_COLOUR_DEFAULTS } from "./panel.js";
 import { ROUTE_NAMES, ROUTE_H_FIRST, ROUTE_V_FIRST, chooseRoute, planRun, routeWorks, turnTip } from "./planner.js";
@@ -540,10 +540,11 @@ function videoSpaceAt(settings, startCam, endCam, t0) {
   const p = panel.audio;
   if (!p.camAudio) return null;
   const frames = frameCount(settings), fringe = p.spaceFringe, lp = p.spaceLp, k = p.camScale;
+  const layer = layerGains();   // the inactive layer gain at the press
   return (tick) => {
     const f = Math.min(frames - 1, Math.max(0, (tick - t0) * 60 / settings.tps));
     const b = frameBox(startCam, endCam, settings, f, frames);
-    return { rect: { x: b.cx - b.hw * k, y: b.cy - b.hh * k, w: 2 * b.hw * k, h: 2 * b.hh * k }, fringe, lp };
+    return { rect: { x: b.cx - b.hw * k, y: b.cy - b.hh * k, w: 2 * b.hw * k, h: 2 * b.hh * k }, fringe, lp, layer };
   };
 }
 
@@ -663,7 +664,26 @@ function currentSpace(camera = camState()) {
     const hw = camera.w / 2 / camera.zoom * p.camScale, hh = camera.h / 2 / camera.zoom * p.camScale;
     rect = { x: camera.cx - hw, y: camera.cy - hh, w: 2 * hw, h: 2 * hh };
   } else if (soundSel?.region) rect = soundSel.region;
-  return rect ? { rect, fringe: p.spaceFringe, lp: p.spaceLp } : null;
+  const layer = layerGains();
+  return rect || layer ? { rect, fringe: p.spaceFringe, lp: p.spaceLp, layer } : null;
+}
+
+// Audio > inactive layer gain: while View > layers is on and some layer is
+// inactive (hidden ones included), whatever is on them sounds at the dial's
+// gain relative to the active layers. A factor on the space's weights
+// (space.js), so it glides in and out, takes no voice at 0, and leaves the
+// stored mutes alone -- independent of Audio > layer muting. Null when it
+// changes nothing (dial at 1, layers off, everything active), so every path
+// is then exactly as before.
+function layerGains() {
+  const k = panel?.audio.layerEmph ?? 1;
+  if (!(k < 1) || !board || !layersOn()) return null;
+  const t = board.layers, off = new Set(t.list.filter(l => !isActive(t, l.id)).map(l => l.id));
+  if (!off.size) return null;
+  const b = board;
+  const row = (r) => (off.has(b.layerOf(r)) ? k : 1);
+  return { key: `${k}|${[...off].sort((x, y) => x - y).join(",")}|${b.layersRev}`,
+           row, cell: (x, y) => { const r = b.entityAt(x, y); return r < 0 ? 1 : row(r); } };
 }
 // Each frame: the recorder hears where the camera is now. It sends weights
 // only when the box (to a hundredth of a cell) or a dial actually moved.
@@ -717,7 +737,7 @@ function audioCells() {
 // screen, and would otherwise frame every view.
 function spaceMarks() {
   const sp = currentSpace();
-  if (!sp) return null;
+  if (!sp?.rect) return null;   // a layer gain alone has no box to draw
   if (panel.audio.camAudio && !panel.audioVisible) return null;
   return { rect: sp.rect, fringe: fringeOf(sp), camera: !!panel.audio.camAudio };
 }
@@ -1784,7 +1804,12 @@ function layerView() {
   // itself in the layer's hue, by the layer's tint, instead of toward the
   // layer's colour.
   const hueOn = !!view.layerHue;
-  const key = `${board.revision}/${board.layersRev}/${hueOn}/${JSON.stringify(t)}`;
+  // View > layer status > min brightness on solo: while some layer is
+  // inactive, a status colour on an active layer is at least this bright
+  // (its value lifted, hue and saturation kept), so even the idle parts of
+  // what is soloed stand out from the washed-out rest.
+  const solo = view.layerSoloMin > 0 && t.list.some(l => !isActive(t, l.id)) ? Math.min(1, view.layerSoloMin) : 0;
+  const key = `${board.revision}/${board.layersRev}/${hueOn}/${solo}/${JSON.stringify(t)}`;
   if (lvCache?.board === board && lvCache.key === key) return lvCache.lv;
   const stats = layerStats(board, t);
   const vis = (row) => isVisible(t, board.layerOf(row));
@@ -1800,6 +1825,15 @@ function layerView() {
   // a machine's own, a keyboard, status colours off) toward the layer's.
   const tinted = (tt, base, isStatus) =>
     mix(base, hueOn && isStatus ? hueLock(base, tt.hsv) : tt.rgb, tt.k);
+  // A status colour as drawn: tinted, then lifted to the solo floor.
+  // `null` when it would be drawn as it is.
+  const touched = (id) => tints.has(id) || (solo > 0 && isActive(t, id));
+  const shade = (id, base, isStatus) => {
+    const tt = tints.get(id);
+    let c = tt ? tinted(tt, base, isStatus) : base;
+    if (isStatus && solo > 0 && isActive(t, id)) c = liftValue(c, solo);
+    return c;
+  };
   // Each label at its layer's centre of mass plus the offset the player
   // dragged it to -- unless labels are switched off as a whole.
   const labels = [];
@@ -1813,8 +1847,7 @@ function layerView() {
     const k = `${id}|${base}|${isStatus}`;
     let c = strs.get(k);
     if (!c) {
-      const tt = tints.get(id);
-      c = rgbCss(tinted(tt, parseCss(base) || [0.46, 0.47, 0.52], isStatus));
+      c = rgbCss(shade(id, parseCss(base) || [0.46, 0.47, 0.52], isStatus));
       strs.set(k, c);
     }
     return c;
@@ -1843,17 +1876,16 @@ function layerView() {
     lists, labels, stats, dim, hidden: stats.hidden,
     // `status`: View > gate status colours' row -> rgb map, or null.
     gateTint(status) {
-      if (!tints.size) return status;
+      if (!tints.size && !(solo > 0 && status)) return status;
       if (!status && plainGate) return plainGate;
       // The status map is the same object for a whole tick (gateStatus()),
       // so its tinted copy is too.
       if (status && tintedGate?.[0] === status) return tintedGate[1];
       const out = new Map(status || []);
       for (const st of board.structs) {
-        const tt = tints.get(board.layerOf(st.row));
-        if (!tt) continue;
-        const sc = status?.get(st.row);
-        out.set(st.row, tinted(tt, sc || T.types[st.type].colour || [0.5, 0.5, 0.5], !!sc));
+        const id = board.layerOf(st.row), sc = status?.get(st.row);
+        if (!tints.has(id) && !(sc && solo > 0 && isActive(t, id))) continue;
+        out.set(st.row, shade(id, sc || T.types[st.type].colour || [0.5, 0.5, 0.5], !!sc));
       }
       if (!status) plainGate = out; else tintedGate = [status, out];
       return out;
@@ -1861,12 +1893,12 @@ function layerView() {
     // `status`: View > belt status colours' (x, y) -> css, or null.
     // `base`: the belt's (or underground end's) own colour.
     beltTint(status, base) {
-      if (!tints.size) return status;
+      if (!tints.size && !(solo > 0 && status)) return status;
       const W = board.width;
       return (x, y) => {
         const s0 = status?.(x, y) || null;
         const id = board.layerOf(board.cellId(board.grid[(y * W + x) * 4]));
-        return tints.has(id) ? blend(id, s0 || base, !!s0) : s0;
+        return tints.has(id) || (s0 && touched(id)) ? blend(id, s0 || base, !!s0) : s0;
       };
     },
   };

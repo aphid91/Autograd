@@ -61,6 +61,12 @@ export const AUDIO_DEFAULTS = {
   // entities, like a sound selection that leaves them out (main.js
   // audioCells()). Off, the toggles are hidden and mutes do nothing.
   layerMute: true,
+  // Inactive layer gain: while View > layers is on and some layer is
+  // inactive (or hidden), whatever is on those layers sounds at this gain
+  // relative to the active ones -- 1 no difference, 0 silent. A gain, not a
+  // filter (main.js layerGains(), space.js), so it glides and the stored
+  // mutes are untouched; independent of layer muting.
+  layerEmph: 1,
   truthAudio: false,
   beltGainF: 1,
   beltShapeF: 0.3,
@@ -111,6 +117,7 @@ export const AUDIO_SPEC = [
   ["truthAudio", "truthiness"],
   ["advAudio", "advanced audio"],
   ["layerMute", "layer muting"],
+  ["layerEmph", "inactive layer gain", { min: 0, max: 1, step: 0.01 }],
   ["gateSteady", "gates: steady loudness"],
   ["---", "belts"],
   ["beltGain", "gain", { min: 0, max: 4, step: 0.01 }],

@@ -43,14 +43,17 @@ export const STATUS_COLOUR_DEFAULTS = {
 // anything on its layer last acted, 0 off; layerLabelBelt fades it from
 // belt moving to belt empty (in the layer's hue) instead of to invisible;
 // layerLabelMin is the least a fading label shows; layerLabelBox the
-// opacity of the box behind every layer label.
-export const LAYER_STATUS_DEFAULTS = { layerHue: false, layerLabelFade: 0, layerLabelBelt: false, layerLabelMin: 0, layerLabelBox: 0.82 };
+// opacity of the box behind every layer label; layerSoloMin, while some
+// layer is inactive, the least value (HSV) of an active layer's status
+// colours, 0 off.
+export const LAYER_STATUS_DEFAULTS = { layerHue: false, layerLabelFade: 0, layerLabelBelt: false, layerLabelMin: 0, layerLabelBox: 0.82, layerSoloMin: 0 };
 const LAYER_STATUS_SPEC = [
   ["layerHue", "layer override", {}],
   ["layerLabelFade", "label status fade (s)", { min: 0, max: 10, step: 0.05 }],
   ["layerLabelBelt", "fade to belt colours", {}],
   ["layerLabelMin", "label min visibility", { min: 0, max: 1, step: 0.01 }],
   ["layerLabelBox", "label box opacity", { min: 0, max: 1, step: 0.01 }],
+  ["layerSoloMin", "min brightness on solo", { min: 0, max: 1, step: 0.01 }],
 ];
 const STATUS_COLOUR_LABELS = [
   ["gateRunning", "gate running"], ["gateStarved", "gate starved"], ["gateBlocked", "gate blocked"],

@@ -57,21 +57,30 @@ export function runDist(seg, r) {
 // Every candidate run's gain and low-pass cutoff, every gate's gain, and the
 // sums the synth normalises by. `gates` are sim gate records (row);
 // `space` is { rect, fringe, lp } or null (everything at 1, unfiltered).
+//
+// `space.rect` may be null: no box, every distance gain 1. `space.layer`,
+// if given ({ key, cell(x, y), row(row) }), is a further factor per
+// entity -- Audio > inactive layer gain (main.js layerGains()) -- a run's
+// by its first cell, since a run is taken to be all on one layer.
 export function spaceWeights(sim, runs, gates, space) {
   const gain = new Float32Array(runs.length).fill(1), lp = new Float32Array(runs.length);
   const gateGain = new Float32Array(gates.length).fill(1);
   if (!space) return { gain, lp, gateGain, runSum: runs.length };
-  const r = space.rect, D = fringeOf(space);
+  const r = space.rect, D = r ? fringeOf(space) : 0, L = space.layer || null;
   let runSum = 0;
   runs.forEach((seg, i) => {
-    const d = runDist(seg, r);
-    gain[i] = falloff(d, D);
-    lp[i] = gain[i] > 0 ? lowpassHz(d, D, space.lp) : 0;
+    const d = r ? runDist(seg, r) : 0;
+    gain[i] = r ? falloff(d, D) : 1;
+    if (L && gain[i] > 0 && seg.cells.length) gain[i] *= L.cell(seg.cells[0][0], seg.cells[0][1]);
+    lp[i] = gain[i] > 0 && r ? lowpassHz(d, D, space.lp) : 0;
     runSum += gain[i];
   });
   gates.forEach((g, i) => {
-    const [ox, oy] = sim.originOf(g.row), o = sim.orientOf(g.row);
-    gateGain[i] = falloff(boxDist(ox, oy, ox + o.w, oy + o.h, r), D);
+    if (r) {
+      const [ox, oy] = sim.originOf(g.row), o = sim.orientOf(g.row);
+      gateGain[i] = falloff(boxDist(ox, oy, ox + o.w, oy + o.h, r), D);
+    }
+    if (L && gateGain[i] > 0) gateGain[i] *= L.row(g.row);
   });
   return { gain, lp, gateGain, runSum };
 }
@@ -81,5 +90,6 @@ export function spaceWeights(sim, runs, gates, space) {
 export function spaceKey(space) {
   if (!space) return "";
   const r = space.rect, q = (v) => Math.round(v * 100);
-  return `${q(r.x)},${q(r.y)},${q(r.w)},${q(r.h)}|${space.fringe}|${space.lp}`;
+  const box = r ? `${q(r.x)},${q(r.y)},${q(r.w)},${q(r.h)}|${space.fringe}|${space.lp}` : "-";
+  return space.layer ? `${box}|${space.layer.key}` : box;
 }
