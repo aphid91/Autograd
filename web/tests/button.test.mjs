@@ -285,3 +285,40 @@ test("the wake list: a waiting button asleep on its poll wakes on a press", asyn
     assert.ok(count(out(sa, a), V) > 0, `mode ${mode}: it fired`);
   }
 });
+
+// Interaction scripts (script.js): the worker reports the tick each press
+// landed on, and a script of those presses, replayed by a worker that is
+// told them up front, presses at exactly those ticks -- the same board as
+// the recording, tick for tick.
+test("a recorded press's tick, replayed as a script on a worker, lands where it did", async () => {
+  const rec = await rig(BTN_EVENT), rep = await rig(BTN_EVENT);
+  const host = (s) => {
+    const inbox = [], h = new SimHost(T, (m) => inbox.push(structuredClone(m)));
+    const send = (m) => { const { transfer, ...rest } = m; h.message(structuredClone(rest)); };
+    send({ ...boardMessage(s, s.lastAlloc, true), epoch: 1 });
+    return { h, send, inbox };
+  };
+  const a = new Sim(T, rec.board), b = new Sim(T, rep.board);
+  const A = host(a), B = host(b);
+  // Record: presses sent at uneven moments, between slices of ticks.
+  const got = [];
+  for (let f = 0; f < 60; f++) {
+    if (f % 7 === 2) A.send({ type: "press", row: rec.row, delta: 1, revision: rec.board.revision });
+    if (f % 7 === 3) A.send({ type: "press", row: rec.row, delta: -1, revision: rec.board.revision });
+    for (let i = 0; i < 1 + (f % 4); i++) A.h.sim.step();
+    A.send({ type: "pull" });
+    for (const d of A.inbox.splice(0)) if (d.inputs) got.push(...d.inputs);
+  }
+  assert.ok(got.length >= 16, "the presses were reported");
+  assert.ok(got.every(([t, k]) => k === 0 && t > 0));
+  // Replay: the same presses as a script, the worker stepping on its own.
+  B.send({ type: "script", inputs: got, revision: rep.board.revision });
+  const end = A.h.sim.tick;
+  while (B.h.sim.tick < end) { if (B.h.script) B.h.scriptDue(); B.h.sim.step(); }
+  assert.equal(stateLine(B.h.sim), stateLine(A.h.sim), "the replay is the recording");
+  assert.ok(count(out(B.h.sim, rep), V) >= 7, "and the presses came out");
+  // An edit drops the script.
+  B.send({ type: "script", inputs: got, revision: rep.board.revision });
+  B.send({ ...boardMessage(b, b.lastAlloc, false), epoch: 2 });
+  assert.equal(B.h.script, null);
+});

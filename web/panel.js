@@ -8,7 +8,7 @@
 import { Pane } from "./vendor/tweakpane-4.0.5.min.js";
 import { TUNE_DEFAULTS, TUNE_SPEC } from "./tune.js";
 import { AUDIO_DEFAULTS, AUDIO_SPEC } from "./audio-params.js";
-import { VIDEO_SPEC, CAMERA_SPEC, VIDEO_FPS, cleanVideo, frameCount } from "./video-params.js";
+import { VIDEO_SPEC, CAMERA_SPEC, SCRIPT_SPEC, VIDEO_FPS, cleanVideo, frameCount } from "./video-params.js";
 import { persistEnabled } from "./persist.js";
 
 const PANE_KEY = "gates.web.pane.v1";
@@ -358,6 +358,19 @@ export class Panel {
     for (const [key, label, opts] of CAMERA_SPEC) {
       this.videoBindings.push(camF.addBinding(this.video, key, { label, ...opts }).on("change", pushVideo));
     }
+    // Video > script (script.js; main.js "interaction scripts"): record
+    // what the player does from a Reset, then a video -- its preview, and a
+    // presentation -- follows it.
+    const scF = vid.addFolder({ title: "script", expanded: false });
+    this.scriptRecBtn = scF.addButton({ title: "Record script" });
+    this.scriptRecBtn.on("click", () => cb.onScriptRecord?.());
+    scF.addButton({ title: "Clear script" }).on("click", () => cb.onScriptClear?.());
+    for (const [key, label, opts] of SCRIPT_SPEC) {
+      this.videoBindings.push(scF.addBinding(this.video, key, { label, ...opts }).on("change", pushVideo));
+    }
+    scF.addButton({ title: "Set duration to script length" }).on("click", () => cb.onScriptDuration?.());
+    this.scriptText = { text: "no script" };
+    scF.addBinding(this.scriptText, "text", { label: "", readonly: true, multiline: true, rows: 2, interval: 250 });
     this.videoText = { text: "" };
     this.videoStatus = "";
     vid.addBinding(this.videoText, "text", { label: "", readonly: true, multiline: true, rows: 2, interval: 250 });
@@ -544,6 +557,21 @@ export class Panel {
   }
   setVideoProgress(text) { this.videoStatus = text; this.updateVideoText(); }
   setVideoRecording(on) { this.recordBtn.title = on ? "Cancel recording" : "Begin recording"; }
+  // The script's readout, and the record button's label.
+  setScript(text, recording) {
+    this.scriptText.text = text;
+    const t = recording ? "Stop recording script" : "Record script";
+    if (this.scriptRecBtn.title !== t) this.scriptRecBtn.title = t;
+  }
+  // A video setting changed from outside the panel (Set duration to script length).
+  setVideo(key, value) {
+    this.video[key] = value;
+    for (const b of this.videoBindings) b.refresh();
+    this.prefs.video = { ...this.video };
+    savePrefs(this.prefs);
+    this.updateVideoText();
+    this.cb.onVideo?.({ ...this.video });
+  }
   setVideoEndCamera(set) { this.endCamBtn.title = set ? "Select end camera state ✓" : "Select end camera state"; }
   setVideoSize(w, h) {
     this.video.width = w; this.video.height = h;

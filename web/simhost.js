@@ -36,6 +36,7 @@
 import { Sim, Clock } from "./sim.js";
 import { Board } from "./board.js";
 import { isCut } from "./mblur.js";
+import { InputCursor } from "./script.js";
 
 // The gate block of an entity row: input values, input held, output values,
 // output held -- MAX_CHANNELS slots each, from F_IN_VALUE.
@@ -304,6 +305,9 @@ export class SimHost {
     this.sim = null;
     this.tr = null;
     this.clock = new Clock(30);
+    this.applied = [];           // presses and keys applied, [tick, kind, row, value], for the next delta
+    this.script = null;          // a script's inputs still to apply (InputCursor), or null
+    this.scriptInputs = null;    // ...and all of them, to re-aim on a new state
     this.epoch = 0;
     this.playing = false;
     this.last = null;            // the loop's last look at the clock
@@ -330,6 +334,8 @@ export class SimHost {
         // and the next tick starts with everything awake.
         this.epoch = m.epoch;
         if (this.sim) { applyFull(this.sim, m); this.sim.wakeAll(); this.tr?.clear(); this.tap?.take(); }
+        // A script being followed carries on from the new state's tick.
+        this.script = this.scriptInputs && this.sim ? new InputCursor(this.scriptInputs, this.sim.tick) : null;
         this.chunks = [];
         return;
       case "play": this.clock.setRate(m.rate); this.clock.frac = m.frac ?? this.clock.frac; this.clock.paused = false; this.playing = true; this.last = null; this.pulled = this.now(); return;
@@ -350,19 +356,41 @@ export class SimHost {
       // A key typed on a keyboard (keyboard.js), while this side ticks. Only
       // onto the board it was typed at: one sent just before an edit or a
       // load arrives after the new board and is dropped.
+      //
+      // Each one applied is logged with the tick it landed on (`applied`,
+      // sent with the next delta), so a script being recorded stamps it
+      // where it really happened.
       case "key":
-        if (this.sim && m.revision === this.sim.board.revision) this.sim.inject(m.row, m.code);
+        if (this.sim && m.revision === this.sim.board.revision) {
+          this.sim.inject(m.row, m.code);
+          this.applied.push([this.sim.tick, 1, m.row, m.code]);
+        }
         return;
       // A finger arriving on (+1) or leaving (-1) a button (button.js), the
       // same way: only onto the board it was pressed on.
       case "press":
-        if (this.sim && m.revision === this.sim.board.revision) this.sim.press(m.row, m.delta);
+        if (this.sim && m.revision === this.sim.board.revision) {
+          this.sim.press(m.row, m.delta);
+          this.applied.push([this.sim.tick, 0, m.row, m.delta]);
+        }
+        return;
+      // A script's presses and keys (script.js inputsOf()), applied each at
+      // its own tick, before the step that makes the next one -- so a
+      // preview presses exactly where the recording did. Empty to stop. An
+      // edit or a new state drops it (the main thread sends it again).
+      // `from` is the tick the main thread armed it at: this side may be
+      // ahead (ticking a state about to be replaced) and must not skip by
+      // its own. A new state re-aims it (`state`, above).
+      case "script":
+        this.scriptInputs = this.sim && m.revision === this.sim.board.revision && m.inputs?.length ? m.inputs : null;
+        this.script = this.scriptInputs ? new InputCursor(this.scriptInputs, m.from ?? this.sim.tick) : null;
         return;
     }
   }
 
   board(m) {
     this.epoch = m.epoch;
+    this.script = this.scriptInputs = null;
     const T = this.T;
     // Whatever was gathered belongs to the old runs: dropped, and nothing is
     // gathered while the rebuild seeds the new ones (the mirror seeds the
@@ -417,9 +445,17 @@ export class SimHost {
     }
   }
 
+  // The script's inputs due at the current tick, onto the sim.
+  scriptDue() {
+    const sim = this.sim;
+    this.script.due(sim.tick, (kind, row, v) => { if (kind === 0) sim.press(row, v); else sim.inject(row, v); });
+
+  }
+
   reply() {
     if (!this.sim) return;
-    const d = takeDelta(this.sim, this.tr, {
+    const inputs = this.applied.length ? this.applied.splice(0) : null;
+    const d = takeDelta(this.sim, this.tr, { inputs,
       epoch: this.epoch, frac: this.clock.frac, at: performance.timeOrigin + this.now(),
       dropped: this.clock.dropped, playing: this.playing, audio: this.audioPort ? null : this.tap?.take() ?? null,
     });
@@ -461,6 +497,7 @@ export class SimHost {
     const t0 = this.now();
     for (let i = 0; i < n; i++) {
       if (i > 0 && this.now() - t0 > SLICE_MS) { this.clock.dropped += n - i; break; }
+      if (this.script) this.scriptDue();
       this.sim.step();
       if (this.blurG > 0 && this.chunks.length < MAX_CHUNKS && isCut(this.sim.tick, this.blurG)) {
         this.chunks.push(takeDelta(this.sim, this.tr));

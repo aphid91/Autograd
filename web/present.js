@@ -8,7 +8,9 @@
 //     rates: [..],                 up to 4 more for the speed panel (none: no panel)
 //     startCamera, endCamera,      world boxes { cx, cy, hw, hh }, fitted to any screen
 //     schedule: { ticks, lerpStart, lerpEnd, fadeIn, fadeOut },   ticks 0: no schedule
-//     views: [{ name, view, colours, dev, layers, showLabels }, ...] }   1 or more; the first is the default
+//     views: [{ name, view, colours, dev, layers, showLabels }, ...],   1 or more; the first is the default
+//     script, scriptSmooth: { camera, rate } }   an interaction script (script.js) to follow
+//                                               instead of the camera schedule, or null
 //
 // The page shows only the board, the sound button, play/pause and reset
 // (bottom middle), an "i" button cycling the views (bottom right), and the
@@ -54,6 +56,8 @@ export function presentationRecord(name, draft, views) {
     schedule: { ticks: Math.max(0, Math.round(Number(draft.ticks) || 0)),
                 lerpStart: draft.lerpStart, lerpEnd: draft.lerpEnd, fadeIn: draft.fadeIn, fadeOut: draft.fadeOut },
     views,
+    script: draft.script || null,
+    scriptSmooth: draft.script ? { camera: Number(draft.scriptSmooth?.camera) || 0, rate: Number(draft.scriptSmooth?.rate) || 0 } : null,
   };
 }
 
@@ -111,7 +115,10 @@ export async function startPresentation(name, api, opts = {}) {
 
   // --- state -----------------------------------------------------------------
   let viewIndex = 0;
-  let scheduled = !!schedulePose(rec, 0);   // aborted for good by a pan, a pinch or a rate change
+  // A script, when the record has one, replaces the camera schedule: main.js
+  // follows it (camera, rate, layers, presses), re-arms it on Reset, and
+  // ends it on any interaction, the way the schedule ends.
+  let scheduled = !rec.script && !!schedulePose(rec, 0);   // aborted for good by a pan, a pinch or a rate change
   let placed = null;                        // where the schedule last put the camera
   let info = null;                          // the info panel, while open: { wasPlaying }
 
@@ -124,6 +131,7 @@ export async function startPresentation(name, api, opts = {}) {
     placed = { cx: f.cx, cy: f.cy, zoom: f.zoom };
   };
   if (rec.startCamera) placeCamera(rec.startCamera);
+  if (rec.script) api.followScript?.(rec);
   api.redraw();
 
   // --- the controls ----------------------------------------------------------
@@ -244,6 +252,7 @@ export async function startPresentation(name, api, opts = {}) {
     // Everything this page put on the screen, taken off again.
     close() {
       closed = true;
+      if (rec.script) api.followScript?.(null);
       for (const n of [ui, cover, editBtn, info?.catcher, ...document.querySelectorAll(".pr-toast")]) n?.remove();
       info = null;
     },

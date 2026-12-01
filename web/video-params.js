@@ -18,14 +18,23 @@ export const VIDEO_DEFAULTS = {
   quality: "high",
   lerpStart: 0, lerpEnd: 1,  // the stretch of the video the camera moves in
   fadeIn: 0.25, fadeOut: 0.25,  // speed ramps, as fractions of that stretch
+  // Video > script (script.js): follow the recorded interaction script --
+  // in the video, its preview and a presentation -- and how smooth its
+  // camera and its rate changes are, in seconds of script time.
+  followScript: false, camSmooth: 0.5, rateGlide: 0.5,
 };
 
 export const VIDEO_SPEC = [
   ["width", "width", { min: MIN_DIM, max: MAX_DIM, step: 2 }],
   ["height", "height", { min: MIN_DIM, max: MAX_DIM, step: 2 }],
-  ["duration", "duration (s)", { min: 1, max: MAX_DURATION, step: 1 }],
+  ["duration", "duration (s)", { min: 1, max: MAX_DURATION, step: 0.1 }],
   ["tps", "ticks / s", { min: 1, max: RATE_MAX, step: 1 }],
   ["quality", "quality", { options: Object.fromEntries(QUALITIES.map(q => [q, q])) }],
+];
+export const SCRIPT_SPEC = [
+  ["followScript", "follow script", {}],
+  ["camSmooth", "camera smoothing (s)", { min: 0, max: 5, step: 0.05 }],
+  ["rateGlide", "rate smoothing (s)", { min: 0, max: 5, step: 0.05 }],
 ];
 export const CAMERA_SPEC = [
   ["lerpStart", "start lerp", { min: 0, max: 1, step: 0.01 }],
@@ -47,10 +56,11 @@ export const tickCount = (s) => Math.max(1, Math.round(s.duration * s.tps));
 export function cleanVideo(v) {
   const out = { ...VIDEO_DEFAULTS };
   if (!v || typeof v !== "object") return out;
-  const spec = Object.fromEntries([...VIDEO_SPEC, ...CAMERA_SPEC].map(e => [e[0], e[2]]));
+  const spec = Object.fromEntries([...VIDEO_SPEC, ...CAMERA_SPEC, ...SCRIPT_SPEC].map(e => [e[0], e[2]]));
   for (const [k, def] of Object.entries(VIDEO_DEFAULTS)) {
     const x = v[k];
     if (typeof x !== typeof def) continue;
+    if (typeof def === "boolean") { out[k] = x; continue; }
     if (k === "quality") { if (QUALITIES.includes(x)) out[k] = x; continue; }
     if (!Number.isFinite(x)) continue;
     if ((k === "width" || k === "height") && x === 0) { out[k] = 0; continue; }

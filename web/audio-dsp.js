@@ -681,12 +681,15 @@ export class GatesSynth {
     // realtime (tickPos is how far past the tick's start playback already is).
     const k = this.played, rate = Math.max(this.rate, 1e-3);
     const exact = this.offline && !this.held;
-    const k0 = exact ? Math.round(k * sr / rate) : 0;
+    // Offline, where tick k starts: a bake under a changing rate says
+    // (`tickSample`, audio-bake.js), else k ticks at this rate.
+    const startOf = this.tickSample ? (x) => Math.round(this.tickSample(x)) : (x) => Math.round(x * sr / rate);
+    const k0 = exact ? startOf(k) : 0;
     const tps = this.tps > 0 ? this.tps : rate / sr;
     for (let j = 0; j < n; j++) {
       const r = base + (spread ? Math.min(NR - 1, Math.floor(unit(t, salt + 1, j) * NR)) : 0);
       const o = J > 0 ? unit(t, salt, j) * J : 0;
-      const d0 = exact ? Math.round((k + o) * sr / rate) - k0 : Math.round((o - this.tickPos) / tps);
+      const d0 = exact ? startOf(k + o) - k0 : Math.round((o - this.tickPos) / tps);
       const d = Math.max(0, d0) + at;
       if (d <= 0) { this.imp[r] += a; continue; }
       if (!this.evRoom()) { this.imp[r] += a; continue; }   // full: play it now
@@ -754,7 +757,7 @@ export class GatesSynth {
         // Exact: tick k begins at sample round(k * sr / rate), however the
         // caller splits the rendering -- so a bake is the same to the bit
         // whatever its chunks.
-        const next = Math.round(this.played * sr / this.rate);
+        const next = this.tickSample ? Math.round(this.tickSample(this.played)) : Math.round(this.played * sr / this.rate);
         if (next <= this.sampleNo) {
           if (this.nextTick()) this.played++; else this.held = true;
           continue;

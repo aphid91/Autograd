@@ -827,6 +827,11 @@ export class Sim {
   // same tick: tests/sleep.test.mjs runs them side by side.
   step() {
     this.sync();
+    // An interaction script's presses and keys due now (main.js; script.js
+    // InputCursor), before the step that makes the next tick. Never in a
+    // forecast, which is rolled back and must not take an event. A clone
+    // does not inherit it: a bake or a video sets its own.
+    if (this.beforeStep && !this.rec) this.beforeStep(this);
     // A mirror whose state came from the worker (simhost.js) has no wake
     // list; stepped itself, it starts one with everything awake.
     if (!this.sched && this.sleeping && !this.rec) this.sched = this.makeSched();
@@ -1306,7 +1311,7 @@ export class Sim {
     }
     c.order = this.order.map(seg => c.segments.get(seg.sid));
     c.stats = { ...this.stats };
-    c.audio = null; c.rec = null; c.fc = null; c.screen = null; c.undoLog = null;
+    c.audio = null; c.rec = null; c.fc = null; c.screen = null; c.undoLog = null; c.beforeStep = null;
     c.fired = this.fired.slice();
     c.truth = this.truth.slice();
     c.keys = copyKeys(this.keys);

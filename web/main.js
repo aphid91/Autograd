@@ -40,6 +40,7 @@ import { KEY_QUEUE_MAX } from "./keyboard.js";
 import { BUTTON_MODE_NAMES, BUTTON_DEFAULT_VALUE, nextMode } from "./button.js";
 import { KeyCapture } from "./keycapture.js";
 import { cropBox, evenDim, fitBox, frameBox, frameCount, viewBox } from "./video-params.js";
+import { cleanScript, Replay, InputCursor, inputsOf, scriptSummary, CAM_SAMPLE_MS } from "./script.js";
 import { presentationName, editName, startPresentation, fetchPresentation, presentationRecord, safeName } from "./present.js";
 import * as P from "./prof.js";
 import { applyDelta, exportFull, boardMessage } from "./simhost.js";
@@ -498,13 +499,15 @@ function videoBoxes() {
 // pressed (`recLayers`), since the copy shares the live board's grid, table
 // and lists and an edit stops the recording anyway.
 let recLayers = null;
+let videoRate = null;    // a script's rate at the frame being drawn, or null: the video's ticks/s
 function drawVideoFrame(ctx, s, vcam, alpha, extra = {}) {
+  const rate = videoRate ?? panel.video.tps;
   render(ctx, s.board, vcam, 1, {
     ...view, sim: s, alpha, ghosts: [],
     // The afterglow at the video's own time.
-    ...layerOpts(recLayers, view.gateStatus ? gateStatus(s, s.tick + alpha, panel.video.tps) : null,
-                 view.beltStatus ? beltStatus(s, s.tick + alpha, panel.video.tps) : null, true,
-                 { s, at: s.tick + alpha, rate: panel.video.tps }),
+    ...layerOpts(recLayers, view.gateStatus ? gateStatus(s, s.tick + alpha, rate) : null,
+                 view.beltStatus ? beltStatus(s, s.tick + alpha, rate) : null, true,
+                 { s, at: s.tick + alpha, rate }),
     pixels: s.screen ? { screen: s.screen, alpha: view.pixelAlpha, max: view.pixelMax, textBg: view.pixelTextBg } : null,
     onWorld: bloomHook("video"),
     ...extra,
@@ -578,18 +581,54 @@ async function recordVideoNow() {
   panel.setVideoRecording(true);
   shell.setPaused(true);
   clock.paused = true;
+  // Following a script: from its tick-0 state, the script driving the
+  // frames, the camera, the layers and the presses (video.js `script`).
+  const replay = settings.followScript && script && !scriptRec ? scriptReplay() : null;
+  let scripted = null, savedLayers = null;
+  if (replay) {
+    endFollow(false);
+    resetSim();
+    endFollow(false);
+  }
   const copy = sim.clone();
   if (view.pixelAlpha > 0) copy.screen = new Screen();
   const startCam = camState(), rev = board.revision, live = sim;
   recLayers = layerView();
+  if (replay) {
+    const inputs = inputsOf(script, scriptRowOf);
+    // Each clone (the frames', the soundtrack's) its own cursor over the presses.
+    const arm = (c) => {
+      const cur = new InputCursor(inputs, c.tick);
+      c.beforeStep = (x) => cur.due(x.tick, (kind, row, v) => { if (kind === 0) x.press(row, v); else x.inject(row, v, KEY_QUEUE_MAX); });
+    };
+    arm(copy);
+    savedLayers = layerState();
+    let lastL = null;
+    scripted = {
+      tickAt: (sec) => replay.timeline.tickAt(sec),
+      boxAt: (t) => replay.camAt(t),
+      onFrame: (t) => {
+        const L = replay.layersAt(t);
+        if (L && L !== lastL) { applyLayerState(L); recLayers = layerView(); lastL = L; }
+        videoRate = replay.rateAt(t);
+      },
+      arm,
+    };
+  }
   const withSound = !!audio;
   panel.setVideoProgress("starting…");
   try {
     const [{ recordVideo }, bakeMod] = await Promise.all([import("./video.js"), withSound ? import("./audio-bake.js") : null]);
+    const sAt = replay ? scriptSpaceAt(replay, settings) : null;
     const res = await recordVideo({
-      sim: copy, settings, startCam, endCam, draw: drawVideoFrame, blur: videoBlur(),
-      audio: withSound ? { params: { ...panel.audio }, bake: bakeMod.bakeAudio, selection: audioCells(),
-                           space: currentSpace(), spaceAt: videoSpaceAt(settings, startCam, endCam, copy.tick) } : null,
+      sim: copy, settings, startCam, endCam, draw: drawVideoFrame, blur: videoBlur(), script: scripted,
+      audio: !withSound ? null : replay
+        // A script's soundtrack: the sound selection alone, with the mutes
+        // and the inactive layers as gains that follow the script's layers.
+        ? { params: { ...panel.audio }, bake: bakeMod.bakeAudio, selection: soundSel?.cells ?? null,
+            space: sAt(0), spaceAt: sAt, timeline: replay.timeline, prepare: scripted.arm }
+        : { params: { ...panel.audio }, bake: bakeMod.bakeAudio, selection: audioCells(),
+            space: currentSpace(), spaceAt: videoSpaceAt(settings, startCam, endCam, copy.tick) },
       writable: choice.kind === "file" ? choice.writable : null,
       onProgress: (p) => panel.setVideoProgress(p.phase === "audio"
         ? `baking audio ${Math.round(p.fraction * 100)}%`
@@ -611,8 +650,47 @@ async function recordVideoNow() {
   } finally {
     recording = null;
     recLayers = null;
+    videoRate = null;
+    if (savedLayers && board) applyLayerState(savedLayers);
     panel.setVideoRecording(false);
   }
+}
+
+// A script's soundtrack hears, tick by tick: camera-aware, the video's own
+// frame from the script's camera (scaled), else the audio region; and the
+// script's layers as gains -- a muted layer 0 (with layer muting on), an
+// inactive or hidden one the inactive layer gain (with View > layers on) --
+// rather than the filter live muting is, so a mute mid-video glides. Null
+// for a tick where nothing applies.
+function scriptSpaceAt(replay, settings) {
+  const p = panel.audio, aspect = settings.width / settings.height, k = p.camScale;
+  const cache = new Map();   // layer state -> its gains
+  const gainsOf = (st) => {
+    if (!st || !board) return null;
+    if (cache.has(st)) return cache.get(st);
+    const g = new Map();
+    for (const l of st.list) {
+      let v = 1;
+      if (p.layerMute && l.muted) v = 0;
+      else if (layersOn() && (p.layerEmph ?? 1) < 1 && !(l.id === st.current || (l.visible && l.active))) v = p.layerEmph;
+      if (v !== 1) g.set(l.id, v);
+    }
+    const b = board;
+    const row = (r) => g.get(b.layerOf(r)) ?? 1;
+    const out = g.size ? { key: [...g].map(([i, v]) => `${i}:${v}`).join(","), row,
+                           cell: (x, y) => { const r = b.entityAt(x, y); return r < 0 ? 1 : row(r); } } : null;
+    cache.set(st, out);
+    return out;
+  };
+  return (tick) => {
+    let rect = null;
+    if (p.camAudio) {
+      const box = replay.camAt(tick), c = cropBox({ cx: box.cx, cy: box.cy, zoom: 1, w: 2 * box.hw, h: 2 * box.hh }, aspect);
+      rect = { x: c.cx - c.hw * k, y: c.cy - c.hh * k, w: 2 * c.hw * k, h: 2 * c.hh * k };
+    } else if (soundSel?.region) rect = soundSel.region;
+    const layer = gainsOf(replay.layersAt(tick));
+    return rect || layer ? { rect, fringe: p.spaceFringe, lp: p.spaceLp, layer } : null;
+  };
 }
 
 // --- the sound selection ------------------------------------------------------------
@@ -829,6 +907,211 @@ function driveDryRun() {
   cam.cx = box.cx; cam.cy = box.cy;
   cam.zoom = Math.min(cam.w / 2, (cam.h / 2) * aspect) / box.hw;
   dry.set = { cx: cam.cx, cy: cam.cy, zoom: cam.zoom };
+}
+
+// --- interaction scripts ------------------------------------------------------------
+//
+// Video > script (script.js): Record script resets to tick 0 and from then
+// on stamps, by tick, what the player does that is not an edit -- the
+// camera (sampled), button presses and typed keys (at the tick they
+// really landed on: the worker reports it), the layers' view and mutes,
+// and the tick rate. An edit, Reset, undo or a load ends the recording.
+//
+// With **follow script** on, Reset arms a preview: the script drives the
+// camera, the rate, the layers and the presses from the tick on screen, so
+// pressing play shows the interaction as a video would record it. Any
+// interaction -- a pan or zoom, a rate pick, a layer toggle, a press, a key
+// -- cuts it, until the next Reset. Pause does not: the camera follows the
+// tick, so a pause holds it.
+//
+// Reset returns to the recording's own tick-0 state while the board and its
+// run numbering are unchanged (`scriptSnap`), as a bake's Reset does, so a
+// preview replays exactly the ticks that were recorded.
+let script = null;        // the current script (cleanScript()), or null; also board.script, so it saves
+let scriptRec = null;     // recording: { raw, revision, sim, lastCamMs, cam, layers, rate, tick }
+let scriptSnap = null;    // { snap, sim, revision, rebuilds }: the recording's tick-0 state
+let follow = null;        // following: { replay, sim, rev, set, rate, layers, cursor }
+let replayCache = null;   // { key, replay }
+let followWas = false;    // Video > follow script as last seen, so only ticking it arms
+
+const scriptSnapLive = () => !!(scriptSnap && sim === scriptSnap.sim && board.revision === scriptSnap.revision &&
+                                sim.stats.rebuilds === scriptSnap.rebuilds);
+
+// The layers' view and mutes, as a script records them.
+function layerState() {
+  const t = board.layers;
+  return { current: t.current, showLabels: t.showLabels !== false,
+           list: t.list.map(l => ({ id: l.id, visible: l.visible !== false, active: l.active !== false, muted: l.muted === true, tint: l.tint || 0 })) };
+}
+function applyLayerState(st) {
+  if (!board || !st) return;
+  const t = board.layers;
+  for (const e of st.list) {
+    const l = byId(t, e.id);
+    if (!l) continue;
+    l.visible = e.visible; l.active = e.active; l.muted = e.muted;
+    if (l.id !== BACKGROUND) l.tint = e.tint;
+  }
+  if (byId(t, st.current)) t.current = st.current;
+  t.showLabels = st.showLabels;
+  layersChanged(false);
+}
+
+// A presentation's own script and dials (present.js, through
+// presentApi.followScript), which take over from the editor's while shown.
+let scriptOverride = null;   // { script, camSmooth, rateGlide }, or null
+// What is followed: the presentation's script, or with Video > follow
+// script ticked the editor's -- with the dials that go with it.
+function followSource() {
+  if (scriptOverride) return scriptOverride;
+  const v = panel.video;
+  return v.followScript && script ? { script, camSmooth: v.camSmooth, rateGlide: v.rateGlide } : null;
+}
+
+// The replay for a script and dials, built once per change.
+function scriptReplay(s = script, dials = panel.video) {
+  if (!s) return null;
+  const key = `${dials.camSmooth}|${dials.rateGlide}`;
+  if (replayCache?.script === s && replayCache.key === key) return replayCache.replay;
+  const replay = new Replay(s, { cameraSmoothS: dials.camSmooth, rateGlideS: dials.rateGlide });
+  replayCache = { script: s, key, replay };
+  return replay;
+}
+
+// A press or key names its machine by its origin cell too (script.js): the
+// row to use on this board, or -1 when that machine is not there.
+function scriptRowOf(e) {
+  const r = board?.entityAt(e.x ?? -1, e.y ?? -1) ?? -1;
+  const ok = r >= 0 && (e.k === "press" ? isButtonRow(r) : isKeyboard(r));
+  return ok ? r : (e.x === undefined && board?.field(e.row, T.entity.F_ALIVE) ? e.row : -1);
+}
+function rowOrigin(row) {
+  const E = T.entity;
+  return { x: board.field(row, E.F_ORIGIN_X), y: board.field(row, E.F_ORIGIN_Y) };
+}
+
+function scriptRecordStart() {
+  if (!board || !sim) return;
+  if (scriptRec) { scriptRecordStop(); return; }
+  endFollow(false);
+  endDryRun();
+  resetSim();
+  endFollow(false);    // Reset arms a preview; recording is not following
+  sim.sync();
+  scriptSnap = { snap: sim.clone(), sim, revision: board.revision, rebuilds: sim.stats.rebuilds };
+  scriptRec = {
+    raw: { start: { cam: viewBox(cam), rate: clock.rate, layers: layerState() }, events: [], hash: board.contentHash() },
+    revision: board.revision, sim, lastCamMs: performance.now(), cam: camState(), layers: JSON.stringify(layerState()),
+    rate: clock.rate, tick: sim.tick,
+  };
+  toast("Recording a script from tick 0: pan, zoom, press, type, change layers or the rate. An edit or Reset ends it.", 4000);
+  syncScriptPanel();
+}
+function scriptRecordStop(why = null) {
+  const r = scriptRec;
+  if (!r) return;
+  scriptRec = null;
+  if (sim === r.sim) scriptSample(r, true);
+  r.raw.end = Math.max(r.tick, sim === r.sim ? sim.tick + clock.alpha : r.tick);
+  const s = cleanScript(r.raw);
+  setScript(s);
+  toast(`Script recorded${why ? ` (${why})` : ""}: ${scriptSummary(s, scriptReplay(s))}.`, 3500);
+}
+function setScript(s) {
+  script = s;
+  replayCache = null;
+  // Saved with the board, like the audio dials: not an undo step, but the
+  // autosaves write it.
+  if (board) { board.script = s; board.scriptRev = (board.scriptRev || 0) + 1; edited = true; prepareSave(); }
+  syncScriptPanel();
+}
+
+// While recording: the camera at most every CAM_SAMPLE_MS when it moved, and
+// the layers and rate whenever they change. `force`: the camera now, if it
+// moved at all (the end of a recording).
+function scriptSample(r, force = false) {
+  const now = performance.now(), t = sim.tick + clock.alpha;
+  r.whole = Math.max(r.whole ?? 0, sim.tick);
+  r.tick = Math.max(r.tick, t);
+  const c = camState();
+  if ((force || now - r.lastCamMs >= CAM_SAMPLE_MS) && (c.cx !== r.cam.cx || c.cy !== r.cam.cy || c.zoom !== r.cam.zoom || c.w !== r.cam.w || c.h !== r.cam.h)) {
+    r.raw.events.push({ t, k: "cam", ...viewBox(cam) });
+    r.cam = c; r.lastCamMs = now;
+  }
+  const L = JSON.stringify(layerState());
+  if (L !== r.layers) { r.raw.events.push({ t: sim.tick, k: "layers", layers: layerState() }); r.layers = L; }
+  if (clock.rate !== r.rate) { r.raw.events.push({ t, k: "rate", rate: clock.rate }); r.rate = clock.rate; }
+}
+// A press or key, at the tick it landed on.
+function scriptInput(t, kind, row, v) {
+  if (!scriptRec || !board?.field(row, T.entity.F_ALIVE)) return;
+  const o = rowOrigin(row);
+  scriptRec.raw.events.push(kind === 0 ? { t, k: "press", row, ...o, d: v } : { t, k: "key", row, ...o, code: v });
+}
+function recordFrame() {
+  const r = scriptRec;
+  if (!r) return;
+  if (!sim || sim !== r.sim || board.revision !== r.revision) { scriptRecordStop("the board changed"); return; }
+  // Whole ticks only: the sub-tick estimate can step back a little when a
+  // worker delta lands, which is not a Reset.
+  if (sim.tick < (r.whole ?? 0)) { scriptRecordStop("Reset"); return; }
+  scriptSample(r);
+}
+
+// Following: armed by Reset (and by ticking the box), with the start state
+// put in front of the player, then driven every frame from the tick on
+// screen.
+function armFollow() {
+  endFollow(false);
+  const src = followSource();
+  if (!src || !sim || !board || scriptRec || (presenting && !scriptOverride)) return;
+  const replay = scriptReplay(src.script, src);
+  sim.sync();
+  const inputs = inputsOf(src.script, scriptRowOf);
+  const cursor = new InputCursor(inputs, sim.tick);
+  follow = { replay, sim, rev: board.revision, set: null, rate: null, layers: null, inputs,
+             key: `${src.camSmooth}|${src.rateGlide}` };
+  // The main thread's own steps (worker off, a bake's playback, a takeover).
+  sim.beforeStep = (s) => cursor.due(s.tick, (kind, row, v) => { if (kind === 0) s.press(row, v); else s.inject(row, v, KEY_QUEUE_MAX); });
+  if (W.ready && !W.failed) wpost({ type: "script", inputs, revision: board.revision, from: sim.tick });
+  driveFollow();
+}
+function endFollow(say = true) {
+  if (!follow) return;
+  const f = follow;
+  follow = null;
+  if (f.sim) f.sim.beforeStep = null;
+  if (W.ready && !W.failed) wpost({ type: "script", inputs: [], revision: board?.revision ?? 0 });
+  if (say) toast("Script stopped. Reset to replay it.", 2000);
+}
+// Any interaction the player makes while a script is followed ends it.
+function scriptCut() { if (follow) endFollow(true); }
+function driveFollow() {
+  const f = follow;
+  if (!f) return;
+  const moved = f.set && (cam.cx !== f.set.cx || cam.cy !== f.set.cy || cam.zoom !== f.set.zoom);
+  const rated = f.rate !== null && clock.rate !== f.rate;
+  if (moved || rated) { endFollow(true); return; }
+  if (sim !== f.sim || board.revision !== f.rev) { endFollow(false); return; }
+  const at = sim.tick + clock.alpha;
+  const box = f.replay.camAt(at), fit = fitBox(box, cam.w, cam.h);
+  cam.cx = fit.cx; cam.cy = fit.cy; cam.zoom = fit.zoom;
+  f.set = { cx: cam.cx, cy: cam.cy, zoom: cam.zoom };
+  const r = f.replay.rateAt(at);
+  if (Math.abs(r - clock.rate) > 1e-9 * r) clock.setRate(r);
+  f.rate = clock.rate;
+  const L = f.replay.layersAt(sim.tick);
+  if (L && L !== f.layers) { applyLayerState(L); f.layers = L; }
+}
+
+let scriptPanelSig = null;
+function syncScriptPanel() {
+  const text = scriptRec ? `recording: ${Math.round(scriptRec.tick)} ticks, ${scriptRec.raw.events.length} events`
+             : `${scriptSummary(script, script ? scriptReplay() : null)}${follow ? " · following" : ""}`;
+  const sig = `${text}|${!!scriptRec}`;
+  if (sig === scriptPanelSig) return;
+  scriptPanelSig = sig;
+  panel.setScript(text, !!scriptRec);
 }
 
 // --- baked audio ------------------------------------------------------------------
@@ -1514,6 +1797,8 @@ function workerFrame(hold = false, k = 1) {
     const list = d.chunks?.length ? [...d.chunks, d] : [d];
     if (hold) W.queue = list;
     else for (const x of list) applyDelta(sim, x, sim.screen);
+    // Presses and keys the worker applied, at the ticks they landed on.
+    if (d.inputs && scriptRec) for (const [t, kind, row, v] of d.inputs) scriptInput(t, kind, row, v);
     if (audio && !bakedPlay) audio.rec.ingest(d.audio);
     ran = Math.max(0, d.tick - t0);
     W.at = d.at; W.frac = d.frac;
@@ -1636,6 +1921,9 @@ function paint(now) {
   }
   P.begin("misc");
   driveDryRun();
+  recordFrame();
+  driveFollow();
+  syncScriptPanel();
   presenter?.frame();
   checkSoundSel();
   // Ship this frame's ticks to the audio thread; paused, let it fall silent.
@@ -2431,12 +2719,14 @@ function isKeyboard(row) {
 function typeKey(code) {
   const row = inspectRow;
   if (!sim || !isKeyboard(row) || !pickable(row)) return;
+  scriptCut();
   sim.sync();
   if (W.ready && !W.failed && W.running) {
     wpost({ type: "key", row, code, revision: board.revision });
   } else {
     if (!sim.inject(row, code, KEY_QUEUE_MAX)) { toast("The keyboard's queue is full.", 2000); return; }
     mirrorMoved();
+    scriptInput(sim.tick, 1, row, code);
   }
   lastKey = code;
   shell.setInspectValue(handValueOf(row));
@@ -2527,9 +2817,10 @@ function pressingButtons() {
 }
 function pressButton(row, delta) {
   if (!sim) return;
+  scriptCut();
   sim.sync();
   if (W.ready && !W.failed && W.running) wpost({ type: "press", row, delta, revision: board.revision });
-  else if (sim.press(row, delta)) mirrorMoved();
+  else if (sim.press(row, delta)) { mirrorMoved(); scriptInput(sim.tick, 0, row, delta); }
   // The click of a key going down, or coming back up (audio-keys.js):
   // straight to the synth, with sound on. Paused or playing alike.
   audio?.keyClick?.(delta > 0);
@@ -3900,7 +4191,12 @@ async function show(name, bytes) {
   try {
     endDryRun();      // before the new board's framing, which then stands
     clearSoundSel();  // a new board: everything sounds again
+    if (scriptRec) scriptRecordStop("a new board");
+    endFollow(false);
+    scriptSnap = null;
     board = await Board.fromNpz(T, bytes);
+    script = board.script;   // the save's own interaction script, if any
+    replayCache = null;
     panel.setBoardName(name.replace(/\.npz$/i, ""));
     loadAudioSettings();
     sim = new Sim(T, board);
@@ -3970,7 +4266,7 @@ let boardName = "";
 let loadGen = 0;          // which load the prepared bytes belong to
 let ready = null;         // { key, bytes }: the current state, compressed
 let preparing = false;
-const saveKey = () => `${loadGen}:${committed}:${board?.audioRev ?? 0}`;
+const saveKey = () => `${loadGen}:${committed}:${board?.audioRev ?? 0}:${board?.scriptRev ?? 0}`;
 
 async function prepareSave() {
   if (!board || preparing) return;
@@ -4105,9 +4401,13 @@ function resetSim() {
   endDryRun();
   if (sim) {
     stopBakedPlay();
-    if (bakeLive()) { sim.restoreFrom(bake.snap); mirrorMoved(); } else sim.reset();   // a reset rebuilds: onRebuild tells the worker
+    if (bakeLive()) { sim.restoreFrom(bake.snap); mirrorMoved(); }
+    // The script's own tick-0 state, so a preview replays the recorded ticks.
+    else if (scriptSnapLive()) { sim.restoreFrom(scriptSnap.snap); mirrorMoved(); }
+    else sim.reset();   // a reset rebuilds: onRebuild tells the worker
     clock.reset();
     if (audio) audio.rec.stop();
+    armFollow();
   }
   redraw();
 }
@@ -4200,6 +4500,9 @@ function presentationNow(verb) {
   const rec = presentationRecord(name, {
     ...d, rates: [d.rate1, d.rate2, d.rate3, d.rate4],
     startCamera: d.startCamera || fit,
+    // With Video > follow script ticked, the show follows the script.
+    script: panel.video.followScript && script ? script : null,
+    scriptSmooth: { camera: panel.video.camSmooth, rate: panel.video.rateGlide },
   }, views);
   return { name, rec };
 }
@@ -4319,6 +4622,16 @@ const presentApi = {
   setPlaying: (on) => shell.setPaused(!on),
   isPlaying: () => !clock.paused,
   reset: () => resetSim(),
+  // A presentation's interaction script (its record's `script`, with its
+  // smoothing dials), followed from now and re-armed by every Reset; null
+  // stops it. A presentation without one follows nothing, whatever the
+  // editor's own follow box says.
+  followScript: (rec) => {
+    const sc = rec ? cleanScript(rec.script) : null;
+    scriptOverride = sc ? { script: sc, camSmooth: rec.scriptSmooth?.camera ?? 0.5, rateGlide: rec.scriptSmooth?.rate ?? 0.5 } : null;
+    replayCache = null;
+    if (scriptOverride) armFollow(); else endFollow(false);
+  },
   tick: () => (sim ? sim.tick + clock.alpha : 0),
   redraw: () => redraw(),
 };
@@ -4439,7 +4752,30 @@ async function init() {
     onVideoEndCamera: (set) => { endDryRun(); endCam = set ? camState() : null; panel.setVideoEndCamera(!!endCam); redraw(); },
     onVideoOpen: (open) => { videoOpen = open; redraw(); },
     onPaneFold: () => redraw(),
-    onVideo: () => redraw(),
+    onVideo: (v) => {
+      // Follow script ticked: armed from where the board stands (Reset for
+      // the whole of it); unticked, or the dials moved, re-armed or ended.
+      if (!v.followScript) endFollow(false);
+      else if (!followWas || (follow && follow.key !== `${v.camSmooth}|${v.rateGlide}`)) armFollow();
+      followWas = !!v.followScript;
+      redraw();
+    },
+    onScriptRecord: () => scriptRecordStart(),
+    onScriptClear: () => {
+      if (scriptRec) scriptRecordStop();
+      if (script && !confirm("Clear the interaction script?")) return;
+      endFollow(false);
+      scriptSnap = null;
+      setScript(null);
+    },
+    // The video's duration to the script's length in seconds of script
+    // time (its rates and glide as the dials now have them), so a tail can
+    // be added or the script cut short from there.
+    onScriptDuration: () => {
+      const r = scriptReplay();
+      if (!r) { toast("No script to measure.", 1500); return; }
+      panel.setVideo("duration", Math.max(1, Math.round(r.seconds * 10) / 10));
+    },
     onAudio: (p) => { if (audio) audio.setParams(p); touchAudio(); redraw(); },
     onAudioOpen: () => redraw(),
     // Dev > force build is the bar's Block / Force by another route: turning
@@ -4472,7 +4808,10 @@ async function init() {
   syncScreen();
 
   statusColours = { ...panel.colours };
-  layerPanel = new LayerPanel(document.getElementById("stage"), layerActions);
+  followWas = !!panel.video.followScript;
+  // Any layer action ends a script being followed (the player took over).
+  layerPanel = new LayerPanel(document.getElementById("stage"),
+    Object.fromEntries(Object.entries(layerActions).map(([k, fn]) => [k, (...a) => { scriptCut(); return fn(...a); }])));
   setTune(panel.dev);
 
   resize();

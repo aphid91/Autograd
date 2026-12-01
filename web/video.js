@@ -14,7 +14,10 @@
 // the backpressure that keeps a fast stretch from queueing frames until
 // the tab is killed. Do not drop the await.
 
-import { VIDEO_FPS, frameCount, frameBox } from "./video-params.js";
+import { VIDEO_FPS, frameCount, frameBox, cropBox } from "./video-params.js";
+
+// A view box as the camera state cropBox() takes (the whole box is the view).
+const boxCam = (b) => ({ cx: b.cx, cy: b.cy, zoom: 1, w: 2 * b.hw, h: 2 * b.hh });
 import { Camera } from "./camera.js";
 import { frameSampleTimes } from "./mblur.js";
 
@@ -32,8 +35,15 @@ const YIELD_MS = 30;                          // drawing between yields to the p
 // soundtrack (`bake` is audio-bake.js's bakeAudio). `writable` is a file to
 // stream into, or null to buffer in memory. Resolves to
 // { kind: "buffered", blob } | { kind: "streamed" } | { kind: "empty" }.
+//
+// `script`, if given (Video > script > follow script; main.js), drives the
+// frames instead of the fixed rate and the camera move: frame f is the
+// state at tick script.tickAt(f / 60) -- the rate as the script plays it,
+// glided -- the camera is script.boxAt(tick) cropped to the video's aspect,
+// and script.onFrame(tick) runs before each frame is drawn (the layers'
+// view). The sim is expected to carry its own beforeStep for the presses.
 export async function recordVideo({ sim, settings, startCam, endCam, draw, blur = null, audio, writable,
-                                    onProgress, shouldStop }) {
+                                    onProgress, shouldStop, script = null }) {
   const W = settings.width, H = settings.height;
   const frames = frameCount(settings), tps = settings.tps, t0 = sim.tick;
   const yieldNow = () => new Promise(r => setTimeout(r, 0));
@@ -43,7 +53,7 @@ export async function recordVideo({ sim, settings, startCam, endCam, draw, blur 
   if (audio) {
     sound = await audio.bake({
       start: sim, params: audio.params, rate: tps, seconds: settings.duration, sampleRate: 48000, t0, selection: audio.selection,
-      space: audio.space ?? null, spaceAt: audio.spaceAt ?? null,
+      space: audio.space ?? null, spaceAt: audio.spaceAt ?? null, timeline: audio.timeline ?? null, prepare: audio.prepare ?? null,
       onProgress: (f) => onProgress?.({ phase: "audio", fraction: f }), shouldStop,
     });
     if (!sound) { await writable?.abort?.().catch(() => {}); return { kind: "empty" }; }
@@ -96,26 +106,34 @@ export async function recordVideo({ sim, settings, startCam, endCam, draw, blur 
   try {
     for (let f = 0; f < frames; f++) {
       if (shouldStop?.()) break;             // keep what is encoded: a partial video is still a video
-      const at = t0 + (f * tps) / VIDEO_FPS;
-      // The camera at frame ff (fractional for blur samples), from the move.
-      const aim = (ff) => {
-        const box = frameBox(startCam, endCam, settings, ff, frames);
+      const at = script ? t0 + script.tickAt(f / VIDEO_FPS) : t0 + (f * tps) / VIDEO_FPS;
+      // The frame's span of ticks, for blur samples: the rate's at a script's.
+      const span = script ? at - (t0 + script.tickAt(Math.max(0, (f - 1) / VIDEO_FPS))) : tps / VIDEO_FPS;
+      // The camera at tick t (blur samples fall between frames), from the
+      // script, or from the move: frame (t - t0) * 60 / tps.
+      const aspect = W / H;
+      const aim = (t) => {
+        const box = script ? cropBox(boxCam(script.boxAt(t - t0)), aspect)
+                           : frameBox(startCam, endCam, settings, Math.max(0, (t - t0) * VIDEO_FPS / tps), frames);
         cam.cx = box.cx; cam.cy = box.cy; cam.zoom = W / (2 * box.hw);
       };
       if (blur && blur.k > 1) {
         // k samples over the frame's span of ticks, the last on the frame
         // itself; none before the first frame (the video starts at t0).
         blur.begin(ctx);
-        for (const t of frameSampleTimes(at, tps / VIDEO_FPS, blur.k, t0)) {
+        for (const t of frameSampleTimes(at, span, blur.k, t0)) {
           while (sim.tick < Math.floor(t)) sim.step();
-          aim(Math.max(0, (t - t0) * VIDEO_FPS / tps));
+          script?.onFrame(t - t0);
+          aim(t);
           blur.sample(ctx, sim, cam, t - sim.tick);
         }
-        aim(f);
+        script?.onFrame(at - t0);
+        aim(at);
         blur.finish(ctx, sim, cam, at - sim.tick);
       } else {
         while (sim.tick < Math.floor(at)) sim.step();
-        aim(f);
+        script?.onFrame(at - t0);
+        aim(at);
         draw(ctx, sim, cam, at - sim.tick);
       }
       await video.add(f / VIDEO_FPS, 1 / VIDEO_FPS);

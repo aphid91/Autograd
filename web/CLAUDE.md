@@ -2927,6 +2927,87 @@ frame 182 gave a valid 3.03 s file. `tests/video.test.mjs` covers the move
 symmetric), the crop box, the lerp, the settings, and a bake starting
 mid-run.
 
+### Interaction scripts
+
+**Video > script** records what the player does and replays it by tick --
+in a video, its live preview, and a presentation. [script.js](script.js)
+is the model, pure and tested in `tests/script.test.mjs`; main.js's
+"interaction scripts" section records and follows.
+
+- **What is recorded**: the camera (a world box, `viewBox()`, sampled at
+  most every `CAM_SAMPLE_MS` (125 ms) while it moves), button presses and
+  releases, keys typed at a keyboard, the layers' view and mutes (visible,
+  active, muted, tint, current, the labels switch) and the tick rate. Not
+  the panel's settings. **Record script** resets to tick 0 first and keeps
+  that state, as a bake does (`scriptSnap`): while the board and its run
+  numbering are unchanged, Reset restores it rather than rebuilding, so a
+  replay steps exactly the recorded ticks. An edit, Reset, an undo or a load
+  ends a recording; pausing does not (everything done while paused shares
+  its tick -- a camera move then is a step, which the smoothing glides).
+- **Presses land on exact ticks.** A press sent to the worker lands on
+  whatever tick the worker is on, so the worker logs each press and key
+  with that tick (`applied`) and returns them with the next delta; in the
+  mirror (paused, or the worker off) the stamp is the mirror's tick. On
+  replay the worker is told the whole list up front (`script` message, with
+  the tick it was armed at) and applies each **before the step that makes
+  the next tick** (`InputCursor`); the main thread's own steps do the same
+  through `Sim.beforeStep` (never in a forecast, never inherited by a
+  clone). A cursor applies an input only **at** its tick and skips one
+  already past, so a takeover mid-script never replays what the worker
+  already did. `tests/button.test.mjs` records presses on one worker,
+  replays the reported ticks on another and compares the boards tick for
+  tick (mutation: stamping a tick late fails it).
+- **A press names its machine by its origin cell** as well as its row: a
+  row can change with no change to content (a selection lifted and put
+  back), so a replay finds the button or keyboard at the cell and drops
+  the input if it is gone (`scriptRowOf()`).
+- **Time is seconds of script time.** Camera smoothing and the rate's glide
+  are in seconds while the rate itself is scripted, so `Timeline`
+  integrates the glided rate once (at 240 Hz) and everything maps tick ↔
+  seconds through it. The **rate smoothing** dial glides a change in log
+  space (time constant dial / 3: ~95% of the octaves in the dial's
+  seconds; 0 jumps). The **camera smoothing** dial filters the recorded
+  path (centre linear, size geometric) forward and back -- a zero-lag
+  smooth, so the camera still passes where it was recorded and a step
+  becomes a glide centred on it (a move right at tick 0 is anticipated a
+  little). 0 is the raw keyframes joined straight. Both are applied at
+  replay time, so different values can be previewed on one recording.
+- **Follow script** (the checkbox) arms a preview at every Reset (and when
+  ticked): the camera, the rate, the layers and the presses follow the
+  tick on screen, so play shows what a video would record. **Any
+  interaction cuts it** -- a pan, zoom or glide (the camera no longer where
+  it was put, as the dry run detects), a rate pick, any layer panel action,
+  a press, a key -- until the next Reset. Pause does not: the camera
+  follows the tick, so a pause holds it.
+- **The video**, with follow script on, starts from the script's tick-0
+  state and frame f is the tick `timeline.tickAt(f / 60)` -- the scripted
+  rate, glided -- with the script's camera cropped to the video's aspect,
+  its layers applied per frame (and put back after) and its presses on the
+  clone (`video.js script`). **Set duration to script length** sets the
+  duration to the script's seconds, from where a tail can be added or the
+  script cut short. The afterglow uses the scripted rate.
+- **Its soundtrack follows the rate**: `bakeAudio({ timeline })` places
+  tick k at sample `secAt(k) * sampleRate` (`GatesSynth.tickSample`,
+  offline only) and flushes a batch whenever the rate moves by 0.1%, so
+  pitch tracking and steady gate loudness follow it; a constant-rate
+  timeline is the plain bake to the sample (`tests/audio.test.mjs`). Mutes
+  and inactive layers are **gains** that follow the script's layers
+  (`scriptSpaceAt()`), not the live mute filter, so a mute mid-video
+  glides. The sound selection still applies; camera-aware audio hears the
+  script's frame.
+- **Saved with the board** (a `script` JSON key in the `.npz`, cleaned on
+  read; the desktop ignores it) and autosaved like the audio dials
+  (`scriptRev`), never an undo step. A presentation exported with follow
+  script ticked carries it in its record (`script`, `scriptSmooth`) and
+  follows it instead of the camera schedule (`api.followScript()`), re-armed
+  by Reset and cut like the schedule.
+
+Checked in headless Chromium: a recorded pan and zoom replayed from Reset
+to the recorded end view; a script with a pan, a zoom and two rate changes
+made a 3.5 s video of 210 frames with an Opus track, the camera following
+it; a presentation preview opened on the recorded start and zoomed in on
+its own after "tap to begin".
+
 ## Presentation mode
 
 `…/#b=<name>` opens a **presentation**: `presentations/<name>.json` and the
@@ -3258,6 +3339,7 @@ largest JS span left.
 | `presentations/` | presentation pairs, `<name>.json` + `<name>.npz`, copied into the site |
 | `video-params.js` | video export: the settings and the camera move; loaded always |
 | `video.js` | video export: the offline recorder (mediabunny); loaded on demand |
+| `script.js` | interaction scripts: the record, the rate timeline, the smoothed camera, inputs by tick (pure) |
 | `vendor/` | Tweakpane 4.0.5 (MIT) and mediabunny 1.55.1 (MPL-2.0, with its licence), vendored |
 | `npz.js` | `.npz` reader and writer: zip directory + native `DecompressionStream` / `CompressionStream` + `.npy` headers |
 | `saves.js` | browser saves: whole `.npz` files in IndexedDB (the exitsave in localStorage), the in-memory index, persistent storage |

@@ -8,6 +8,7 @@
 import { readNpz, writeNpz } from "./npz.js";
 import { parseNotes } from "./notes.js";
 import { F_LAYER, BACKGROUND, parseLayers, serialiseLayers, adoptOrphans, byId } from "./layers.js";
+import { cleanScript } from "./script.js";
 import { parseAudio } from "./audio-params.js";
 import { F_BTN_VALUE, F_BTN_MODE, BUTTON_DEFAULT_VALUE, rawMode, rawWait, packMode } from "./button.js";
 import { orientFor, isButtonType, authoredSize, chiralFor } from "./orient.js";
@@ -96,6 +97,11 @@ export class Board {
     // writes them; not part of a snapshot, so undo never touches them.
     this.audio = parseAudio(arrays.audio?.data);
     this.audioRev = 0;
+    // The save's interaction script (script.js), cleaned, or null. Not part
+    // of a snapshot: undo never touches it. A malformed one is dropped.
+    let sc = null;
+    try { sc = arrays.script?.data ? cleanScript(JSON.parse(arrays.script.data)) : null; } catch { sc = null; }
+    this.script = sc;
     this.derive();
   }
 
@@ -148,6 +154,9 @@ export class Board {
       free_rows: { descr: "<i4", shape: [src.freeRows.length], data: new Int32Array(src.freeRows) },
       live_count: { descr: "<i4", shape: [1], data: new Int32Array([src.liveCount]) },
       ...(this.audio ? { audio: { descr: "<U", shape: [], data: JSON.stringify(this.audio) } } : {}),
+      // An interaction script (script.js), when the board has one; the
+      // desktop ignores the key, and a save without it has none.
+      ...(this.script ? { script: { descr: "<U", shape: [], data: JSON.stringify(this.script) } } : {}),
     });
   }
 

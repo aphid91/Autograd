@@ -795,3 +795,31 @@ test("gates: steady loudness holds the clicks' level as the tick rate climbs", (
   const loud = dB(gateRms({}, 40000, 2), raw);
   assert.ok(loud > 20, `without the switch 40k tps is ${loud.toFixed(1)} dB louder`);
 });
+
+// Interaction scripts (script.js): a video following a script bakes its
+// soundtrack under the script's rate, which can change.
+test("a bake under a timeline: a constant rate is the plain bake to the sample; a jump keeps its length", { skip: !existsSync(save) }, async () => {
+  const { Timeline, cleanScript } = await import("../script.js");
+  const bytes = readFileSync(save);
+  const board = await Board.fromNpz(T, bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
+  const live = new Sim(T, board);
+  live.reset();
+  const snap = live.clone();
+  const params = { ...AUDIO_DEFAULTS, fadeMs: 0 };
+  const cam = { cx: 0, cy: 0, hw: 10, hh: 10 };
+  const flat = new Timeline(cleanScript({ start: { cam, rate: 240 }, events: [], end: 200 }));
+  const plain = await bakeAudio({ start: snap, params, rate: 240, seconds: 0.5, sampleRate: SR, t0: 0 });
+  const timed = await bakeAudio({ start: snap, params, rate: 240, seconds: 0.5, sampleRate: SR, t0: 0, timeline: flat });
+  assert.equal(timed.samples.length, plain.samples.length);
+  let worst = 0;
+  for (let i = 0; i < plain.samples.length; i++) worst = Math.max(worst, Math.abs(plain.samples[i] - timed.samples[i]));
+  assert.ok(worst < 1e-6, `a constant-rate timeline is the plain bake (worst ${worst})`);
+  // A jump from 240 to 960 tps at tick 60 (0.25 s): half a second is 60 +
+  // 240 ticks, and exactly half a second of samples.
+  const jump = new Timeline(cleanScript({ start: { cam, rate: 240 }, events: [{ t: 60, k: "rate", rate: 960 }], end: 400 }));
+  const j = await bakeAudio({ start: snap, params, rate: 240, seconds: 0.5, sampleRate: SR, t0: 0, timeline: jump });
+  assert.equal(j.end, Math.ceil(jump.tickAt(0.5)));
+  assert.ok(Math.abs(j.end - 300) <= 1, `${j.end} ticks`);
+  assert.ok(Math.abs(j.samples.length - 0.5 * SR) <= 2, "exactly the seconds asked for");
+  assert.ok(peakOf(j.samples.subarray(Math.round(0.3 * SR))) > 0, "it sounds after the jump");
+});
