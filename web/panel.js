@@ -37,6 +37,21 @@ export const STATUS_COLOUR_DEFAULTS = {
   // View > truthiness colours: what a falsy fire or push glows instead.
   gateRunningF: "#4a7fd4", beltMovingF: "#4f86c9",
 };
+// View > layer status. layerHue: status colours take each layer's hue
+// (keeping their own saturation and value), by the layer's tint amount.
+// layerLabelFade: seconds (sim time) a layer label takes to fade after
+// anything on its layer last acted, 0 off; layerLabelBelt fades it from
+// belt moving to belt empty (in the layer's hue) instead of to invisible;
+// layerLabelMin is the least a fading label shows; layerLabelBox the
+// opacity of the box behind every layer label.
+export const LAYER_STATUS_DEFAULTS = { layerHue: false, layerLabelFade: 0, layerLabelBelt: false, layerLabelMin: 0, layerLabelBox: 0.82 };
+const LAYER_STATUS_SPEC = [
+  ["layerHue", "layer override", {}],
+  ["layerLabelFade", "label status fade (s)", { min: 0, max: 10, step: 0.05 }],
+  ["layerLabelBelt", "fade to belt colours", {}],
+  ["layerLabelMin", "label min visibility", { min: 0, max: 1, step: 0.01 }],
+  ["layerLabelBox", "label box opacity", { min: 0, max: 1, step: 0.01 }],
+];
 const STATUS_COLOUR_LABELS = [
   ["gateRunning", "gate running"], ["gateStarved", "gate starved"], ["gateBlocked", "gate blocked"],
   ["beltMoving", "belt moving"], ["beltEmpty", "belt empty"], ["beltStalled", "belt stalled"],
@@ -117,7 +132,7 @@ export class Panel {
     this.storageText = { text: "" };
     this.storageBinding = board.addBinding(this.storageText, "text", { label: "storage", readonly: true });
 
-    this.view = { grid: false, ports: true, labels: true, seedTint: true, notes: true, momentum: true, items: true, belts: true, gates: true, gateStatus: true, sources: true, beltStatus: true, beltActive: true, statusGlow: 15, statusGlowTime: false, statusGlowS: 0.5, statusSluggish: 0, fps: false, itemText: true, pixelAlpha: 0, pixelMax: 64, pixelTextBg: true, layers: false, layersMenu: true, keysStatus: false, simpleView: false, truthiness: false, ...LOOK_DEFAULTS, ...this.prefs.view };
+    this.view = { grid: false, ports: true, labels: true, seedTint: true, notes: true, momentum: true, items: true, belts: true, gates: true, gateStatus: true, sources: true, beltStatus: true, beltActive: true, statusGlow: 15, statusGlowTime: false, statusGlowS: 0.5, statusSluggish: 0, fps: false, itemText: true, pixelAlpha: 0, pixelMax: 64, pixelTextBg: true, layers: false, layersMenu: true, keysStatus: false, simpleView: false, truthiness: false, ...LAYER_STATUS_DEFAULTS, ...LOOK_DEFAULTS, ...this.prefs.view };
     if (!/^#[0-9a-f]{6}$/i.test(this.view.bg)) this.view.bg = LOOK_DEFAULTS.bg;
     const view = this.pane.addFolder({ title: "View", expanded: false });
     this.viewBindings = [];
@@ -183,6 +198,20 @@ export class Panel {
       }));
     }
     look.addButton({ title: "Reset look" }).on("click", () => this.applyView({ view: { ...LOOK_DEFAULTS } }));
+
+    // View > layer status (main.js layerView(), layerLabelLook()): status
+    // colours in each layer's hue, and layer labels that light up while
+    // their layer is busy. View keys, so they ride presets and
+    // presentations with the rest.
+    const lstat = view.addFolder({ title: "layer status", expanded: false });
+    for (const [key, label, opts] of LAYER_STATUS_SPEC) {
+      this.viewBindings.push(lstat.addBinding(this.view, key, { label, ...opts }).on("change", () => {
+        if (this.applyingView) return;
+        this.prefs.view = { ...this.view };
+        savePrefs(this.prefs);
+        cb.onView({ ...this.view });
+      }));
+    }
 
     // The status colours, each with a picker. Persisted with the panel.
     const known = Object.keys(STATUS_COLOUR_DEFAULTS);

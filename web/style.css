@@ -1040,13 +1040,35 @@ html, body {
   box-sizing: border-box;
 }
 .ly-swatch[data-none="true"] { border-style: dashed; border-color: var(--edge); }
-/* The native colour input, invisible over the swatch: a tap opens the
-   platform's picker. */
-.ly-swatch input {
-  position: absolute; inset: -4px;
-  width: calc(100% + 8px); height: calc(100% + 8px);
-  opacity: 0; padding: 0; border: 0; cursor: pointer;
+button.ly-swatch { appearance: none; padding: 0; cursor: pointer; touch-action: manipulation; }
+/* A bigger target than it looks: a tap a few px off still opens the picker. */
+button.ly-swatch::after { content: ""; position: absolute; inset: -6px; }
+/* The layer colour picker (layerpanel.js openPicker()): Tweakpane's, in a
+   box beside the panel, themed like the main pane. */
+.ly-picker {
+  position: absolute;
+  z-index: 6;
+  width: min(240px, calc(100% - 12 * var(--u)));
+  box-sizing: border-box;
+  padding: calc(6 * var(--u));
+  background: rgba(22, 24, 29, 0.97);
+  border: var(--border) solid var(--edge);
+  border-radius: var(--r);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.5);
+  display: flex; flex-direction: column; gap: calc(6 * var(--u));
+  --tp-base-background-color: var(--chrome);
+  --tp-base-shadow-color: rgba(0, 0, 0, 0.4);
+  --tp-button-background-color: var(--chrome-2);
+  --tp-button-foreground-color: var(--ink);
+  --tp-container-background-color: var(--chrome-2);
+  --tp-container-foreground-color: var(--ink);
+  --tp-input-background-color: var(--chrome-2);
+  --tp-input-foreground-color: var(--ink);
+  --tp-label-foreground-color: var(--ink-dim);
+  --tp-groove-foreground-color: var(--edge);
 }
+.ly-picker-title { color: var(--ink); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ly-picker-done { align-self: flex-end; }
 .ly-name {
   -webkit-user-select: none; user-select: none; -webkit-touch-callout: none;
   appearance: none; background: none; border: 0; padding: calc(4 * var(--u)) 0;
@@ -1280,3 +1302,6 @@ html, body {
 }
 .kbdtype[data-on="true"] { color: #cbbd99; border-color: #a89b7c; }
 .kbdinfo { text-transform: none; letter-spacing: 0; }
+/* One unlabelled binding: no label column, the colour control full width. */
+.ly-picker .tp-lblv_l { display: none; }
+.ly-picker .tp-lblv_v { width: 100%; }

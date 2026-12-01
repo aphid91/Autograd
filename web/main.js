@@ -15,7 +15,7 @@ import { render, BASE_COLOURS } from "./render.js";
 import { LayerPanel } from "./layerpanel.js";
 import { SCALE_PRESETS, SCALE_NAMES, compileScale, parseLut, scaleTable, scaleHz, noteName } from "./scale.js";
 import { BACKGROUND, byId, addLayer, removeLayer, renameLayer, setCurrent, isVisible, isActive,
-         setForActive, layerStats, mix, parseCss, rgbCss, isolate, tagLayers, resolveLayers, layerKey, mutedIds } from "./layers.js";
+         setForActive, layerStats, mix, parseCss, rgbCss, rgbToHsv, hueLock, fadeLevel, isolate, tagLayers, resolveLayers, layerKey, mutedIds } from "./layers.js";
 import { Shell } from "./ui.js";
 import { Panel, STATUS_COLOUR_DEFAULTS } from "./panel.js";
 import { ROUTE_NAMES, ROUTE_H_FIRST, ROUTE_V_FIRST, chooseRoute, planRun, routeWorks, turnTip } from "./planner.js";
@@ -503,7 +503,8 @@ function drawVideoFrame(ctx, s, vcam, alpha, extra = {}) {
     ...view, sim: s, alpha, ghosts: [],
     // The afterglow at the video's own time.
     ...layerOpts(recLayers, view.gateStatus ? gateStatus(s, s.tick + alpha, panel.video.tps) : null,
-                 view.beltStatus ? beltStatus(s, s.tick + alpha, panel.video.tps) : null, true),
+                 view.beltStatus ? beltStatus(s, s.tick + alpha, panel.video.tps) : null, true,
+                 { s, at: s.tick + alpha, rate: panel.video.tps }),
     pixels: s.screen ? { screen: s.screen, alpha: view.pixelAlpha, max: view.pixelMax, textBg: view.pixelTextBg } : null,
     onWorld: bloomHook("video"),
     ...extra,
@@ -1292,7 +1293,7 @@ function screenSample(acc, at, sc, lv) {
     ...view, part: "board", sim, alpha: Math.min(1, Math.max(0, at - sim.tick)), asciiChars: asciiChars(),
     hide: run ? runCopies().copies.filter(c => c.over).map(c => c.start) : null,
     pixels: sim?.screen ? { screen, alpha: view.pixelAlpha, max: view.pixelMax, textBg: view.pixelTextBg } : null,
-    ...layerOpts(lv, gT, bT),
+    ...layerOpts(lv, gT, bT, false, { s: sim, at, rate: clock.rate }),
     onCapture: b ? (c) => acc.addSample(c.canvas, 0) : null,
   });
   acc.addSample(ctx.canvas, 1);
@@ -1779,7 +1780,11 @@ let lvCache = null;
 function layerView() {
   if (!layersOn()) return null;
   const t = board.layers;
-  const key = `${board.revision}/${board.layersRev}/${JSON.stringify(t)}`;
+  // View > layer status > layer override: a status colour fades toward
+  // itself in the layer's hue, by the layer's tint, instead of toward the
+  // layer's colour.
+  const hueOn = !!view.layerHue;
+  const key = `${board.revision}/${board.layersRev}/${hueOn}/${JSON.stringify(t)}`;
   if (lvCache?.board === board && lvCache.key === key) return lvCache.lv;
   const stats = layerStats(board, t);
   const vis = (row) => isVisible(t, board.layerOf(row));
@@ -1789,7 +1794,12 @@ function layerView() {
     structs: board.structs.filter(st => vis(st.row)),
   } : null;
   const tints = new Map();
-  for (const l of t.list) if (l.colour && l.tint > 0 && isVisible(t, l.id)) tints.set(l.id, { rgb: hexRgb(l.colour), k: l.tint });
+  for (const l of t.list) if (l.colour && l.tint > 0 && isVisible(t, l.id)) tints.set(l.id, { rgb: hexRgb(l.colour), hsv: rgbToHsv(hexRgb(l.colour)), k: l.tint });
+  // What a tint does to one colour: with the override on, a status colour
+  // goes toward its own hue-locked self; anything else (no status colour:
+  // a machine's own, a keyboard, status colours off) toward the layer's.
+  const tinted = (tt, base, isStatus) =>
+    mix(base, hueOn && isStatus ? hueLock(base, tt.hsv) : tt.rgb, tt.k);
   // Each label at its layer's centre of mass plus the offset the player
   // dragged it to -- unless labels are switched off as a whole.
   const labels = [];
@@ -1799,12 +1809,12 @@ function layerView() {
     if (c) labels.push({ id: l.id, x: c[0] + (l.labelDx || 0), y: c[1] + (l.labelDy || 0), text: l.name, colour: l.colour, size: l.label });
   }
   const strs = new Map();   // "layer|base css" -> blended css, so a belt costs a lookup
-  const blend = (id, base) => {
-    const k = `${id}|${base}`;
+  const blend = (id, base, isStatus) => {
+    const k = `${id}|${base}|${isStatus}`;
     let c = strs.get(k);
     if (!c) {
       const tt = tints.get(id);
-      c = rgbCss(mix(parseCss(base) || [0.46, 0.47, 0.52], tt.rgb, tt.k));
+      c = rgbCss(tinted(tt, parseCss(base) || [0.46, 0.47, 0.52], isStatus));
       strs.set(k, c);
     }
     return c;
@@ -1842,8 +1852,8 @@ function layerView() {
       for (const st of board.structs) {
         const tt = tints.get(board.layerOf(st.row));
         if (!tt) continue;
-        const base = status?.get(st.row) || T.types[st.type].colour || [0.5, 0.5, 0.5];
-        out.set(st.row, mix(base, tt.rgb, tt.k));
+        const sc = status?.get(st.row);
+        out.set(st.row, tinted(tt, sc || T.types[st.type].colour || [0.5, 0.5, 0.5], !!sc));
       }
       if (!status) plainGate = out; else tintedGate = [status, out];
       return out;
@@ -1856,7 +1866,7 @@ function layerView() {
       return (x, y) => {
         const s0 = status?.(x, y) || null;
         const id = board.layerOf(board.cellId(board.grid[(y * W + x) * 4]));
-        return tints.has(id) ? blend(id, s0 || base) : s0;
+        return tints.has(id) ? blend(id, s0 || base, !!s0) : s0;
       };
     },
   };
@@ -1894,14 +1904,17 @@ function selectLayerLabel(id) {
 // One place, so the screen and a video frame cannot draw layers differently.
 // `forVideo`: the inactive washout is left out -- what can be touched is an
 // editing matter, like the selection and the ghosts.
-function layerOpts(lv, gTint, bTint, forVideo = false) {
+// `time`: the sim the labels' activity is read from, the time on screen in
+// ticks and its ticks a second (a video's own).
+function layerOpts(lv, gTint, bTint, forVideo = false,
+                   time = { s: sim, at: sim ? sim.tick + clock.alpha : 0, rate: clock.rate }) {
   return {
     dim: !forVideo && lv?.dim || null,
     gateTint: lv ? lv.gateTint(gTint) : gTint,
     beltTint: lv ? lv.beltTint(bTint, BASE_COLOURS.belt) : bTint,
     underTint: lv ? lv.beltTint(bTint, BASE_COLOURS.under) : null,
     lists: lv?.lists || null, hiddenCells: lv?.hidden || null,
-    layerLabels: lv?.labels || null,
+    layerLabels: layerLabelLook(lv, time.s, time.at, time.rate),
   };
 }
 
@@ -2126,14 +2139,14 @@ function gateStatus(s = sim, at = s ? s.tick + clock.alpha : 0, rate = clock.rat
   const keys = !!view.keysStatus;
   const key = `${s.version}|${at}|${fade}|${pal.key}|${truth}|${keys}`;
   if (c.gate?.[0] === key) return c.gate[1];
-  if (c.gateState?.[0] !== `${s.version}|${keys}`) c.gateState = [`${s.version}|${keys}`, gateStateOf(s, keys)];
+  const states = gateStates(s, keys);
   const out = new Map();
   if (truth) {
     const T = s.truth;
-    for (const [row, st] of c.gateState[1]) {
+    for (const [row, st] of states) {
       out.set(row, (T[row] ? pal.gate : pal.gateF)[st][st === GATE_RUNNING ? HEAT_LEVELS : heatLevel(s.fired[row], at, fade)]);
     }
-  } else for (const [row, st] of c.gateState[1]) {
+  } else for (const [row, st] of states) {
     out.set(row, pal.gate[st][st === GATE_RUNNING ? HEAT_LEVELS : heatLevel(s.fired[row], at, fade)]);
   }
   c.gate = [key, out];
@@ -2145,6 +2158,12 @@ function gateStatus(s = sim, at = s ? s.tick + clock.alpha : 0, rate = clock.rat
 // truthiness or not. Dev > View > keys obey status colours (`keys`) puts
 // them back in, and render.js then inks their legends white.
 const INTERACTIVE = new Set(["Keyboard", "Button"]);
+// Each machine's resting state, once per sim version (and keys setting).
+function gateStates(s, keys = !!view.keysStatus) {
+  const c = cacheOf(s);
+  if (c.gateState?.[0] !== `${s.version}|${keys}`) c.gateState = [`${s.version}|${keys}`, gateStateOf(s, keys)];
+  return c.gateState[1];
+}
 function gateStateOf(s, keys = false) {
   const out = new Map();
   for (const g of s.gates) {
@@ -2185,14 +2204,83 @@ function beltStatus(s = sim, at = s ? s.tick + clock.alpha : 0, rate = clock.rat
   const bySid = new Map();
   for (const seg of s.segments.values()) {
     const empty = seg.head === seg.tail;
-    let end = whole ? Math.max(seg.lastPush, seg.lastPop) : seg.lastPop;
-    if (!empty) end = Math.max(end, s.restTick(seg, whole ? seg.tail - 1 : seg.head));
+    const end = runEnd(s, seg, whole);
     bySid.set(seg.sid, (truth && !seg.truth ? pal.beltF : pal.belt)[empty ? BELT_EMPTY : BELT_STALLED][heatLevel(end, at, fadeFor(seg.length))]);
   }
   const W = s.board.width;
   const fn = (x, y) => bySid.get(s.segAt[y * W + x]) || null;
   c.belt = [key, fn];
   return fn;
+}
+
+// The tick a run last acted: a push or a pop, or an item still closing
+// up -- with "stalled but moving: green" off (`whole` false), only a pop
+// or the head still on its way to the end.
+function runEnd(s, seg, whole) {
+  let end = whole ? Math.max(seg.lastPush, seg.lastPop) : seg.lastPop;
+  if (seg.head !== seg.tail) end = Math.max(end, s.restTick(seg, whole ? seg.tail - 1 : seg.head));
+  return end;
+}
+
+// --- layer label status -------------------------------------------------------
+//
+// View > layer status > label status fade: a layer's label is lit while
+// anything on the layer acts, by exactly the afterglow's measure (a machine
+// running, or a run moving -- runEnd()), and fades over the dial's seconds
+// after the last of it stops. Seconds of sim time, so it freezes while
+// paused, like the afterglow by time.
+
+// Which layer each run is on: its first cell's. The player's side of the
+// bargain is that a run is all on one layer, so no run is split.
+function segLayers(s) {
+  const c = cacheOf(s);
+  if (c.segLayer?.[0] === s.version) return c.segLayer[1];
+  const B = s.board, W = B.width, out = new Map();
+  for (const list of [B.belts, B.unders]) for (const b of list) {
+    const sid = s.segAt[b.y * W + b.x];
+    if (sid && !out.has(sid)) out.set(sid, B.layerOf(b.row));
+  }
+  c.segLayer = [s.version, out];
+  return out;
+}
+
+// layer id -> the tick it last acted (Infinity while acting), per version.
+function layerActivity(s) {
+  s.sync();
+  const c = cacheOf(s), whole = view.beltActive !== false, keys = !!view.keysStatus;
+  const key = `${s.version}|${whole}|${keys}`;
+  if (c.act?.[0] === key) return c.act[1];
+  const out = new Map(), B = s.board;
+  const bump = (id, end) => {
+    const e = end > -Infinity ? end : -Infinity;   // never acted (or NaN): long ago
+    if (!(out.get(id) >= e)) out.set(id, e);
+  };
+  for (const [row, st] of gateStates(s, keys)) bump(B.layerOf(row), st === GATE_RUNNING ? Infinity : s.fired[row]);
+  const lay = segLayers(s);
+  for (const seg of s.segments.values()) {
+    const id = lay.get(seg.sid);
+    if (id !== undefined) bump(id, runEnd(s, seg, whole));
+  }
+  c.act = [key, out];
+  return out;
+}
+
+// The labels as this frame draws them: each with the box's opacity and,
+// with the fade on, its own opacity (down to the min visibility) or -- with
+// "fade to belt colours" -- its text going from belt moving to belt empty,
+// in the layer's hue, fully opaque.
+function layerLabelLook(lv, s, at, rate) {
+  const labels = lv?.labels;
+  if (!labels?.length) return null;
+  const box = view.layerLabelBox ?? 0.82, fadeS = view.layerLabelFade || 0;
+  if (!(fadeS > 0) || !s) return labels.map(l => ({ ...l, box }));
+  const act = layerActivity(s), fade = fadeS * rate, minA = Math.min(1, Math.max(0, view.layerLabelMin || 0));
+  const belt = view.layerLabelBelt ? [hexRgb(statusColours.beltEmpty), hexRgb(statusColours.beltMoving)] : null;
+  return labels.map(l => {
+    const f = fadeLevel(act.get(l.id) ?? -Infinity, at, fade);
+    if (belt) return { ...l, box, colour: rgbCss(hueLock(mix(belt[0], belt[1], f), rgbToHsv(hexRgb(l.colour)))) };
+    return { ...l, box, alpha: minA + (1 - minA) * f };
+  });
 }
 
 // What the Status pane's live readout says about a row: a gate's channels,

@@ -13,6 +13,7 @@ import {
   renameLayer, setCurrent, isVisible, isActive, setForActive, layerStats, byId,
   isolate, isOnlyActive, wrapLabel, LABEL_MAX,
 } from "../layers.js";
+import { rgbToHsv, hsvRgb, hueLock, fadeLevel } from "../layers.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = join(here, "..", "..");
@@ -333,4 +334,24 @@ test("a Board places resolved entries on their layers", () => {
   const layer = t.list.find(l => l.name === "Imported");
   assert.equal(board.layerOf(board.entityAt(3, 3)), layer.id);
   assert.equal(board.layerOf(board.entityAt(4, 3)), BACKGROUND);
+});
+
+test("layer override: a status colour keeps its saturation and value and takes the layer's hue", () => {
+  const close = (a, b) => a.forEach((v, i) => assert.ok(Math.abs(v - b[i]) < 1e-9, `${a} vs ${b}`));
+  for (const c of [[0.27, 0.66, 0.33], [0.78, 0.26, 0.24], [0.86, 0.72, 0.18], [0, 0, 0], [1, 1, 1]]) close(hsvRgb(...rgbToHsv(c)), c);
+  const blue = rgbToHsv([0.2, 0.3, 0.9]);
+  const out = rgbToHsv(hueLock([0.78, 0.26, 0.24], blue));    // the default "starved" red
+  const red = rgbToHsv([0.78, 0.26, 0.24]);
+  assert.ok(Math.abs(out[0] - blue[0]) < 1e-9, "hue from the layer");
+  assert.ok(Math.abs(out[1] - red[1]) < 1e-9 && Math.abs(out[2] - red[2]) < 1e-9, "saturation and value from the status colour");
+  close(hueLock([0.78, 0.26, 0.24], rgbToHsv([0.5, 0.5, 0.5])), [0.78, 0.78, 0.78]);   // a grey layer: greys
+});
+
+test("a label's fade: lit while acting and for two ticks, then linear to 0", () => {
+  assert.equal(fadeLevel(Infinity, 100, 10), 1);
+  assert.equal(fadeLevel(99, 100, 10), 1);
+  assert.ok(Math.abs(fadeLevel(90, 100, 10) - 0.2) < 1e-12);
+  assert.equal(fadeLevel(50, 100, 10), 0);
+  assert.equal(fadeLevel(90, 100, 0), 0, "no fade: dark once the hold is over");
+  assert.equal(fadeLevel(-Infinity, 100, 10), 0, "never acted");
 });

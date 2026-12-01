@@ -1111,7 +1111,13 @@ function drawLayerLabels(ctx, labels, cam, dpr, hits = null, sel = null) {
     const padX = px * 0.35, padY = px * 0.2;
     const bw = w + 2 * padX, bh = lh * lines.length + 2 * padY;
     if (sx + bw / 2 < 0 || sx - bw / 2 > cam.w || sy + bh / 2 < 0 || sy - bh / 2 > cam.h) continue;
-    ctx.fillStyle = "rgba(0,0,0,0.82)";
+    // `alpha`: a fading label (View > layer status), 1 otherwise; `box`
+    // the opacity of the box behind it. A label faded out entirely is not
+    // there to tap.
+    const a = l.alpha ?? 1;
+    if (!(a > 0.02)) continue;
+    ctx.globalAlpha = a;
+    ctx.fillStyle = `rgba(0,0,0,${l.box ?? 0.82})`;
     ctx.fillRect(sx - bw / 2, sy - bh / 2, bw, bh);
     hits?.push({ id: l.id, x0: sx - bw / 2, y0: sy - bh / 2, x1: sx + bw / 2, y1: sy + bh / 2 });
     if (l.id === sel) {
@@ -1123,5 +1129,6 @@ function drawLayerLabels(ctx, labels, cam, dpr, hits = null, sel = null) {
     }
     ctx.fillStyle = l.colour;
     lines.forEach((t, i) => ctx.fillText(t, sx, sy + (i - (lines.length - 1) / 2) * lh));
+    ctx.globalAlpha = 1;
   }
 }

@@ -438,6 +438,45 @@ both ticked.
   its own colour **or a status colour** -- by the layer's own amount, so at
   1 the layer wins and below it both read. Lifted selections and ghosts are
   not tinted.
+- **View > layer status** (its own folder) holds five dials, all View keys
+  (`LAYER_STATUS_DEFAULTS` in panel.js), so they ride presets and
+  presentations:
+  - **layer override**: a *status* colour takes the hue of its layer's
+    colour and keeps its own saturation and value (`hueLock()` in
+    layers.js), so the status pickers still set those two; their hue is
+    simply unused while it is on. The layer's **tint** is then how far: 0
+    the plain status colours, 1 fully hue-locked. Anything without a
+    status colour (status colours off, keyboards and buttons) still tints
+    toward the layer's colour as before. Background has no colour and is
+    untouched; a grey, black or white layer colour gives saturation 0, so
+    that layer's states read as greys rather than red. Belts go per cell
+    through the same blend cache, so nothing is per run here.
+  - **label status fade (s)**, 0 off: a layer label is lit while anything
+    on its layer acts and fades over that many seconds after the last of it
+    stops. "Acts" is exactly the afterglow's measure: a machine in the
+    RUNNING state (so a layer with an un-backed-up Source is always lit),
+    the tick it last fired, or a run's `runEnd()` -- push, pop, an item
+    closing up, per "stalled but moving: green". Sim seconds at the current
+    rate, so it freezes while paused. A run counts for its **first cell's
+    layer** (`segLayers()`): the player's side of the bargain is that a run
+    is all on one layer. `layerActivity()` is once per sim version;
+    `fadeLevel()` (layers.js, tested) is the two-tick hold then linear.
+  - **fade to belt colours**: the label's text goes from belt moving to
+    belt empty, both hue-locked to the layer, instead of fading out; fully
+    opaque.
+  - **label min visibility**: the least a fading label shows (lerped, so 0
+    is invisible). A label below 2% is not drawn and so cannot be tapped.
+  - **label box opacity**: the black box behind every layer label (0.82
+    was the fixed value before).
+- **The colour swatch opens Tweakpane's picker** (`openPicker()` in
+  layerpanel.js; the native `<input type=color>` neither showed the colour
+  on Android nor took a typed one): a box beside the panel with the
+  saturation/value square, hue strip and hex box, starting at the layer's
+  colour. A pick is reported when it ends (`ev.last`: a drag let go, the
+  hex box entered), so a drag is one undo step. Done, Esc, a tap outside,
+  hiding the panel or the layer going away close it; an undo moves it to
+  the restored colour unless a drag is under way. Checked in Chromium as a
+  Pixel 7: opens at the layer's colour, `#123456` typed lands on the swatch.
 - **The tint slider sets every active layer** (not Background); each layer
   keeps its value after. It shows the current layer's value (with
   Background current, the first active layer's).

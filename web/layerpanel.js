@@ -11,11 +11,13 @@
 // callback and main.js applies it. `update(model)` redraws the list only
 // when what it shows changed, so it is cheap to call every frame -- and a
 // rebuild never happens under a finger: the sliders are built once, and a
-// colour is reported on `change` (the picker closing), not per drag step.
+// colour is reported only when a pick ends (see openPicker()), not per drag
+// step -- each colour change is an undo step.
 
 import { icon } from "./icons.js";
 import { LABEL_MAX } from "./layers.js";
 import { persistEnabled } from "./persist.js";
+import { Pane } from "./vendor/tweakpane-4.0.5.min.js";
 
 const HOLD_MS = 500, HOLD_SLOP = 10;   // a long press, as the shell's
 const DOUBLE_TAP_MS = 350;
@@ -107,7 +109,74 @@ export class LayerPanel {
     return { wrap, input, out };
   }
 
-  show(on) { this.root.dataset.open = String(!!on); }
+  show(on) {
+    this.root.dataset.open = String(!!on);
+    if (!on) this.closePicker();
+  }
+
+  // The layer colour picker: Tweakpane's (a saturation/value square, a hue
+  // strip and a hex box), the same one View > status colours uses, opened
+  // beside the panel at the swatch tapped and starting at the layer's
+  // colour. A pick is reported when it ends -- a drag let go, the hex box
+  // entered -- so a drag is one undo step, not dozens; the swatch in the
+  // picker shows the colour as it goes. Done, Esc, a tap outside, hiding
+  // the panel or the layer going away close it.
+  openPicker(id, name, colour, anchor) {
+    this.closePicker();
+    const host = this.root.parentElement;
+    const box = el("div", "ly-picker", { role: "dialog", "aria-label": `${name} colour` });
+    const title = el("div", "ly-picker-title");
+    title.textContent = name;
+    const pdiv = el("div", "ly-picker-pane");
+    const done = el("button", "b ly-picker-done", { type: "button" });
+    done.textContent = "Done";
+    box.append(title, pdiv, done);
+    host.append(box);
+    const obj = { colour };
+    const pane = new Pane({ container: pdiv });
+    const bind = pane.addBinding(obj, "colour", { label: "", view: "color", picker: "inline", expanded: true });
+    const p = this.picker = { id, obj, pane, bind, box, held: false };
+    bind.on("change", (ev) => {
+      p.held = !ev.last;
+      if (ev.last && /^#[0-9a-f]{6}$/i.test(obj.colour)) this.cb.onColour(id, obj.colour.toLowerCase());
+    });
+    done.addEventListener("click", () => this.closePicker());
+    // Beside the panel, level with the swatch, kept on the board.
+    const hr = host.getBoundingClientRect(), ar = anchor.getBoundingClientRect(), pr = this.root.getBoundingClientRect();
+    const bw = box.offsetWidth, bh = box.offsetHeight;
+    const left = Math.min(pr.right - hr.left + 6, hr.width - bw - 6);
+    const top = Math.max(6, Math.min(ar.top - hr.top - 10, hr.height - bh - 6));
+    box.style.left = `${Math.max(6, left)}px`;
+    box.style.top = `${top}px`;
+    p.outside = (e) => { if (!box.contains(e.target) && e.target !== anchor) this.closePicker(); };
+    p.key = (e) => { if (e.key === "Escape") this.closePicker(); };
+    // Next frame, so the tap that opened it is not the tap that closes it.
+    requestAnimationFrame(() => {
+      if (this.picker !== p) return;
+      document.addEventListener("pointerdown", p.outside, true);
+      document.addEventListener("keydown", p.key);
+    });
+  }
+
+  closePicker() {
+    const p = this.picker;
+    if (!p) return;
+    this.picker = null;
+    document.removeEventListener("pointerdown", p.outside, true);
+    document.removeEventListener("keydown", p.key);
+    p.pane.dispose();
+    p.box.remove();
+  }
+
+  // The layer's colour changed elsewhere (an undo, say): follow it, unless
+  // a drag in the picker is under way. Gone: close.
+  syncPicker(rows) {
+    const p = this.picker;
+    if (!p) return;
+    const r = rows.find(x => x.id === p.id);
+    if (!r || !r.colour) { this.closePicker(); return; }
+    if (!p.held && r.colour !== p.obj.colour.toLowerCase()) { p.obj.colour = r.colour; p.bind.refresh(); }
+  }
 
   // { w, listH } in CSS px, either absent for the stylesheet's default.
   // Clamped to the board, so a size saved on a larger screen still fits.
@@ -157,6 +226,7 @@ export class LayerPanel {
     const sig = JSON.stringify(m);
     if (sig === this.sig) return;
     this.sig = sig;
+    this.syncPicker(m.rows);
     this.renderList(m);
     this.renameBtn.dataset.disabled = String(!m.canEdit);
     this.deleteBtn.dataset.disabled = String(!m.canEdit);
@@ -180,14 +250,11 @@ export class LayerPanel {
       row.dataset.current = String(r.current);
       row.dataset.hidden = String(!r.visible);
 
-      // The colour: a native picker over a swatch. Background has none.
-      const sw = el("span", "ly-swatch");
+      // The colour: a swatch that opens the picker. Background has none.
+      const sw = el(r.colour ? "button" : "span", "ly-swatch", r.colour ? { type: "button", "aria-label": `${r.name} colour` } : {});
       if (r.colour) {
         sw.style.background = r.colour;
-        const pick = el("input", "", { type: "color", "aria-label": `${r.name} colour` });
-        pick.value = r.colour;
-        pick.addEventListener("change", () => this.cb.onColour(r.id, pick.value));
-        sw.append(pick);
+        sw.addEventListener("click", () => this.openPicker(r.id, r.name, r.colour, sw));
       } else sw.dataset.none = "true";
 
       const name = el("button", "ly-name", { type: "button" });

@@ -311,6 +311,44 @@ export function parseCss(c) {
 
 export const rgbCss = (c) => `rgb(${(c[0] * 255) | 0},${(c[1] * 255) | 0},${(c[2] * 255) | 0})`;
 
+// View > layer status > layer override: a status colour keeps its own
+// saturation and value and takes the hue of the layer's colour. A layer
+// colour with no hue to speak of (grey, black, white) gives saturation 0,
+// so that layer's states read as shades of grey rather than as red.
+const GREY_S = 0.02;
+export function rgbToHsv([r, g, b]) {
+  const mx = Math.max(r, g, b), mn = Math.min(r, g, b), d = mx - mn;
+  let h = 0;
+  if (d > 0) {
+    if (mx === r) h = ((g - b) / d) % 6;
+    else if (mx === g) h = (b - r) / d + 2;
+    else h = (r - g) / d + 4;
+    h = ((h / 6) % 1 + 1) % 1;
+  }
+  return [h, mx > 0 ? d / mx : 0, mx];
+}
+export function hsvRgb(h, s, v) {
+  const i = Math.floor(h * 6) % 6, f = h * 6 - Math.floor(h * 6);
+  const p = v * (1 - s), q = v * (1 - f * s), t = v * (1 - (1 - f) * s);
+  return [[v, t, p], [q, v, p], [p, v, t], [p, q, v], [t, p, v], [v, p, q]][i];
+}
+// `layer` is the layer colour's [h, s, v] (rgbToHsv), worked out once.
+export function hueLock(rgb, layer) {
+  const [, s, v] = rgbToHsv(rgb);
+  return layer[1] < GREY_S ? [v, v, v] : hsvRgb(layer[0], s, v);
+}
+
+// View > layer status > label status fade: how lit a layer's label is, 1
+// down to 0, from the tick its layer last acted (`end`, Infinity while
+// something on it is still acting), the time on screen and the fade in
+// ticks. The same two-tick hold as the afterglow, then linear, unstepped.
+export function fadeLevel(end, at, fadeTicks, hold = 2) {
+  const since = at - end;
+  if (!(since >= hold)) return 1;
+  if (!(fadeTicks > 0)) return 0;
+  return Math.max(0, 1 - (since - hold) / fadeTicks);
+}
+
 // One pass over the entity table: each layer's member count and the centre
 // of mass of its cells (each footprint's centre, weighted by its area), and
 // -- when a layer is hidden -- a mask of the cells hidden entities cover,
