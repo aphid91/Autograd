@@ -3239,6 +3239,18 @@ spans (`paint/render/structs/ports`), and off they cost one boolean test.
 `window.gates.setProfiling(true)` and `gates.profText()` do the same from
 the console or a headless test.
 
+**Where the GPU time goes, with GPU sync on.** A span measures the CPU,
+and a GPU wait lands on whichever call first needs the work finished --
+which was bloom's upload of the 2D canvas, so on a phone (the `GameOfLife`
+-sized board, GL renderer on) `bloom` read 33-40 ms of a 78-95 ms frame
+and said nothing about why. With Debug > GPU sync each GPU step now ends
+in a 1-pixel readback and so gets its own span: `render/gl/gpu` (the GL
+board's own GPU time), and `render/bloom/upload`, `passes`, `composite`.
+Only with the switch on; off, nothing waits. Bloom's upload also no
+longer flips (`UNPACK_FLIP_Y`, which can force a slow copy of a canvas):
+BRIGHT reads the source upside down instead, checked identical to under
+a thousandth of a level on average, Canvas and GL.
+
 **These are main-thread CPU times.** Canvas 2D *records* draw calls there
 and rasterises them later, so a fill's pixel cost is in no span: `frame`
 (paint to paint) minus `paint` is idle, raster and compositing. **GPU sync**

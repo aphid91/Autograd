@@ -12,7 +12,7 @@
 // overlay, bloom, keys on top, text, editing marks -- is still Canvas 2D,
 // exactly as before.
 //
-import { span } from "./prof.js";
+import { span, prof } from "./prof.js";
 
 // Geometry is uploaded once per board revision (or when the drawn lists
 // change). Colours are worked out in the vertex shaders (statusColour(),
@@ -980,6 +980,9 @@ export class GLBoard {
 
     if (dim) this.washout(board, p, dim, w, h);
     gl.bindVertexArray(null);
+    // Debug > GPU sync: this pass's own GPU time, as its own span, rather
+    // than charged to whatever next waits on it (the copy, or the bloom).
+    if (prof.on && prof.gpuSync) span("gpu", () => gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, this.px || (this.px = new Uint8Array(4))));
     return true;
   }
 

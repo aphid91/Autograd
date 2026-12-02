@@ -33,8 +33,11 @@ uniform sampler2D src;
 uniform vec2 texel;     // one source pixel
 uniform float cutoff, knee;
 out vec4 o;
+// The source is uploaded top row first (no UNPACK_FLIP_Y: see apply()),
+// so it is read upside down here and the chain below is in GL's own
+// orientation, bottom row first, as before.
 vec3 pick(vec2 t) {
-  vec3 c = texture(src, t).rgb;
+  vec3 c = texture(src, vec2(t.x, 1.0 - t.y)).rgb;
   float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
   // A soft threshold: 0 below cutoff - knee, rising quadratically to the
   // straight (l - cutoff) above cutoff + knee.
@@ -88,6 +91,12 @@ uniform sampler2D src;
 uniform float gain;
 out vec4 o;
 void main() { o = vec4(min(texture(src, uv).rgb * gain, vec3(1.0)), 1.0); }`;
+
+import { begin, end, prof } from "./prof.js";
+// Debug > GPU sync: wait for each step's GPU work to finish (a 1-pixel
+// readback), so the profile shows where the time goes rather than piling
+// it all on whichever step happens to wait first.
+const syncOn = () => prof.on && prof.gpuSync;
 
 export const BLOOM_LEVELS = 8;
 
@@ -192,9 +201,18 @@ export class Bloom {
     const src = source, gl = this.gl;
     if (!(intensity > 0) || !src.width || !src.height) return;
     this.resize(src.width, src.height);
+    // The upload waits for everything drawn into `src` so far to finish
+    // rasterising (and, with the GL renderer, for the GL board's GPU work),
+    // so on a phone most of this span can be that wait rather than the
+    // copy. Unflipped: UNPACK_FLIP_Y with a canvas source can force a slow
+    // copy, and flipping in BRIGHT costs nothing.
+    begin("upload");
     gl.bindTexture(gl.TEXTURE_2D, this.src);
-    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, src);
+    if (syncOn()) gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, this.px || (this.px = new Uint8Array(4)));
+    end();
+    begin("passes");
     // n levels, the deepest weighted by the fraction past n - 1, so the
     // radius is continuous: 1 is the bright pass alone, 2 adds one level.
     const L = this.levels, r = Math.min(L.length, Math.max(1, radius));
@@ -213,7 +231,9 @@ export class Bloom {
       top = L[i].up;
     }
     this.pass(this.out, null, L[0].w, L[0].h, top.tex, { gain: intensity });
-
+    if (syncOn()) gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, this.px);
+    end();
+    begin("composite");
     ctx.save();
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.globalCompositeOperation = "lighter";
@@ -221,5 +241,6 @@ export class Bloom {
     ctx.imageSmoothingEnabled = true;
     ctx.drawImage(this.canvas, 0, 0, src.width, src.height);
     ctx.restore();
+    end();
   }
 }
