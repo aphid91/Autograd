@@ -239,10 +239,10 @@ export function render(ctx, board, cam, dpr, opts = {}) {
     span("keys", () => drawStructs(ctx, board.T, keyStructs, z, px, on, S, view.ports, view.labels, view.gateTint || null));
     // An inactive layer's key is washed out like the rest of its layer.
     const rows = view.dim?.rows;
-    if (rows?.size) {
+    if (rows?.size) span("keyDim", () => {
       const rects = keyStructs.filter(s => rows.has(s.row)).map(s => [s.x, s.y, s.w, s.h]);
       if (rects.length) drawDim(ctx, rects, on, world);
-    }
+    });
     ctx.restore();
   };
   const ghosts = (view.ghosts || [view.ghost]).filter(Boolean);
@@ -465,7 +465,7 @@ function drawBoardGL(ctx, gl, board, cam, dpr, view, L, boardStructs, keysTop, h
     begin("itemPoints");
     const { pts } = itemPoints(view.sim, view.alpha || 0, {
       visible: (x0, y0, x1, y1) => on(x0, y0, x1 - x0, y1 - y0),
-      reach: 0.5 + ITEM.r,
+      reach: 0.5 + ITEM.r, still: !!view.itemsStill,
     });
     end();
     const out = gl.itemScratch && gl.itemScratch.length >= pts.length ? gl.itemScratch : (gl.itemScratch = new Float32Array(Math.max(3072, pts.length * 2)));
@@ -1082,7 +1082,7 @@ function drawItems(ctx, sim, alpha, z, on, S, hidden = null, W = 0, dimCells = n
   begin("itemPoints");
   const { pts } = itemPoints(sim, alpha, {
     visible: (x0, y0, x1, y1) => on(x0, y0, x1 - x0, y1 - y0),
-    reach: 0.5 + ITEM.r,
+    reach: 0.5 + ITEM.r, still: !!view.itemsStill,
   });
   end();
   begin("discs");

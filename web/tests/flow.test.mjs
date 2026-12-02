@@ -193,3 +193,30 @@ test("a run is one path through its corners, meeting its machines at their ports
     assert.ok(corners > 0 && fed > 0 && drained > 0, `${name}: no corners or ports to test`);
   }
 });
+
+// `still` (tick rates far above the frame rate): the state as it stands --
+// no forecast, nothing between two places. Every item is either on a run at
+// its closed-form position or on its machine's wait point / out-edge, and the
+// count is the state's own: what is on the runs plus what the machines hold.
+test("still draws the state with no forecast", async () => {
+  const sim = await load("cpu.npz");
+  for (let i = 0; i < 60; i++) sim.step();
+  const forecast = sim.forecast;
+  sim.forecast = () => { throw new Error("still must not forecast"); };
+  try {
+    const { pts } = itemPoints(sim, 0.7, { still: true, reach: 0.72 });
+    let held = 0, onRuns = 0;
+    for (const g of sim.gates) {
+      for (let c = 0; c < g.sim.n_in; c++) if (sim.inHeld(g.row, c)) held++;
+      for (let c = 0; c < g.sim.n_out; c++) if (sim.outHeld(g.row, c)) held++;
+    }
+    for (const seg of sim.segments.values()) onRuns += seg.tail - seg.head;
+    assert.ok(pts.length / 3 > 0);
+    // Buried tiles draw nothing and Sinks swallow theirs, so at most this many.
+    assert.ok(pts.length / 3 <= onRuns + held, `${pts.length / 3} > ${onRuns + held}`);
+    // Alpha is ignored: the same picture at any alpha.
+    assert.deepEqual(itemPoints(sim, 0.1, { still: true, reach: 0.72 }).pts, pts);
+  } finally {
+    sim.forecast = forecast;
+  }
+});

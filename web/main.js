@@ -1986,6 +1986,10 @@ function paint(now) {
   const opts = S("args", () => ({ ...view, gl, selected: info,
                                 glStatus: gl && sim ? S("glStatus", () => glStatus(sim, sim.tick + clock.alpha, clock.rate)) : null,
                                 glLayers: gl ? lv?.glTable || null : null, ghosts, sim, alpha: clock.alpha, hide,
+                                // More than two ticks a frame: items drawn as the state has them,
+                                // with no forecast (flow.js `still`) -- animating one tick of
+                                // hundreds is invisible, and the forecast is a whole extra step.
+                                itemsStill: !clock.paused && clock.rate * MB.frameSec > 2,
                                 vector: S("vectorMarks", vectorMarks), asciiChars: asciiChars(),
                                 indexLabels: S("indexLabels", indexLabels), noteSel: noteEdit, noteGrips: labelHeld(),
                                 buttonGrips: shell?.state.mode === "build" ? S("buttonBoxes", buttonBoxes) : null,

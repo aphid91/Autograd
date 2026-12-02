@@ -2016,16 +2016,27 @@ out-edge" for an instant; and a lane that turns along another's centre
 line (Route's a to the right output, Merge's a) crosses that lane's discs
 mid-tick.
 
-**The machines' paths are built once per tick.** Everything about an item
-in or leaving a machine -- its path over the tick, or the point it waits
-at -- is fixed by the state and the forecast; only `along(path, alpha)`
-moves with the frame. So `gatePaths()` builds them for every machine once
-per sim version (cached on the sim as `flowGates`, keyed with the reach),
-each machine's geometry is kept on its gate record (`flowGeom`: a rebuild
-makes new records), and a frame only culls whole machines by their box and
-places each item. On `test`: `itemPoints()` 2.65 → about 0.35 ms a frame
-between ticks; a frame that starts a tick pays the build once (~2.5 ms).
-At tick rates above the frame rate every frame does.
+**The machines' paths are built once per tick, for what is on screen.**
+Everything about an item in or leaving a machine -- its path over the
+tick, or the point it waits at -- is fixed by the state and the forecast;
+only `along(path, alpha)` moves with the frame. So `gateItems()` builds a
+machine's items only when it is on screen and the state has moved since,
+keeping them on its gate record (`flowItems`/`flowKey`; its geometry and
+box too, `flowGeom`/`flowBox` -- a rebuild makes new records). A first
+version built every machine on the board once per tick: fine at 30 tps,
+but at 20k tps every frame is a new tick, and zoomed in it paid for the
+whole board.
+
+**`still`: no forecast above two ticks a frame.** main.js sets
+`itemsStill` when the clock plays at more than two ticks per frame
+(`rate * MB.frameSec`), and `itemPoints()` then draws the state as it
+stands -- runs at their closed-form positions, inputs at wait points,
+results on out-edges, alpha ignored -- with an empty forecast. A frame at
+20k tps shows a state ~330 ticks on, so animating one tick of it is
+invisible, and the forecast is a whole extra `fullStep()`: on a phone that
+and the paths made `itemPoints` 10-19 ms a frame. In Node on `test`, a new
+tick every frame: 4.56 -> 2.00 ms whole board, 2.30 -> 0.08 ms zoomed in.
+Paused, and in videos, the forecast is used as before.
 
 `tests/flow.test.mjs` pins it: every fire sends each consumed input down
 exactly one link and reaches each result exactly once (all machines, 200

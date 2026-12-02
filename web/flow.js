@@ -254,7 +254,12 @@ export function itemPoints(sim, alpha, opts = {}) {
   const T = sim.T, E = T.entity, UNIT = sim.UNIT;
   const visible = opts.visible || (() => true);
   const reach = opts.reach ?? 0.72;
-  const F = sim.forecast();
+  // `still`: draw the state as it stands, with nothing moving over the tick
+  // -- no forecast. For tick rates far above the frame rate, where a frame
+  // shows a state hundreds of ticks on and animating one tick of it is
+  // invisible; the forecast (a full extra step) was most of the cost there.
+  const F = opts.still ? STILL : sim.forecast();
+  if (opts.still) alpha = 0;
   const pts = [], ends = [];
   const put = (p, value, end = false) => {
     if (!p) return;
@@ -343,65 +348,69 @@ export function itemPoints(sim, alpha, opts = {}) {
   // once per sim version (per tick) for every machine, and a frame only
   // culls them and places each item along its path. Building them was most
   // of this function's cost: 2.5 of 2.65 ms a frame on `test`.
-  const gp = gatePaths(sim, F, reach, gateGeom, world, inPortOf, onward, outPortOf);
-  for (const e of gp) {
-    if (!visible(e.x0, e.y0, e.x1, e.y1)) continue;
-    for (const it of e.items) put(it.path ? along(it.path, alpha) : it.pt, it.value, it.end);
+  // Built per machine, only for the machines on screen, and kept on the
+  // gate record until the state moves (`key`), so a zoomed-in view at a
+  // high tick rate pays for what it shows, not for the board.
+  const key = `${sim.version}|${reach}|${opts.still ? 1 : 0}`;
+  for (const g of sim.gates) {
+    let b = g.flowBox;
+    if (!b) {
+      const [ox, oy] = sim.originOf(g.row);
+      b = g.flowBox = [ox - 1, oy - 1, ox + sim.f(g.row, E.F_W) + 1, oy + sim.f(g.row, E.F_H) + 1];
+    }
+    if (!visible(b[0], b[1], b[2], b[3])) continue;
+    if (g.flowKey !== key) { g.flowItems = gateItems(sim, g, F, gateGeom, world, inPortOf, onward, outPortOf); g.flowKey = key; }
+    for (const it of g.flowItems) put(it.path ? along(it.path, alpha) : it.pt, it.value, it.end);
   }
   return { pts, ends };
 }
 
-// Every machine's items for the tick on screen, as paths over the tick (or
-// a fixed point): [{ x0, y0, x1, y1, items: [{ path | pt, value, end }] }],
-// cached on the sim per version and reach.
-function gatePaths(sim, F, reach, gateGeom, world, inPortOf, onward, outPortOf) {
-  const key = `${sim.version}|${reach}`;
-  if (sim.flowGates?.key === key) return sim.flowGates.list;
-  const T = sim.T, E = T.entity, list = [];
-  for (const g of sim.gates) {
-    const row = g.row, s = g.sim;
-    const fire = F.fires.get(row);
-    const h = sim.f(row, E.F_H), w = sim.f(row, E.F_W);
-    const [ox, oy] = sim.originOf(row);
-    const items = [];
-    const put = (p, value, end = false) => { if (p) items.push({ pt: p, value, end }); };
-    const putPath = (path, value, end = false) => items.push({ path, value, end });
-    let gg = null;
-    const geo = () => (gg || (gg = gateGeom(g)));
+// One machine's items for the tick on screen, as paths over the tick (or a
+// fixed point): [{ path | pt, value, end }]. Nothing here but the final
+// along() depends on alpha.
+function gateItems(sim, g, F, gateGeom, world, inPortOf, onward, outPortOf) {
+  const T = sim.T;
+  const row = g.row, s = g.sim;
+  const fire = F.fires.get(row);
+  const items = [];
+  const put = (p, value, end = false) => { if (p) items.push({ pt: p, value, end }); };
+  const putPath = (path, value, end = false) => items.push({ path, value, end });
+  let gg = null;
+  const geo = () => (gg || (gg = gateGeom(g)));
 
-    for (let c = 0; c < s.n_in; c++) {
-      if (!sim.inHeld(row, c)) continue;
-      const i = inPortOf(g, c);
-      if (i < 0) continue;
-      const ip = geo().geo.ins[i];
-      if (!ip.wait) continue;                       // Sink: gone once inside
-      if (fire && fire.consumed.includes(c)) {
-        const j = linkFor(T, g.td, i, fire.values, fire.results);
-        if (j < 0) continue;
-        const oc = s.out_ch[j];
-        const { more, end } = fire.produced.includes(oc) ? onward(g, oc) : { more: [], end: true };
-        putPath([...world(geo(), ip.outs.get(j)), ...more], fire.results[oc], end);
-      } else {
-        put([geo().ox + ip.wait[0], geo().oy + ip.wait[1]], sim.inValue(row, c));
-      }
-    }
-
-    for (let c = 0; c < s.n_out; c++) {
-      const held = sim.outHeld(row, c);
-      const made = !held && fire && s.n_in === 0 && fire.produced.includes(c);
-      if (!held && !made) continue;
-      const j = outPortOf(g, c);
+  for (let c = 0; c < s.n_in; c++) {
+    if (!sim.inHeld(row, c)) continue;
+    const i = inPortOf(g, c);
+    if (i < 0) continue;
+    const ip = geo().geo.ins[i];
+    if (!ip.wait) continue;                       // Sink: gone once inside
+    if (fire && fire.consumed.includes(c)) {
+      const j = linkFor(T, g.td, i, fire.values, fire.results);
       if (j < 0) continue;
-      const e = geo().geo.outs[j].edge, at = [geo().ox + e[0], geo().oy + e[1]];
-      const { more } = onward(g, c);
-      // A generator's new item that will not move this tick (pushed onto a
-      // packed run, or held) would sit on the edge on top of the item just
-      // leaving it. It is drawn from the next tick, where the state has it.
-      if (made && polyLength([at, ...more]) < 1e-9) continue;
-      putPath([at, ...more], held ? sim.outValue(row, c) : fire.results[c]);
+      const oc = s.out_ch[j];
+      const { more, end } = fire.produced.includes(oc) ? onward(g, oc) : { more: [], end: true };
+      putPath([...world(geo(), ip.outs.get(j)), ...more], fire.results[oc], end);
+    } else {
+      put([geo().ox + ip.wait[0], geo().oy + ip.wait[1]], sim.inValue(row, c));
     }
-    if (items.length) list.push({ x0: ox - 1, y0: oy - 1, x1: ox + w + 1, y1: oy + h + 1, items });
   }
-  sim.flowGates = { key, list };
-  return list;
+
+  for (let c = 0; c < s.n_out; c++) {
+    const held = sim.outHeld(row, c);
+    const made = !held && fire && s.n_in === 0 && fire.produced.includes(c);
+    if (!held && !made) continue;
+    const j = outPortOf(g, c);
+    if (j < 0) continue;
+    const e = geo().geo.outs[j].edge, at = [geo().ox + e[0], geo().oy + e[1]];
+    const { more } = onward(g, c);
+    // A generator's new item that will not move this tick (pushed onto a
+    // packed run, or held) would sit on the edge on top of the item just
+    // leaving it. It is drawn from the next tick, where the state has it.
+    if (made && polyLength([at, ...more]) < 1e-9) continue;
+    putPath([at, ...more], held ? sim.outValue(row, c) : fire.results[c]);
+  }
+  return items;
 }
+
+// The empty forecast, for `still`: nothing pops, fires, pushes or hands off.
+const STILL = { pops: new Set(), fires: new Map(), pushFrom: new Map(), directFrom: new Map() };
