@@ -438,6 +438,22 @@ both ticked.
   its own colour **or a status colour** -- by the layer's own amount, so at
   1 the layer wins and below it both read. Lifted selections and ghosts are
   not tinted.
+
+  **The tint must cost a lookup per drawn entity, nothing more.** It used
+  to build a `"layer|css|status"` key string per belt per frame, and rebuild
+  the machines' whole tinted map every frame while playing (the status map
+  is a new object each frame, so its cache never hit), handing every
+  machine a *fresh* rgb array -- which also defeated render.js's `cssOf()`
+  memo, keyed by identity, so each machine's css string was re-formatted
+  every frame. On `test` with 36 layers, whole board, playing: belts'
+  `group` 0.96 → 3.37 ms and `bodies` 1.04 → 2.32 ms with the tint on.
+  Now the blends are memoised per layer on what the caller already holds
+  (a belt's css string, the palette's own rgb array -- so a machine gets
+  the same array back every frame), `gateTint()` is a lazy `get(row)`
+  asked only about the culled machines, and belt cells read their layer
+  from a per-cell array built once per view: `group` 1.7, `bodies` 1.2.
+  Checked pixel-identical to the old code (plain, hue override with the
+  solo floor, and tints with status colours off).
 - **View > layer status** (its own folder) holds five dials, all View keys
   (`LAYER_STATUS_DEFAULTS` in panel.js), so they ride presets and
   presentations:

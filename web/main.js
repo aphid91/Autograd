@@ -2130,14 +2130,39 @@ function layerView() {
     const c = stats.centres.get(l.id);
     if (c) labels.push({ id: l.id, x: c[0] + (l.labelDx || 0), y: c[1] + (l.labelDy || 0), text: l.name, colour: l.colour, size: l.label });
   }
-  const strs = new Map();   // "layer|base css" -> blended css, so a belt costs a lookup
+  // Blended colours, memoised per layer: [status?][layer id] -> Map(base ->
+  // blended). Keyed on what the caller already holds -- a css string for a
+  // belt, the palette's own rgb array for a machine -- so a lookup per frame
+  // builds nothing: no key string per belt, and a machine gets back the same
+  // array every frame, which render.js's cssOf() memo (by identity) then
+  // turns into a string once rather than once a frame.
+  const memo = [new Map(), new Map()];
+  // Each belt or underground cell's layer, built on first use and kept with
+  // this view: a belt's tint then reads one array instead of the grid word,
+  // its row and the row's layer slot, per belt per frame.
+  let beltLayerArr = null;
+  const beltLayers = () => {
+    if (beltLayerArr) return beltLayerArr;
+    const W = board.width, a = new Int32Array(W * board.height);
+    for (const list of [board.belts, board.unders]) for (const b of list) a[b.y * W + b.x] = board.layerOf(b.row);
+    return (beltLayerArr = a);
+  };
+  const memoFor = (id, isStatus) => {
+    const m = memo[isStatus ? 1 : 0];
+    let byBase = m.get(id);
+    if (!byBase) m.set(id, byBase = new Map());
+    return byBase;
+  };
   const blend = (id, base, isStatus) => {
-    const k = `${id}|${base}|${isStatus}`;
-    let c = strs.get(k);
-    if (!c) {
-      c = rgbCss(shade(id, parseCss(base) || [0.46, 0.47, 0.52], isStatus));
-      strs.set(k, c);
-    }
+    const byBase = memoFor(id, isStatus);
+    let c = byBase.get(base);
+    if (!c) byBase.set(base, c = rgbCss(shade(id, parseCss(base) || [0.46, 0.47, 0.52], isStatus)));
+    return c;
+  };
+  const shadeRgb = (id, base, isStatus) => {
+    const byBase = memoFor(id, isStatus);
+    let c = byBase.get(base);
+    if (!c) byBase.set(base, c = shade(id, base, isStatus));
     return c;
   };
   // Visible but inactive: what cannot be touched, washed out so it reads as
@@ -2158,34 +2183,31 @@ function layerView() {
     for (const st of board.structs) add(st.row, st.x, st.y, st.w, st.h);
     dim = { rects, rows, cells };
   }
-  let plainGate = null;     // the machines' map with no status colours, built once
-  let tintedGate = null;    // [status map, its tinted copy], for the status map of this tick
   const lv = {
     lists, labels, stats, dim, hidden: stats.hidden,
     // `status`: View > gate status colours' row -> rgb map, or null.
+    // Returns a lookup (`get(row)`, all render.js asks of it), answered
+    // lazily: only the machines actually drawn -- culled -- are asked about,
+    // and the status map being a new object every frame while playing costs
+    // nothing, since the tinted colours are memoised by layer and colour.
     gateTint(status) {
       if (!tints.size && !(solo > 0 && status)) return status;
-      if (!status && plainGate) return plainGate;
-      // The status map is the same object for a whole tick (gateStatus()),
-      // so its tinted copy is too.
-      if (status && tintedGate?.[0] === status) return tintedGate[1];
-      const out = new Map(status || []);
-      for (const st of board.structs) {
-        const id = board.layerOf(st.row), sc = status?.get(st.row);
-        if (!tints.has(id) && !(sc && solo > 0 && isActive(t, id))) continue;
-        out.set(st.row, shade(id, sc || T.types[st.type].colour || [0.5, 0.5, 0.5], !!sc));
-      }
-      if (!status) plainGate = out; else tintedGate = [status, out];
-      return out;
+      return {
+        get(row) {
+          const id = board.layerOf(row), sc = status?.get(row);
+          if (!tints.has(id) && !(sc && solo > 0 && isActive(t, id))) return sc;
+          return shadeRgb(id, sc || T.types[board.field(row, T.entity.F_TYPE) | 0]?.colour || [0.5, 0.5, 0.5], !!sc);
+        },
+      };
     },
     // `status`: View > belt status colours' (x, y) -> css, or null.
     // `base`: the belt's (or underground end's) own colour.
     beltTint(status, base) {
       if (!tints.size && !(solo > 0 && status)) return status;
-      const W = board.width;
+      const W = board.width, at = beltLayers();
       return (x, y) => {
         const s0 = status?.(x, y) || null;
-        const id = board.layerOf(board.cellId(board.grid[(y * W + x) * 4]));
+        const id = at[y * W + x];
         return tints.has(id) || (s0 && touched(id)) ? blend(id, s0 || base, !!s0) : s0;
       };
     },
