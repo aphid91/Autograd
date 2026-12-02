@@ -2038,6 +2038,11 @@ and the paths made `itemPoints` 10-19 ms a frame. In Node on `test`, a new
 tick every frame: 4.56 -> 2.00 ms whole board, 2.30 -> 0.08 ms zoomed in.
 Paused, and in videos, the forecast is used as before.
 
+**Items have a zoom threshold of their own**: Dev > zoom thresholds >
+**items from** (`lodItems`, 3 px/cell). Below it no item is placed or
+drawn, in either renderer -- zoomed out on a big board the items are
+noise, and placing them was still most of a phone's frame there.
+
 `tests/flow.test.mjs` pins it: every fire sends each consumed input down
 exactly one link and reaches each result exactly once (all machines, 200
 value sets); paths start on the in-edge, pass the wait point, end on the
@@ -3277,7 +3282,11 @@ arguments** -- `layerOpts()` (the layer labels' activity fade walks every
 machine and run once per sim version, i.e. every frame at high tick
 rates), the audio box, the vector marks -- which is why that row stayed at
 ~7 ms on a phone after every pass inside `render()` had a span. They are
-now `render/args/*`. A phone profile had `render` at 10.8 ms with its children summing to
+now `render/args/*`, and the phone's next profile put ~10 ms on
+`args/layerOpts`: `layerActivity()` walks every machine and run per sim
+version. The screen now takes a new reading at most every `ACT_EVERY_MS`
+(100) of real time, with the same settings; a video's sim is read every
+frame, exactly. A phone profile had `render` at 10.8 ms with its children summing to
 4.2, which read as complete until the row existed. Labels (`notes`), the
 vector marks and index badges now have spans, and a label's text is
 wrapped once per text, size and width rather than every frame.

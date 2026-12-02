@@ -2709,6 +2709,13 @@ function layerActivity(s) {
   const c = cacheOf(s), whole = view.beltActive !== false, keys = !!view.keysStatus;
   const key = `${s.version}|${whole}|${keys}`;
   if (c.act?.[0] === key) return c.act[1];
+  // The screen's labels take a new reading at most every ACT_EVERY_MS of
+  // real time: a walk over every machine and run once per sim version is
+  // every frame at high tick rates (~10 ms of a frame on a phone), and the
+  // fade it drives runs over seconds. Only the settings must match; a stale
+  // version is fine. A video's copy of the sim is read exactly, every frame.
+  const settings = `|${whole}|${keys}`, now = performance.now();
+  if (s === sim && c.act && c.act[0].endsWith(settings) && now - c.act[2] < ACT_EVERY_MS) return c.act[1];
   const out = new Map(), B = s.board;
   const bump = (id, end) => {
     const e = end > -Infinity ? end : -Infinity;   // never acted (or NaN): long ago
@@ -2720,9 +2727,10 @@ function layerActivity(s) {
     const id = lay.get(seg.sid);
     if (id !== undefined) bump(id, runEnd(s, seg, whole));
   }
-  c.act = [key, out];
+  c.act = [key, out, now];
   return out;
 }
+const ACT_EVERY_MS = 100;
 
 // The labels as this frame draws them: each with the box's opacity and,
 // with the fade on, its own opacity (down to the min visibility) or -- with

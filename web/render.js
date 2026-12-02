@@ -76,6 +76,9 @@ const LOD = {
   get marks() { return lod(TUNE.lodMarks); },
   get portEdge() { return lod(TUNE.lodPortEdge); },
   get itemDots() { return lod(TUNE.lodItemDots); },
+  // Below this no item is placed (flow.js) or drawn: zoomed far out a
+  // board of items is noise, and placing them was most of a frame.
+  get items() { return lod(TUNE.lodItems); },
 };
 
 // A Source's number, in CSS px: 1.75x the first cut, bounded by the body's
@@ -316,7 +319,7 @@ export function render(ctx, board, cam, dpr, opts = {}) {
 
     // Items last among the board's contents: cargo on a cell, over any tint,
     // so a red wash never changes the colour that says an item's sign.
-    if (view.sim && view.items !== false) cargo = span("items", () => drawItems(ctx, view.sim, view.alpha || 0, z, on, S, view.hiddenCells, board.width, view.dim?.cells));
+    if (view.sim && view.items !== false && z >= LOD.items) cargo = span("items", () => drawItems(ctx, view.sim, view.alpha || 0, z, on, S, view.hiddenCells, board.width, view.dim?.cells));
 
     // Layers: what an inactive layer holds is washed out -- colour drained,
     // then darkened -- body, glyph, ports and items alike, so what can be
@@ -460,7 +463,7 @@ export function render(ctx, board, cam, dpr, opts = {}) {
 function drawBoardGL(ctx, gl, board, cam, dpr, view, L, boardStructs, keysTop, hide, on, z) {
   const W = board.width;
   let items = null, itemCount = 0, cargo = null;
-  if (view.sim && view.items !== false) {
+  if (view.sim && view.items !== false && z >= LOD.items) {
     const text = textOpacity(z);
     begin("itemPoints");
     const { pts } = itemPoints(view.sim, view.alpha || 0, {
