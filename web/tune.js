@@ -7,6 +7,7 @@
 
 export const TUNE_DEFAULTS = {
   forceBuild: false,     // a blocked machine, raw belt or run deletes what blocks it
+  glRender: false,       // the board drawn in WebGL2 (glboard.js) instead of Canvas 2D
   beltWidth: 1,          // belt spine width (0.34 cells)
   chevronSize: 1,        // the direction chevrons on belts and overlays
   overlayWidth: 1,       // the control overlay through a machine (0.28 cells)
@@ -43,6 +44,7 @@ export const TUNE_DEFAULTS = {
 // number, [key, label] for a switch.
 export const TUNE_SPEC = [
   ["forceBuild", "force build"],
+  ["glRender", "GL renderer"],
   ["beltWidth", "belt width", { min: 0.3, max: 2, step: 0.05 }],
   ["chevronSize", "chevrons", { min: 0, max: 2, step: 0.05 }],
   ["overlayWidth", "overlay width", { min: 0.3, max: 2, step: 0.05 }],

@@ -25,6 +25,7 @@ import { makeStamp, mirrored, noteTouches, reversedGate, rotated, shiftNote, sta
 import { emitMask, emitsWith, stampGhost } from "./ghost.js";
 import { traceRun } from "./segtrace.js";
 import { TUNE, setTune } from "./tune.js";
+import { GLBoard } from "./glboard.js";
 import { Sim, Clock, RATE_MIN, RATE_MAX } from "./sim.js";
 import { History } from "./history.js";
 import { icon } from "./icons.js";
@@ -1958,7 +1959,7 @@ function paint(now) {
   // Motion blur drew this frame's samples already: their mean, bloomed, then
   // the sharp marks over it. Otherwise the ordinary whole render.
   if (MB.drawn) P.span("blur composite", () => blurComposite(ctx, MB.accs.get("screen"), bloomHook("screen")));
-  render(ctx, board, cam, dpr, { ...view, selected: info, ghosts, sim, alpha: clock.alpha, hide, vector: vectorMarks(), asciiChars: asciiChars(),
+  render(ctx, board, cam, dpr, { ...view, gl: screenGL(), selected: info, ghosts, sim, alpha: clock.alpha, hide, vector: vectorMarks(), asciiChars: asciiChars(),
                                 indexLabels: indexLabels(), noteSel: noteEdit, noteGrips: labelHeld(),
                                 buttonGrips: shell?.state.mode === "build" ? buttonBoxes() : null,
                                 ghostNotes: ghostNotes(),
@@ -2052,6 +2053,21 @@ function checkpoint() {
   recordStep();
   history.setCheckpoint(history.current);
   syncHistory();
+}
+
+// --- the GL renderer ------------------------------------------------------------
+//
+// Dev > GL renderer: the screen's board pass in WebGL2 (glboard.js). Made on
+// first use; if WebGL2 is missing or a shader fails, it stays off for the
+// session and says so once, and the Canvas pass draws as before.
+let glScreen = null, glFailed = false;
+function screenGL() {
+  if (!TUNE.glRender || glFailed) return null;
+  if (!glScreen) {
+    try { glScreen = new GLBoard(); }
+    catch (e) { glFailed = true; console.warn("GL renderer unavailable:", e); toast("GL renderer unavailable: drawing with Canvas."); return null; }
+  }
+  return glScreen;
 }
 
 // --- layers -------------------------------------------------------------------

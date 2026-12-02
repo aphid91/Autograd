@@ -1,0 +1,89 @@
+// The GL renderer against the Canvas one, by eye and by number. Not part of
+// `node --test` (it needs a browser and a server): run it by hand after a
+// change to glboard.js or to anything render.js hands it.
+//
+//   bash web/build.sh && python3 -m http.server -d _site 8000 &
+//   node web/tests/gl_compare.mjs [http://localhost:8000] [out-dir]
+//
+// Loads the `test` presentation's board, runs it 45 ticks, then for each
+// view draws the screen with Dev > GL renderer off and on and compares the
+// main canvas pixel for pixel: the mean absolute difference per channel,
+// the share of pixels differing by more than 30 (summed over RGB), and the
+// mean brightness of each -- the last is what caught sub-pixel shapes
+// drawn too bright and a washout that never fired. Writes each pair as
+// PNGs into out-dir. Headless Chromium draws WebGL with SwiftShader, a CPU
+// rasteriser: a GL frame there takes ~0.5 s, which says nothing about a
+// phone's GPU.
+//
+// Measured when written (phase one): every view under 3 mean, brightness
+// within half a level; 1-4% of pixels past 30, 9% with the grid on (its
+// one-pixel lines antialias differently) -- edges, not colours or shapes.
+import { createRequire } from "node:module";
+import { writeFileSync, mkdirSync } from "node:fs";
+const require = createRequire(import.meta.url);
+let pw;
+try { pw = require("playwright"); } catch { pw = require("/opt/node-tools/node_modules/playwright/index.js"); }
+
+const BASE = process.argv[2] || "http://localhost:8000";
+const OUT = process.argv[3] || "gl_compare_out";
+mkdirSync(OUT, { recursive: true });
+
+// [name, zoom (0: the whole board), the machine to centre on, set-up]
+const VIEWS = [
+  ["whole", 0, 0, null],
+  ["far", 3, 1500, null],
+  ["mid", 12, 1500, null],
+  ["close", 40, 1500, null],
+  ["closer", 60, 800, null],
+  ["grid+tint", 14, 1500, "tint"],
+  ["washout", 14, 1500, "inactive"],
+];
+
+const browser = await pw.chromium.launch({ args: ["--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader"] });
+const page = await browser.newPage({ viewport: { width: 900, height: 600 } });
+page.on("pageerror", (e) => console.log("page error:", e.message));
+page.on("dialog", (d) => d.dismiss());
+await page.goto(`${BASE}/index.html#edit=test`);
+await page.waitForFunction(() => window.gates?.board?.structs?.length > 1000, null, { timeout: 60000 });
+await page.waitForTimeout(1000);
+await page.evaluate(() => document.getElementById("btn-play").click());
+await page.waitForTimeout(1500);
+await page.evaluate(() => document.getElementById("btn-play").click());
+
+let worst = 0;
+for (const [name, zoom, at, setup] of VIEWS) {
+  const shots = [];
+  for (const gl of [false, true]) {
+    await page.evaluate(([zoom, at, setup, gl]) => {
+      const g = window.gates, b = g.board, t = b.layers;
+      g.cam.frame(b.bounds);
+      if (zoom) { const s = b.structs[at]; g.cam.zoom = zoom; g.cam.cx = s.x; g.cam.cy = s.y; }
+      const id = b.layerOf(b.structs[at].row);
+      for (const l of t.list) { l.active = true; if (setup && l.id) l.tint = 0.6; }
+      if (setup === "inactive") { const l = t.list.find(l => l.id === id); if (l) l.active = false; if (t.current === id) t.current = 0; }
+      b.layersRev++;
+      g.panel.applyView({ view: { layers: !!setup, grid: !!setup }, dev: { glRender: gl } });
+      g.redraw();
+    }, [zoom, at, setup, gl]);
+    await page.waitForTimeout(600);
+    shots.push(await page.evaluate(() => {
+      const c = document.querySelector("canvas");
+      const d = c.getContext("2d").getImageData(0, 0, c.width, c.height).data;
+      return { w: c.width, h: c.height, px: Array.from(d), url: c.toDataURL() };
+    }));
+  }
+  const [a, b] = shots;
+  let sum = 0, big = 0, la = 0, lb = 0;
+  const n = a.w * a.h;
+  for (let i = 0; i < a.px.length; i += 4) {
+    let d = 0;
+    for (let c = 0; c < 3; c++) { d += Math.abs(a.px[i + c] - b.px[i + c]); la += a.px[i + c]; lb += b.px[i + c]; }
+    sum += d; if (d > 30) big++;
+  }
+  const mean = sum / (n * 3);
+  worst = Math.max(worst, mean);
+  console.log(`${name.padEnd(10)} mean|d| ${mean.toFixed(2).padStart(5)}  >30: ${(100 * big / n).toFixed(2).padStart(5)}%  brightness canvas ${(la / n / 3).toFixed(1)} gl ${(lb / n / 3).toFixed(1)}`);
+  for (const [s, tag] of [[a, "canvas"], [b, "gl"]]) writeFileSync(`${OUT}/${name}-${tag}.png`, Buffer.from(s.url.split(",")[1], "base64"));
+}
+await browser.close();
+console.log(worst < 3 ? "ok" : "LARGE DIFFERENCES: look at the PNGs");

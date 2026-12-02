@@ -3285,10 +3285,97 @@ whatever the entity count -- with Canvas 2D kept on top for text, ghosts
 and editing marks. `itemPoints()` (flow.js, ~2 ms whole-board) is the
 largest JS span left.
 
+## The GL renderer
+
+**Dev > GL renderer** (off by default; a Dev dial, `glRender`) draws the
+board pass in WebGL2 ([glboard.js](glboard.js)) instead of Canvas 2D: the
+background and grid, belts and seeds, underground ends and spans, machine
+bodies, control overlays, glyphs, ports, items and the inactive-layer
+washout. Everything else -- ghosts, the pixel overlay, bloom, keys on top,
+every piece of text, the editing marks -- is still render.js's Canvas 2D,
+drawn after it. Phase one of moving rendering to shaders; the plan is below.
+
+**STABLE marker.** Commit `06ad335` (`[STABLE]` in its subject, `git log
+--grep STABLE`) is the last commit before this work: the app as it was,
+working well. If the renderer work goes wrong, start from there.
+
+How it fits in:
+
+- **It is copied into the 2D canvas** where the board would have been
+  drawn (`drawBoardGL()` in render.js: `drawImage` of the GL canvas, in
+  device pixels), so the rest of `render()` is untouched and draws over it
+  as before: bloom still takes its picture from the 2D canvas, text and
+  marks still land on top. The copy is a GPU-to-GPU blit on a phone; on
+  headless Chromium (SwiftShader, a CPU rasteriser) it is where the whole
+  GL frame's ~0.5 s shows up, so timings there say nothing about a GPU.
+- **Instanced quads, one draw per family**: belts, span dots, underground
+  ends, machine bodies, overlays, glyphs (the machine instances drawn a
+  second time), ports, items, then the border. Each fragment shader is a
+  distance field: `segd`/`boxd`/`rboxd`/a triangle, and the glyphs are
+  glyphs.js's segments, circles and boxes written as distances. Same order
+  as Canvas, so the stacking is the same.
+- **Geometry is uploaded per change, colours per frame.** The instance
+  buffers are rebuilt when `geomKey` changes (the board, its revision and
+  `styleRev`, the lists, the belt/gate/source toggles, keys on top, the
+  belts a run hides). The colours come from the **same** tint functions
+  the Canvas path asks (`beltTint`, `underTint`, `gateTint`), parsed once
+  per css string (`cssRgba()`), and are re-uploaded every frame -- about
+  1.5 ms on `test` while playing, the GL path's largest JS cost. A pressed
+  button is its colour's alpha 0.
+- **Items** are still placed by flow.js (`itemPoints()`, ~1.1 ms on `test`)
+  and uploaded per frame as (x, y, sign); their numbers stay Canvas text
+  (`cargo`).
+- **The washout** is a full-screen pass: the board drawn into a texture,
+  then each pixel over an inactive cell (`lv.dim.cells`, an R8 texture)
+  desaturated 0.9 toward its luminance and mixed 0.6 toward the dark wash
+  -- the same arithmetic as Canvas's `saturation` composite and fill. The
+  mask holds 1, which an 8-bit texture reads as 1/255: test `> 0.0`. (It
+  tested `> 0.5` first and never fired; the comparison's brightness
+  column caught it.)
+- **Coverage is a box filter**, not `0.5 - d / px`: `band()` for strokes,
+  `boxCover()` for rects, `area()` for filled shapes. The plain distance
+  form paints anything smaller than a pixel at about half the pixel, so
+  zoomed out the whole board came out brighter than Canvas, whose
+  coverage is real. Quads are grown by half a device pixel so a sub-pixel
+  shape still reaches a pixel centre.
+- **WebGL2 missing, a shader failing to compile**: a toast, and the Canvas
+  pass for the rest of the session (`screenGL()` in main.js). **A lost
+  context** (a phone backgrounding the tab): that frame draws with Canvas,
+  and everything is rebuilt on restore.
+- Only the **screen** uses it. Motion-blur samples, video frames and
+  presentation previews still draw with Canvas.
+
+**What looks different** (for the player to okay): ghosts -- a planned
+run, a placement, a selection -- now draw **over** the items rather than
+under them, since they are Canvas after the copy. Antialiasing differs at
+edges (rounded joins on chevrons where Canvas mitres; one-pixel grid lines
+fall slightly differently). Otherwise the same:
+[tests/gl_compare.mjs](tests/gl_compare.mjs) draws seven views both ways
+and compares them pixel for pixel -- brightness within half a level, 1-4%
+of pixels differing by more than 30 (9% with the grid on), all at edges.
+
+### The plan
+
+1. **Done: the board pass on the GPU**, colours and items still from JS.
+2. **Status colours and afterglow in the shader**: upload each machine's
+   resting state and last-fired tick and each run's (`runEnd()`) once per
+   tick, and the heat ramp as uniforms, so the per-frame colour pass (and
+   `gateStatus()`/`beltStatus()`) goes away; layer tints as a per-layer
+   uniform table. Ghosts in GL, so their order is the Canvas order again.
+3. **Items from the closed form on the GPU**: each run's head, tail,
+   anchor and ring uploaded per tick (the desktop's `belt_device.py`
+   layout, as data textures), positions evaluated per instance at `alpha`;
+   flow.js only for what is inside a machine (a few per gate). Needs a GPU
+   form of flow.js's continuity test.
+4. **The 2D canvas as an overlay** over the GL canvas instead of a copy
+   into it, bloom reading the GL framebuffer directly; video and blur
+   samples through GL.
+
 ## Rules
 
-- **No build step, no npm, no framework.** Plain ES modules and Canvas 2D
-  (the bloom's post-pass is the one WebGL2, optional and off by default).
+- **No build step, no npm, no framework.** Plain ES modules and Canvas 2D,
+  with WebGL2 for the bloom's post-pass and the GL renderer (both optional,
+  both off by default). Shaders are strings in their modules.
   The point is to iterate cheaply.
 - **Hold the save's own arrays as the model.** `Board` keeps the int32 grid
   and float32 entity table exactly as the file has them, so writing a save
@@ -3361,7 +3448,8 @@ largest JS span left.
 | `saves.js` | browser saves: whole `.npz` files in IndexedDB (the exitsave in localStorage), the in-memory index, persistent storage |
 | `board.js` | the save's arrays, validation, derived render lists, `entityAt`/`describe`, placing, erasing, capturing, and the two setting writers |
 | `camera.js` | camera (world +Y up, zoom in CSS px/cell), pointer gestures, and taps |
-| `render.js` | Canvas 2D drawing under a world transform; labels in screen space; `part` splits a frame into a blur sample and the sharp marks over it |
+| `render.js` | Canvas 2D drawing under a world transform; labels in screen space; `part` splits a frame into a blur sample and the sharp marks over it; `drawBoardGL()` hands the board pass to glboard.js |
+| `glboard.js` | Dev > GL renderer: the board pass in WebGL2, instanced quads shaded by distance fields (see "The GL renderer") |
 | `planner.js` | belt-run geometry: paths, facings, the tip, auto-undergrounds |
 | `stamp.js` | stamps: rotate and mirror (port of `core/stamp.py`), cells, subsets |
 | `segtrace.js` | the belt run through a cell, as `core/segments.py` would cut it |

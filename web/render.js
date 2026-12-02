@@ -245,7 +245,21 @@ export function render(ctx, board, cam, dpr, opts = {}) {
   const drawGhosts = () => { if (ghosts.length) span("ghosts", () => { for (const g of ghosts) drawGhost(ctx, board.T, g, z, px, on, S, view.ports, view.labels, view.seedTint); }); };
 
   let cargo = null;
-  if (boardPart) {
+  // Dev > GL renderer: the board pass in WebGL2 (glboard.js), copied in
+  // here. Everything after it -- ghosts, the pixel overlay, bloom, keys on
+  // top, text, editing marks -- is drawn by this file exactly as before.
+  // `null` when it could not draw (a lost context): the Canvas pass below.
+  const glDone = boardPart && view.gl
+    ? span("gl", () => drawBoardGL(ctx, view.gl, board, cam, dpr, view, L, boardStructs, keysTop, hide, on, z))
+    : null;
+  if (glDone) {
+    cargo = glDone.cargo;
+    if (!view.pixels && !part) drawGhosts();
+    if (view.pixels) {
+      span("pixels", () => drawPixels(ctx, board, view.pixels.screen, view.pixels.alpha, view.pixels.max, on, view.pixels.textBg));
+      if (!part) drawGhosts();
+    }
+  } else if (boardPart) {
     ctx.fillStyle = view.bg || COL.bg;
     ctx.fillRect(0, 0, board.width, board.height);
 
@@ -430,6 +444,73 @@ export function render(ctx, board, cam, dpr, opts = {}) {
   // Layer labels last of all, over the Source values too: they name whole
   // modules, and a value showing through one makes both unreadable.
   if (view.layerLabels?.length) span("layerLabels", () => drawLayerLabels(ctx, view.layerLabels, cam, dpr, view.layerLabelHits, view.layerLabelSel));
+}
+
+// --- the board in WebGL2 -----------------------------------------------------
+//
+// What the Canvas board pass draws, handed to glboard.js: the lists, the
+// tints, the zoom decisions and the look, plus the items, placed by flow.js
+// as before (their numbers are still Canvas text, returned as `cargo`).
+// The picture is copied into `ctx` in device pixels.
+function drawBoardGL(ctx, gl, board, cam, dpr, view, L, boardStructs, keysTop, hide, on, z) {
+  const W = board.width;
+  let items = null, itemCount = 0, cargo = null;
+  if (view.sim && view.items !== false) {
+    const text = textOpacity(z);
+    begin("itemPoints");
+    const { pts } = itemPoints(view.sim, view.alpha || 0, {
+      visible: (x0, y0, x1, y1) => on(x0, y0, x1 - x0, y1 - y0),
+      reach: 0.5 + ITEM.r,
+    });
+    end();
+    const out = gl.itemScratch && gl.itemScratch.length >= pts.length ? gl.itemScratch : (gl.itemScratch = new Float32Array(Math.max(3072, pts.length * 2)));
+    const labels = [], dimLabels = [];
+    const hidden = view.hiddenCells, dimCells = view.dim?.cells;
+    for (let i = 0; i < pts.length; i += 3) {
+      const x = pts[i], y = pts[i + 1], value = pts[i + 2];
+      if (!on(x - 0.5, y - 0.5)) continue;
+      const k = Math.floor(y) * W + Math.floor(x);
+      if (hidden && hidden[k]) continue;
+      out[itemCount * 3] = x; out[itemCount * 3 + 1] = y; out[itemCount * 3 + 2] = value > 0 ? 1 : -1;
+      itemCount++;
+      if (text > 0) (dimCells && dimCells[k] ? dimLabels : labels).push(x, y, value);
+    }
+    items = out;
+    cargo = labels.length || dimLabels.length ? { labels, dimLabels, alpha: text } : null;
+  }
+  const beltsOn = view.belts !== false;
+  const hideKey = hide ? [...hide].join(";") : "";
+  begin("draw");
+  const ok = gl.draw(board, {
+    w: ctx.canvas.width, h: ctx.canvas.height, cw: cam.w, ch: cam.h, cx: cam.cx, cy: cam.cy, zoom: z, dpr,
+    geomKey: [board, board.revision, board.styleRev, L.belts, L.unders, L.structs, beltsOn, view.gates, view.sources, keysTop, hideKey],
+    getLists: () => ({
+      belts: beltsOn ? (hide ? L.belts.filter(b => !hide.has(`${b.x},${b.y}`)) : L.belts) : [],
+      unders: beltsOn ? L.unders : [],
+      structs: boardStructs,
+    }),
+    keyTypes, litSim, keyInk, belts: beltsOn,
+    beltTint: view.beltTint || null, underTint: view.underTint || view.beltTint || null, gateTint: view.gateTint || null,
+    items, itemCount, itemDots: z < LOD.itemDots, ITEM,
+    dimCells: view.dim?.cells || null, DIM,
+    lod: { beltSolid: LOD.beltSolid, chevrons: LOD.chevrons, marks: LOD.marks, ports: LOD.ports, portEdge: LOD.portEdge },
+    grid: !!view.grid && z >= LOD.gridLines, gridOpacity: TUNE.gridOpacity,
+    seedTint: view.seedTint !== false, ports: !!view.ports, labels: !!view.labels,
+    bg: view.bg || COL.bg, corner: LOOK.corner, chevronAlpha: LOOK.chevrons,
+    beltWidth: TUNE.beltWidth, chevronSize: TUNE.chevronSize, overlayWidth: OVERLAY_WIDTH * TUNE.overlayWidth,
+    overlayEdge: TUNE.overlayEdge, portScale: TUNE.portScale, portEdge: TUNE.portEdge,
+    glyphScale: TUNE.glyphScale, glyphWeight: TUNE.glyphWeight, keysFollowZoom: TUNE.keysFollowZoom,
+    COL, PRESSED, ASCII_COLOUR,
+  });
+  end();
+  if (!ok) return null;
+  begin("copy");
+  ctx.save();
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.drawImage(gl.canvas, 0, 0);
+  ctx.restore();
+  end();
+  return { cargo };
 }
 
 // `tint`: View > belt status colours -- (x, y) -> a colour, or null for the
