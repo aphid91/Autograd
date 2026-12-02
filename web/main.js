@@ -178,6 +178,7 @@ const debug = window.gates = {
   setProfiling: (on, gpuSync) => setProfiling(on, gpuSync),
   profText: () => P.formatReport(P.prof.last),
   get worker() { return W; },
+  get glBoard() { return glScreen; },
   setWorker: (on) => { workerWanted = on; redraw(); },
   get mblur() { return MB; },
   videoBlur: () => videoBlur(),
@@ -1953,13 +1954,20 @@ function paint(now) {
   const hide = run ? runCopies().copies.filter(c => c.over).map(c => c.start) : null;
   P.end();
   const lv = P.span("layerView", layerView);
-  const gTint = view.gateStatus ? P.span("gateStatus", () => gateStatus()) : null;
-  const bTint = view.beltStatus ? P.span("beltStatus", () => beltStatus()) : null;
+  // With the GL renderer the board's status colours are worked out in its
+  // shaders from per-tick data (glStatus()), so the per-frame colour maps
+  // are not built: the machines' only Canvas reader left is the keys on
+  // top, which ask lazily, and no placed belt is drawn by Canvas.
+  const gl = screenGL();
+  const gTint = !view.gateStatus ? null : gl ? lazyGateStatus() : P.span("gateStatus", () => gateStatus());
+  const bTint = view.beltStatus && !gl ? P.span("beltStatus", () => beltStatus()) : null;
   P.begin("render");
   // Motion blur drew this frame's samples already: their mean, bloomed, then
   // the sharp marks over it. Otherwise the ordinary whole render.
   if (MB.drawn) P.span("blur composite", () => blurComposite(ctx, MB.accs.get("screen"), bloomHook("screen")));
-  render(ctx, board, cam, dpr, { ...view, gl: screenGL(), selected: info, ghosts, sim, alpha: clock.alpha, hide, vector: vectorMarks(), asciiChars: asciiChars(),
+  render(ctx, board, cam, dpr, { ...view, gl, selected: info,
+                                glStatus: gl && sim ? P.span("glStatus", () => glStatus(sim, sim.tick + clock.alpha, clock.rate)) : null,
+                                glLayers: gl ? lv?.glTable || null : null, ghosts, sim, alpha: clock.alpha, hide, vector: vectorMarks(), asciiChars: asciiChars(),
                                 indexLabels: indexLabels(), noteSel: noteEdit, noteGrips: labelHeld(),
                                 buttonGrips: shell?.state.mode === "build" ? buttonBoxes() : null,
                                 ghostNotes: ghostNotes(),
@@ -2199,8 +2207,20 @@ function layerView() {
     for (const st of board.structs) add(st.row, st.x, st.y, st.w, st.h);
     dim = { rects, rows, cells };
   }
+  // The tints as a table for the GL renderer's shade() (glboard.js): per
+  // layer id, the tint (rgb, amount -- 0 when it does not tint) and the
+  // layer colour's hsv with its active flag.
+  const top = t.list.reduce((m, l) => Math.max(m, l.id), 0);
+  const table = new Float32Array((top + 1) * 8);
+  for (const l of t.list) {
+    const tt = tints.get(l.id), o = l.id * 8;
+    if (tt) table.set([tt.rgb[0], tt.rgb[1], tt.rgb[2], tt.k], o);
+    const hsv = l.colour ? rgbToHsv(hexRgb(l.colour)) : [0, 0, 0];
+    table.set([hsv[0], hsv[1], hsv[2], isActive(t, l.id) ? 1 : 0], o + 4);
+  }
+  const glTable = { data: table, key, hueOn, solo };
   const lv = {
-    lists, labels, stats, dim, hidden: stats.hidden,
+    lists, labels, stats, dim, hidden: stats.hidden, glTable,
     // `status`: View > gate status colours' row -> rgb map, or null.
     // Returns a lookup (`get(row)`, all render.js asks of it), answered
     // lazily: only the machines actually drawn -- culled -- are asked about,
@@ -2569,6 +2589,63 @@ function beltStatus(s = sim, at = s ? s.tick + clock.alpha : 0, rate = clock.rat
   const fn = (x, y) => bySid.get(s.segAt[y * W + x]) || null;
   c.belt = [key, fn];
   return fn;
+}
+
+// --- status colours for the GL renderer ------------------------------------
+//
+// glboard.js works the colours out in its shaders, by the rules above:
+// what it needs is the state they read, filled once per sim version (so
+// per tick at most), not a colour per entity per frame. Ticks are relative
+// to `base` (the sim's tick: constant within a version) so float32 holds
+// them exactly. `key` names everything the fill depends on.
+let glPal = null;
+function glPalette() {
+  const key = JSON.stringify(statusColours);
+  if (glPal?.key === key) return glPal;
+  const c = statusColours;
+  return (glPal = { key,
+    gateStarved: hexRgb(c.gateStarved), gateBlocked: hexRgb(c.gateBlocked),
+    gateRun: hexRgb(c.gateRunning), gateRunF: hexRgb(c.gateRunningF),
+    beltEmpty: hexRgb(c.beltEmpty), beltStalled: hexRgb(c.beltStalled),
+    beltMove: hexRgb(c.beltMoving), beltMoveF: hexRgb(c.beltMovingF) });
+}
+function glStatus(s, at, rate) {
+  if (!view.gateStatus && !view.beltStatus) return null;
+  s.sync();
+  const keys = !!view.keysStatus, whole = view.beltActive !== false, truth = !!view.truthiness;
+  return {
+    sim: s, at, base: s.tick, fade: glowTicks(rate), slug: view.statusSluggish || 0,
+    gateOn: !!view.gateStatus, beltOn: !!view.beltStatus, truthOn: truth,
+    key: `${s.version}|${s.tick}|${keys}|${whole}|${!!view.gateStatus}|${!!view.beltStatus}`,
+    palette: glPalette(),
+    gateStates: () => gateStates(s, keys),
+    segData: () => glSegData(s, whole),
+  };
+}
+// Per run id: its resting state (0 empty, 1 stalled; -1 no run), the tick
+// it last acted (runEnd()) less the sim's tick, its truth bit, its length.
+function glSegData(s, whole) {
+  const c = cacheOf(s), key = `${s.version}|${s.tick}|${whole}`;
+  if (c.glSeg?.[0] === key) return c.glSeg[1];
+  let top = 0;
+  for (const seg of s.segments.values()) if (seg.sid > top) top = seg.sid;
+  const count = top + 1, data = new Float32Array(Math.ceil(count / 1024) * 1024 * 4);
+  for (let i = 0; i < count; i++) data[i * 4] = -1;
+  for (const seg of s.segments.values()) {
+    const o = seg.sid * 4;
+    data[o] = seg.head === seg.tail ? BELT_EMPTY : BELT_STALLED;
+    data[o + 1] = Math.max(-1e7, Math.min(1e7, runEnd(s, seg, whole) - s.tick));
+    data[o + 2] = seg.truth;
+    data[o + 3] = seg.length;
+  }
+  c.glSeg = [key, { data, count }];
+  return c.glSeg[1];
+}
+// gateStatus() as a lookup that builds the map only if something asks: with
+// the GL renderer only the keys on top do, and only when they are drawn.
+function lazyGateStatus() {
+  let m = null;
+  return { get: (row) => (m ||= gateStatus()).get(row) };
 }
 
 // The tick a run last acted: a push or a pop, or an item still closing

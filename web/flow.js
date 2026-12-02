@@ -262,12 +262,16 @@ export function itemPoints(sim, alpha, opts = {}) {
     ends.push(end);
   };
 
+  // A machine's geometry, kept on its gate record: the record is made new
+  // by every rebuild, and nothing that changes a machine's shape, facing or
+  // place happens without one.
   const gateGeom = (g) => {
+    if (g.flowGeom) return g.flowGeom;
     // A button's size is part of its shape: a resized one must not reuse
     // the geometry cached for another size.
     const key = shapeKey(sim.dirOf(g.row), sim.f(g.row, E.F_FLIPPED), sim.sizeOf(g.row));
     const [ox, oy] = sim.originOf(g.row);
-    return { geo: geomFor(g.td, key, sim.orientOf(g.row)), ox, oy };
+    return (g.flowGeom = { geo: geomFor(g.td, key, sim.orientOf(g.row)), ox, oy });
   };
   const world = (gg, pts) => pts.map(([x, y]) => [gg.ox + x, gg.oy + y]);
   const inPortOf = (g, ch, x, y, face) =>
@@ -334,13 +338,34 @@ export function itemPoints(sim, alpha, opts = {}) {
     }
   }
 
-  // Gates: held inputs, held outputs, and this tick's fires.
+  // Gates: held inputs, held outputs, and this tick's fires. Nothing here
+  // but the final along() depends on alpha, so the paths are worked out
+  // once per sim version (per tick) for every machine, and a frame only
+  // culls them and places each item along its path. Building them was most
+  // of this function's cost: 2.5 of 2.65 ms a frame on `test`.
+  const gp = gatePaths(sim, F, reach, gateGeom, world, inPortOf, onward, outPortOf);
+  for (const e of gp) {
+    if (!visible(e.x0, e.y0, e.x1, e.y1)) continue;
+    for (const it of e.items) put(it.path ? along(it.path, alpha) : it.pt, it.value, it.end);
+  }
+  return { pts, ends };
+}
+
+// Every machine's items for the tick on screen, as paths over the tick (or
+// a fixed point): [{ x0, y0, x1, y1, items: [{ path | pt, value, end }] }],
+// cached on the sim per version and reach.
+function gatePaths(sim, F, reach, gateGeom, world, inPortOf, onward, outPortOf) {
+  const key = `${sim.version}|${reach}`;
+  if (sim.flowGates?.key === key) return sim.flowGates.list;
+  const T = sim.T, E = T.entity, list = [];
   for (const g of sim.gates) {
     const row = g.row, s = g.sim;
     const fire = F.fires.get(row);
     const h = sim.f(row, E.F_H), w = sim.f(row, E.F_W);
     const [ox, oy] = sim.originOf(row);
-    if (!visible(ox - 1, oy - 1, ox + w + 1, oy + h + 1)) continue;
+    const items = [];
+    const put = (p, value, end = false) => { if (p) items.push({ pt: p, value, end }); };
+    const putPath = (path, value, end = false) => items.push({ path, value, end });
     let gg = null;
     const geo = () => (gg || (gg = gateGeom(g)));
 
@@ -355,7 +380,7 @@ export function itemPoints(sim, alpha, opts = {}) {
         if (j < 0) continue;
         const oc = s.out_ch[j];
         const { more, end } = fire.produced.includes(oc) ? onward(g, oc) : { more: [], end: true };
-        put(along([...world(geo(), ip.outs.get(j)), ...more], alpha), fire.results[oc], end);
+        putPath([...world(geo(), ip.outs.get(j)), ...more], fire.results[oc], end);
       } else {
         put([geo().ox + ip.wait[0], geo().oy + ip.wait[1]], sim.inValue(row, c));
       }
@@ -373,8 +398,10 @@ export function itemPoints(sim, alpha, opts = {}) {
       // packed run, or held) would sit on the edge on top of the item just
       // leaving it. It is drawn from the next tick, where the state has it.
       if (made && polyLength([at, ...more]) < 1e-9) continue;
-      put(along([at, ...more], alpha), held ? sim.outValue(row, c) : fire.results[c]);
+      putPath([at, ...more], held ? sim.outValue(row, c) : fire.results[c]);
     }
+    if (items.length) list.push({ x0: ox - 1, y0: oy - 1, x1: ox + w + 1, y1: oy + h + 1, items });
   }
-  return { pts, ends };
+  sim.flowGates = { key, list };
+  return list;
 }

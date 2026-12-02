@@ -5,7 +5,7 @@
 // per family, whatever the entity count: the CPU's per-frame work is
 // filling a colour per instance, not building a path per shape.
 //
-// Phase one of the shader renderer (see web/CLAUDE.md, "The GL renderer").
+// The shader renderer (see web/CLAUDE.md, "The GL renderer").
 // Behind Dev > GL renderer, off by default. render.js calls draw() where it
 // would have drawn the board and copies the result into its 2D canvas
 // (drawImage), so everything after that point -- ghosts, the pixel
@@ -15,8 +15,11 @@
 import { span } from "./prof.js";
 
 // Geometry is uploaded once per board revision (or when the drawn lists
-// change); colours once per frame (status colours and tints move every
-// frame while playing); items once per frame (flow.js still places them).
+// change). Colours are worked out in the vertex shaders (statusColour(),
+// shade()) from per-tick data -- each machine's resting state and the tick
+// it last fired, each run's state and the tick it last acted -- and a
+// table of layer tints, so a frame uploads only uniforms. Items are
+// uploaded per frame (flow.js still places them).
 
 const DIRS = "const vec2 DIRS[4] = vec2[4](vec2(1.0, 0.0), vec2(0.0, 1.0), vec2(-1.0, 0.0), vec2(0.0, -1.0));";
 
@@ -32,6 +35,101 @@ uniform vec2 u_scale;    // 2 * zoom / size in CSS px: cells -> clip
 uniform float u_px;      // one device pixel, in cells
 ${DIRS}
 vec4 toClip(vec2 w) { return vec4((w - u_center) * u_scale, 0.0, 1.0); }
+
+// --- status colours and the afterglow: main.js's gateStatus() and
+// beltStatus(), per instance. Ticks are relative to the tick the data was
+// filled at, so float32 keeps them exact.
+uniform float u_at;         // the time on screen, in ticks past that
+uniform float u_fade;       // glowTicks()
+uniform float u_slug;       // glow sluggishness: a run's fade * (length / 10)^s
+uniform float u_gateOn, u_beltOn, u_truthOn;
+uniform vec3 u_gateStarved, u_gateBlocked, u_gateRun, u_gateRunF;
+uniform vec3 u_beltEmpty, u_beltStalled, u_beltMove, u_beltMoveF;
+uniform highp sampler2D u_segs;   // per run: state, last acted, truth, length
+// --- layer tints: layerView() in main.js, per instance.
+uniform highp sampler2D u_layers; // per layer id, two texels: tint rgb + k; colour hsv + active
+uniform float u_layersOn, u_hueOn, u_solo;
+const float HOLD = 2.0, LEVELS = 16.0;
+float heat(float end, float fade) {
+  float since = u_at - end;
+  if (since < HOLD) return 1.0;
+  if (!(fade > 0.0)) return 0.0;
+  return max(0.0, floor(LEVELS * (1.0 - (since - HOLD) / fade) + 0.5)) / LEVELS;
+}
+vec3 rgb2hsv(vec3 c) {
+  float mx = max(c.r, max(c.g, c.b)), mn = min(c.r, min(c.g, c.b)), d = mx - mn, h = 0.0;
+  if (d > 0.0) {
+    if (mx == c.r) h = mod((c.g - c.b) / d, 6.0);
+    else if (mx == c.g) h = (c.b - c.r) / d + 2.0;
+    else h = (c.r - c.g) / d + 4.0;
+    h = fract(h / 6.0);
+  }
+  return vec3(h, mx > 0.0 ? d / mx : 0.0, mx);
+}
+vec3 hsv2rgb(float h, float s, float v) {
+  float i = mod(floor(h * 6.0), 6.0), f = h * 6.0 - floor(h * 6.0);
+  float p = v * (1.0 - s), q = v * (1.0 - f * s), t = v * (1.0 - (1.0 - f) * s);
+  if (i < 0.5) return vec3(v, t, p);
+  if (i < 1.5) return vec3(q, v, p);
+  if (i < 2.5) return vec3(p, v, t);
+  if (i < 3.5) return vec3(p, q, v);
+  if (i < 4.5) return vec3(t, p, v);
+  return vec3(v, p, q);
+}
+// The layer's tint over c (a status colour or not), then the solo floor.
+vec3 shade(float layer, vec3 c, bool isStatus) {
+  if (u_layersOn < 0.5) return c;
+  ivec2 at = ivec2(int(layer) * 2, 0);
+  vec4 tint = texelFetch(u_layers, at, 0);
+  vec4 hsva = texelFetch(u_layers, at + ivec2(1, 0), 0);
+  if (tint.a > 0.0) {
+    vec3 target = tint.rgb;
+    if (u_hueOn > 0.5 && isStatus) {
+      vec3 own = rgb2hsv(c);
+      target = hsva.y < 0.02 ? vec3(own.z) : hsv2rgb(hsva.x, own.y, own.z);
+    }
+    c = mix(c, target, tint.a);
+  }
+  if (isStatus && u_solo > 0.0 && hsva.a > 0.5) {
+    vec3 own = rgb2hsv(c);
+    if (own.z < u_solo) c = hsv2rgb(own.x, own.y, u_solo);
+  }
+  return c;
+}
+// A run's colour: sid its run (0: none), base its own colour. tinted
+// is whether anything recoloured it (a span's dots then wash to 0.7).
+vec3 runColour(float sid, float layer, vec3 base, out bool tinted) {
+  bool st = false;
+  vec3 c = base;
+  if (u_beltOn > 0.5 && sid > 0.0) {
+    int i = int(sid);
+    vec4 d = texelFetch(u_segs, ivec2(i % 1024, i / 1024), 0);
+    if (d.x >= 0.0) {
+      float fade = u_slug != 0.0 ? u_fade * pow(d.w / 10.0, u_slug) : u_fade;
+      vec3 hot = u_truthOn > 0.5 && d.z < 0.5 ? u_beltMoveF : u_beltMove;
+      c = mix(d.x < 0.5 ? u_beltEmpty : u_beltStalled, hot, heat(d.y, fade));
+      st = true;
+    }
+  }
+  tinted = st;
+  if (u_layersOn > 0.5) {
+    vec4 tint = texelFetch(u_layers, ivec2(int(layer) * 2, 0), 0);
+    vec4 hsva = texelFetch(u_layers, ivec2(int(layer) * 2 + 1, 0), 0);
+    tinted = tinted || tint.a > 0.0 || (st && u_solo > 0.0 && hsva.a > 0.5);
+  }
+  return shade(layer, c, st);
+}
+// A machine's: st.x its resting state (-1: no status colour), st.y the
+// tick it last fired, st.z its truth bit.
+vec3 gateColour(vec4 st, float layer, vec3 base) {
+  bool on = u_gateOn > 0.5 && st.x >= 0.0;
+  vec3 c = base;
+  if (on) {
+    vec3 hot = u_truthOn > 0.5 && st.z < 0.5 ? u_gateRunF : u_gateRun;
+    c = st.x < 0.5 ? hot : mix(st.x < 1.5 ? u_gateStarved : u_gateBlocked, hot, heat(st.y, u_fade));
+  }
+  return shade(layer, c, on);
+}
 `;
 
 const FS_HEAD = `#version 300 es
@@ -123,7 +221,8 @@ void main() {
 const BELT_VS = `${VS_HEAD}
 layout(location = 1) in vec4 a_i0;
 layout(location = 2) in float a_i1;
-layout(location = 3) in vec4 a_col;
+layout(location = 4) in vec2 a_run;      // run id, layer id
+uniform vec3 u_base;
 out vec2 v_p;
 flat out vec4 v_i0;
 flat out float v_seed;
@@ -131,7 +230,8 @@ flat out vec4 v_col;
 void main() {
   vec2 c = a_corner * (1.0 + u_px) - 0.5 * u_px;
   v_p = c;
-  v_i0 = a_i0; v_seed = a_i1; v_col = a_col;
+  bool tinted;
+  v_i0 = a_i0; v_seed = a_i1; v_col = vec4(runColour(a_run.x, a_run.y, u_base, tinted), 1.0);
   gl_Position = toClip(a_i0.xy + c);
 }`;
 const BELT_FS = `${FS_HEAD}
@@ -207,6 +307,9 @@ void main() {
 const DOT_VS = `${VS_HEAD}
 layout(location = 1) in vec4 a_i0;
 layout(location = 3) in vec4 a_col;
+layout(location = 4) in vec2 a_run;
+uniform int u_span;         // 1: a span's dot, coloured by its run
+uniform vec3 u_base, u_dot; // the underground's own colour; the dots' own
 out vec2 v_p;
 flat out vec4 v_i0;
 flat out vec4 v_col;
@@ -215,6 +318,11 @@ void main() {
   vec2 c = (a_corner * 2.0 - 1.0) * r;
   v_p = c;
   v_i0 = a_i0; v_col = a_col;
+  if (u_span == 1) {
+    bool tinted;
+    vec3 rc = runColour(a_run.x, a_run.y, u_base, tinted);
+    v_col = tinted ? vec4(rc, 0.7) : vec4(u_dot, 1.0);
+  }
   gl_Position = toClip(a_i0.xy + c);
 }`;
 const DOT_FS = `${FS_HEAD}
@@ -246,7 +354,8 @@ void main() {
 const STRUCT_VS = `${VS_HEAD}
 layout(location = 1) in vec4 a_i0;
 layout(location = 2) in vec4 a_i1;
-layout(location = 3) in vec4 a_col;
+layout(location = 3) in vec4 a_col;      // its own colour
+layout(location = 5) in vec4 a_st;       // resting state (-1 none), last fired, truth, pressed
 out vec2 v_p;
 flat out vec4 v_i0;
 flat out vec4 v_i1;
@@ -254,7 +363,8 @@ flat out vec4 v_col;
 void main() {
   vec2 c = a_corner * (a_i0.zw + u_px) - 0.5 * u_px;
   v_p = c;
-  v_i0 = a_i0; v_i1 = a_i1; v_col = a_col;
+  v_i0 = a_i0; v_i1 = a_i1;
+  v_col = vec4(gateColour(a_st, a_i1.z, a_col.rgb), a_st.w > 0.5 ? 0.0 : 1.0);
   gl_Position = toClip(a_i0.xy + c);
 }`;
 const STRUCT_FS = `${FS_HEAD}
@@ -530,15 +640,29 @@ export class GLBoard {
     const F = (layout) => new Family(gl, this.quad, layout);
     this.fam = {
       bg: F([]),
-      belts: F([[1, 4, "f"], [2, 1, "f"], [3, 4, "u8"]]),
-      unders: F([[1, 4, "f"], [3, 4, "u8"]]),
-      spans: F([[1, 4, "f"], [3, 4, "u8"]]),
-      structs: F([[1, 4, "f"], [2, 4, "f"], [3, 4, "u8"]]),
+      belts: F([[1, 4, "f"], [2, 1, "f"], [4, 2, "f"]]),
+      unders: F([[1, 4, "f"], [4, 2, "f"]]),
+      spans: F([[1, 4, "f"], [4, 2, "f"]]),
+      structs: F([[1, 4, "f"], [2, 4, "f"], [3, 4, "u8"], [5, 4, "f"]]),
       pass: F([[1, 4, "f"]]),
       ports: F([[1, 4, "f"]]),
       items: F([[1, 4, "f"], [3, 4, "u8"]]),
     };
     this.fam.bg.n = 1;
+    // Per-run data (RGBA32F, 1024 wide, indexed by run id) and the layer
+    // table (two texels per layer id), sampled in the vertex shaders.
+    const tex = () => {
+      const t = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, t);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, 1, 1, 0, gl.RGBA, gl.FLOAT, new Float32Array(4));
+      return t;
+    };
+    this.segTex = tex();
+    this.layerTex = tex();
+    this.statusKey = null;
+    this.layerKey = null;
     this.geomKey = null;
     this.fbo = null;
     this.cellTex = null;
@@ -550,40 +674,44 @@ export class GLBoard {
     const { belts, unders, structs } = lists;
     const T = board.T;
     const fam = this.fam;
+    // Each cell's run (0: none) and each entity's layer: per instance, fixed
+    // until the next rebuild (the board's revision, the sim, layersRev).
+    const segAt = opts.sim?.segAt, W = board.width;
+    const sidAt = (x, y) => (segAt ? segAt[y * W + x] || 0 : 0);
+    const layerOf = (row) => (row === undefined ? 0 : board.layerOf(row));
     // Belts.
     {
-      const n = belts.length, i0 = new Float32Array(n * 4), i1 = new Float32Array(n);
+      const n = belts.length, i0 = new Float32Array(n * 4), i1 = new Float32Array(n), run = new Float32Array(n * 2);
       for (let k = 0; k < n; k++) {
         const b = belts[k];
         i0.set([b.x, b.y, b.dir, b.inDir >= 0 ? b.inDir : -1], k * 4);
         i1[k] = b.seed || 0;
+        run[k * 2] = sidAt(b.x, b.y); run[k * 2 + 1] = layerOf(b.row);
       }
-      fam.belts.upload(1, i0); fam.belts.upload(2, i1);
+      fam.belts.upload(1, i0); fam.belts.upload(2, i1); fam.belts.upload(4, run);
       fam.belts.n = n;
-      this.beltCol = new Uint8Array(n * 4);
     }
     // Underground ends, and the dots over each paired span.
     {
-      const n = unders.length, i0 = new Float32Array(n * 4);
-      const dots = [], dotOwner = [];
+      const n = unders.length, i0 = new Float32Array(n * 4), run = new Float32Array(n * 2);
+      const dots = [], dotRun = [];
       const S = T.cell.DIR_STEPS;
       for (let k = 0; k < n; k++) {
         const u = unders[k];
         i0.set([u.x, u.y, u.dir, u.exit ? 1 : 0], k * 4);
+        const sid = sidAt(u.x, u.y), layer = layerOf(u.row);
+        run[k * 2] = sid; run[k * 2 + 1] = layer;
         if (!u.span) continue;
         const [ex, ey] = u.span, f = S[u.dir];
         const m = Math.abs(ex - u.x) + Math.abs(ey - u.y);
-        for (let j = 1; j < m; j++) { dots.push(u.x + f[0] * j + 0.5, u.y + f[1] * j + 0.5, 0, 0.07); dotOwner.push(k); }
+        for (let j = 1; j < m; j++) { dots.push(u.x + f[0] * j + 0.5, u.y + f[1] * j + 0.5, 0, 0.07); dotRun.push(sid, layer); }
       }
-      fam.unders.upload(1, i0); fam.unders.n = n;
-      fam.spans.upload(1, new Float32Array(dots)); fam.spans.n = dotOwner.length;
-      this.underCol = new Uint8Array(n * 4);
-      this.spanOwner = Int32Array.from(dotOwner);
-      this.spanCol = new Uint8Array(dotOwner.length * 4);
+      fam.unders.upload(1, i0); fam.unders.upload(4, run); fam.unders.n = n;
+      fam.spans.upload(1, new Float32Array(dots)); fam.spans.upload(4, new Float32Array(dotRun)); fam.spans.n = dotRun.length / 2;
     }
     // Machines, their overlays and their ports.
     {
-      const n = structs.length, i0 = new Float32Array(n * 4), i1 = new Float32Array(n * 4);
+      const n = structs.length, i0 = new Float32Array(n * 4), i1 = new Float32Array(n * 4), col = new Uint8Array(n * 4);
       const pass = [], ports = [];
       const buttons = [];
       for (let k = 0; k < n; k++) {
@@ -591,62 +719,82 @@ export class GLBoard {
         i0.set([s.x, s.y, s.w, s.h], k * 4);
         const isKey = !!opts.keyTypes?.has(s.type);
         const flags = (s.button ? 1 : 0) | (s.emit !== null && s.emit !== undefined ? 2 : 0) | (isKey ? 4 : 0);
-        i1.set([GLYPH_IDS[td.glyph] || 0, flags, 0, 0], k * 4);
+        i1.set([GLYPH_IDS[td.glyph] || 0, flags, layerOf(s.row), 0], k * 4);
+        // Its own colour. (Canvas tints an ASCII source from the Source's
+        // blue; here from its lime, which is what it is wearing.)
+        const c = (s.ascii && td.name === "source" ? opts.ASCII_COLOUR : td.colour) || [0.5, 0.5, 0.5];
+        col.set([c[0] * 255, c[1] * 255, c[2] * 255, 255], k * 4);
         if (s.button && s.row !== undefined) buttons.push(k);
         for (const [lx, ly, a] of s.o.pass) pass.push(s.x + lx, s.y + ly, a, 0);
         for (const [lx, ly, f] of s.o.inputs) ports.push(s.x + lx, s.y + ly, f, 1);
         for (const [lx, ly, f] of s.o.outputs) ports.push(s.x + lx, s.y + ly, f, 0);
       }
-      fam.structs.upload(1, i0); fam.structs.upload(2, i1); fam.structs.n = n;
+      fam.structs.upload(1, i0); fam.structs.upload(2, i1); fam.structs.upload(3, col); fam.structs.n = n;
       fam.pass.upload(1, new Float32Array(pass)); fam.pass.n = pass.length / 4;
       fam.ports.upload(1, new Float32Array(ports)); fam.ports.n = ports.length / 4;
-      this.structCol = new Uint8Array(n * 4);
+      this.stArr = new Float32Array(n * 4);
       this.buttons = buttons;
     }
     this.lists = lists;
+    this.statusKey = null;   // the per-instance status is laid out by instance
   }
 
-  // Colours: every instance's, from the same tints the Canvas path asks.
-  colour(board, opts) {
-    const { belts, unders, structs } = this.lists;
-    const T = board.T, COL = opts.COL;
-    const put = (arr, k, c) => {
-      arr[k * 4] = c[0] * 255; arr[k * 4 + 1] = c[1] * 255; arr[k * 4 + 2] = c[2] * 255; arr[k * 4 + 3] = (c[3] ?? 1) * 255;
-    };
-    const bt = opts.beltTint, beltBase = cssRgba(COL.belt);
-    for (let k = 0; k < belts.length; k++) {
-      const b = belts[k], t = bt?.(b.x, b.y);
-      put(this.beltCol, k, t ? cssRgba(t) : beltBase);
+  // The per-tick status: each machine's resting state, the tick it last
+  // fired and its truth bit (per instance), and each run's (per run id) --
+  // refilled only when the sim's state or the settings that read it move
+  // (`st.key`), never per frame. Ticks are stored relative to `base`, the
+  // tick it was filled at, so float32 holds them exactly.
+  status(st) {
+    const gl = this.gl, structs = this.lists.structs;
+    const pressed = this.pressedNow();
+    const pkey = pressed ? pressed.join(",") : "";
+    if (st && st.key === this.statusKey && pkey === this.pressedKey) return;
+    const arr = this.stArr, n = structs.length;
+    if (st && st.key !== this.statusKey) {
+      const s = st.sim, base = st.base, states = st.gateOn ? st.gateStates() : null;
+      const rel = (t) => Math.max(-1e7, Math.min(1e7, t - base));
+      for (let k = 0; k < n; k++) {
+        const row = structs[k].row;
+        const state = row === undefined || !states ? undefined : states.get(row);
+        arr[k * 4] = state === undefined ? -1 : state;
+        arr[k * 4 + 1] = row === undefined ? -1e7 : rel(s.fired[row]);
+        arr[k * 4 + 2] = row === undefined ? 1 : s.truth[row];
+      }
+      if (st.beltOn) {
+        const { data, count } = st.segData();
+        const rows = Math.max(1, Math.ceil(count / 1024));
+        const padded = data.length === rows * 1024 * 4 ? data : (() => { const p = new Float32Array(rows * 1024 * 4); p.set(data); return p; })();
+        gl.bindTexture(gl.TEXTURE_2D, this.segTex);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, 1024, rows, 0, gl.RGBA, gl.FLOAT, padded);
+      }
+      this.statusKey = st.key;
+    } else if (!st && this.statusKey !== "none") {
+      for (let k = 0; k < n; k++) { arr[k * 4] = -1; arr[k * 4 + 1] = -1e7; arr[k * 4 + 2] = 1; }
+      this.statusKey = "none";
     }
-    const ut = opts.underTint, underBase = cssRgba(COL.under), dotBase = cssRgba(COL.underDot);
-    const underTinted = new Uint8Array(unders.length);
-    for (let k = 0; k < unders.length; k++) {
-      const u = unders[k], t = ut?.(u.x, u.y);
-      underTinted[k] = t ? 1 : 0;
-      put(this.underCol, k, t ? cssRgba(t) : underBase);
-    }
-    const owner = this.spanOwner;
-    for (let j = 0; j < owner.length; j++) {
-      const k = owner[j];
-      if (underTinted[k]) {
-        const c = this.underCol;
-        this.spanCol[j * 4] = c[k * 4]; this.spanCol[j * 4 + 1] = c[k * 4 + 1]; this.spanCol[j * 4 + 2] = c[k * 4 + 2];
-        this.spanCol[j * 4 + 3] = 0.7 * 255;
-      } else put(this.spanCol, j, dotBase);
-    }
-    const gt = opts.gateTint, types = T.types;
-    for (let k = 0; k < structs.length; k++) {
-      const s = structs[k];
-      const c = (gt && s.row !== undefined && gt.get(s.row)) || (s.ascii && types[s.type].name === "source" ? opts.ASCII_COLOUR : types[s.type].colour) || [0.5, 0.5, 0.5];
-      this.structCol[k * 4] = c[0] * 255; this.structCol[k * 4 + 1] = c[1] * 255; this.structCol[k * 4 + 2] = c[2] * 255;
-      this.structCol[k * 4 + 3] = 255;
-    }
-    const lit = opts.litSim;
-    if (lit) for (const k of this.buttons) if (lit.buttonLit(structs[k].row)) this.structCol[k * 4 + 3] = 0;
-    this.fam.belts.upload(3, this.beltCol, true);
-    this.fam.unders.upload(3, this.underCol, true);
-    this.fam.spans.upload(3, this.spanCol, true);
-    this.fam.structs.upload(3, this.structCol, true);
+    for (const k of this.buttons) arr[k * 4 + 3] = 0;
+    if (pressed) for (const k of pressed) arr[k * 4 + 3] = 1;
+    this.pressedKey = pkey;
+    this.fam.structs.upload(5, arr, true);
+  }
+
+  // The buttons sunk under a finger (instance indices), or null.
+  pressedNow() {
+    const lit = this.litSim;
+    if (!lit || !this.buttons.length) return null;
+    const structs = this.lists.structs, out = [];
+    for (const k of this.buttons) if (lit.buttonLit(structs[k].row)) out.push(k);
+    return out.length ? out : null;
+  }
+
+  // The layer table: per layer id, its tint (rgb, amount; amount 0 when it
+  // does not tint) and its colour's hsv with whether it is active.
+  layers(lt) {
+    if (!lt || lt.key === this.layerKey) return;
+    const gl = this.gl;
+    gl.bindTexture(gl.TEXTURE_2D, this.layerTex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, Math.max(1, lt.data.length / 4), 1, 0, gl.RGBA, gl.FLOAT, lt.data);
+    this.layerKey = lt.key;
   }
 
   // `items`: Float32Array of x, y, sign (+1 / -1) triples, or null.
@@ -679,7 +827,9 @@ export class GLBoard {
       this.build(board, p.getLists(), p);
       this.geomKey = key;
     }
-    span("colours", () => this.colour(board, p));
+    this.litSim = p.litSim;
+    span("status", () => this.status(p.status));
+    this.layers(p.layerTable);
     this.itemColours = [cssRgba(p.COL.itemPos), cssRgba(p.COL.itemNeg)];
     this.itemR = p.itemDots ? p.ITEM.r * 0.8 : p.ITEM.r;
     if (p.items) this.setItems(p.items, p.itemCount); else this.fam.items.n = 0;
@@ -694,12 +844,41 @@ export class GLBoard {
 
     const z = p.zoom, dpr = p.dpr, px = 1 / (z * dpr), cssPx = 1 / z;
     const COL = p.COL;
+    // The status and tint uniforms (statusColour() and shade()); a program
+    // that does not use them has no such uniform and the calls do nothing.
+    const st = p.status, lt = p.layerTable, pal = st?.palette;
+    gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, this.segTex);
+    gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, this.layerTex);
+    gl.activeTexture(gl.TEXTURE0);
     const common = (prog) => {
+      const u = prog.u;
       gl.useProgram(prog.p);
-      gl.uniform2f(prog.u.u_center, p.cx, p.cy);
-      gl.uniform2f(prog.u.u_scale, 2 * z / p.cw, 2 * z / p.ch);
-      gl.uniform1f(prog.u.u_px, px);
-      return prog.u;
+      gl.uniform2f(u.u_center, p.cx, p.cy);
+      gl.uniform2f(u.u_scale, 2 * z / p.cw, 2 * z / p.ch);
+      gl.uniform1f(u.u_px, px);
+      // Set for every program: a uniform a shader does not use was compiled
+      // out and its location is null, which WebGL ignores. (Guarding on
+      // u_segs skipped the machines, whose shader never reads it.)
+      {
+        gl.uniform1i(u.u_segs, 2);
+        gl.uniform1i(u.u_layers, 3);
+        gl.uniform1f(u.u_at, st ? st.at - st.base : 0);
+        gl.uniform1f(u.u_fade, st ? st.fade : 0);
+        gl.uniform1f(u.u_slug, st ? st.slug : 0);
+        gl.uniform1f(u.u_gateOn, st?.gateOn ? 1 : 0);
+        gl.uniform1f(u.u_beltOn, st?.beltOn ? 1 : 0);
+        gl.uniform1f(u.u_truthOn, st?.truthOn ? 1 : 0);
+        if (pal) {
+          gl.uniform3fv(u.u_gateStarved, pal.gateStarved); gl.uniform3fv(u.u_gateBlocked, pal.gateBlocked);
+          gl.uniform3fv(u.u_gateRun, pal.gateRun); gl.uniform3fv(u.u_gateRunF, pal.gateRunF);
+          gl.uniform3fv(u.u_beltEmpty, pal.beltEmpty); gl.uniform3fv(u.u_beltStalled, pal.beltStalled);
+          gl.uniform3fv(u.u_beltMove, pal.beltMove); gl.uniform3fv(u.u_beltMoveF, pal.beltMoveF);
+        }
+        gl.uniform1f(u.u_layersOn, lt ? 1 : 0);
+        gl.uniform1f(u.u_hueOn, lt?.hueOn ? 1 : 0);
+        gl.uniform1f(u.u_solo, lt?.solo || 0);
+      }
+      return u;
     };
     const v3 = (loc, css) => gl.uniform3fv(loc, rgb(cssRgba(css)));
     const v4 = (loc, css) => gl.uniform4fv(loc, cssRgba(css));
@@ -718,6 +897,7 @@ export class GLBoard {
     if (p.belts) {
       // Belts.
       u = common(this.prog.belt);
+      v3(u.u_base, COL.belt);
       gl.uniform1f(u.u_width, 0.17 * p.beltWidth);
       gl.uniform1f(u.u_solid, z < p.lod.beltSolid ? 1 : 0);
       gl.uniform1f(u.u_chev, z >= p.lod.chevrons ? 0.1 * p.chevronSize : 0);
@@ -729,8 +909,11 @@ export class GLBoard {
       // Underground spans' dots, then the ends.
       u = common(this.prog.dot);
       gl.uniform1i(u.u_mode, 0);
+      gl.uniform1i(u.u_span, 1);
+      v3(u.u_base, COL.under); v3(u.u_dot, COL.underDot);
       this.fam.spans.draw(this.prog.dot);
       u = common(this.prog.under);
+      v3(u.u_base, COL.under);
       v3(u.u_dark, COL.underDark); v3(u.u_chevCol, COL.chevron);
       gl.uniform1f(u.u_chev, z >= p.lod.chevrons ? 0.12 : 0);
       gl.uniform1f(u.u_chevA, chevA);
@@ -789,6 +972,7 @@ export class GLBoard {
     if (this.fam.items.n) {
       u = common(this.prog.dot);
       gl.uniform1i(u.u_mode, p.itemDots ? 2 : 1);
+      gl.uniform1i(u.u_span, 0);
       gl.uniform1f(u.u_ring, p.ITEM.ring);
       v3(u.u_fill, COL.itemFill);
       this.fam.items.draw(this.prog.dot);

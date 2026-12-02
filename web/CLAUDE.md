@@ -2016,6 +2016,17 @@ out-edge" for an instant; and a lane that turns along another's centre
 line (Route's a to the right output, Merge's a) crosses that lane's discs
 mid-tick.
 
+**The machines' paths are built once per tick.** Everything about an item
+in or leaving a machine -- its path over the tick, or the point it waits
+at -- is fixed by the state and the forecast; only `along(path, alpha)`
+moves with the frame. So `gatePaths()` builds them for every machine once
+per sim version (cached on the sim as `flowGates`, keyed with the reach),
+each machine's geometry is kept on its gate record (`flowGeom`: a rebuild
+makes new records), and a frame only culls whole machines by their box and
+places each item. On `test`: `itemPoints()` 2.65 → about 0.35 ms a frame
+between ticks; a frame that starts a tick pays the build once (~2.5 ms).
+At tick rates above the frame rate every frame does.
+
 `tests/flow.test.mjs` pins it: every fire sends each consumed input down
 exactly one link and reaches each result exactly once (all machines, 200
 value sets); paths start on the in-edge, pass the wait point, end on the
@@ -3314,17 +3325,47 @@ How it fits in:
   distance field: `segd`/`boxd`/`rboxd`/a triangle, and the glyphs are
   glyphs.js's segments, circles and boxes written as distances. Same order
   as Canvas, so the stacking is the same.
-- **Geometry is uploaded per change, colours per frame.** The instance
-  buffers are rebuilt when `geomKey` changes (the board, its revision and
-  `styleRev`, the lists, the belt/gate/source toggles, keys on top, the
-  belts a run hides). The colours come from the **same** tint functions
-  the Canvas path asks (`beltTint`, `underTint`, `gateTint`), parsed once
-  per css string (`cssRgba()`), and are re-uploaded every frame -- about
-  1.5 ms on `test` while playing, the GL path's largest JS cost. A pressed
-  button is its colour's alpha 0.
-- **Items** are still placed by flow.js (`itemPoints()`, ~1.1 ms on `test`)
-  and uploaded per frame as (x, y, sign); their numbers stay Canvas text
-  (`cargo`).
+- **Geometry is uploaded per change.** The instance buffers are rebuilt
+  when `geomKey` changes: the board, its revision, `styleRev` and
+  `layersRev`, the sim, the lists, the belt/gate/source toggles, keys on
+  top, the belts a run hides. Each instance carries its run id (from
+  `segAt`) and its layer id.
+- **Colours are worked out in the vertex shaders, from per-tick data**
+  (phase two). `gateColour()`, `runColour()` and `shade()` in glboard.js
+  are main.js's `gateStatus()`/`beltStatus()` and `layerView()`'s blend,
+  per instance: the heat (`HOLD`, 16 levels, the fade, a run's
+  sluggishness), the truthiness hot colours, the layer tint, the hue
+  override and the solo floor. What they read:
+  - per machine instance, its resting state (-1: none -- keys, or status
+    colours off), the tick it last fired and its truth bit, refilled once
+    per sim version (`glStatus()` in main.js; `GLBoard.status()`);
+  - per run id, a texture: state, `runEnd()`, truth bit, length
+    (`glSegData()`, once per version);
+  - per layer id, a texture: the tint and the layer colour's hsv with its
+    active flag (`lv.glTable`, with `layerView()`);
+  - per frame, only uniforms: the time on screen, the fade, the palette.
+
+  Ticks are stored **relative to the sim's tick** at the fill, so float32
+  holds them exactly however long the board has run. With the GL renderer
+  on, main.js builds neither `beltStatus()` nor `gateStatus()` per frame;
+  the keys on top (Canvas) ask a lazy `gateStatus()` only if drawn. A
+  pressed button is a flag in the machine's status attribute, uploaded
+  only when the set of pressed buttons changes.
+
+  Two traps found on the way. **A uniform a shader does not use is
+  compiled out** and its location is null: guarding the status uniforms on
+  `u_segs` (which only runs read) skipped the machines, which drew in
+  their own colours. And a GLSL comment with backticks ends the
+  JavaScript template string holding it -- the page then fails to load
+  with "Unexpected identifier".
+- **One deliberate difference**: an ASCII source under a layer tint is
+  tinted from its lime here, from the Source's blue in Canvas.
+- **Items** are still placed by flow.js and uploaded per frame as (x, y,
+  sign); their numbers stay Canvas text (`cargo`). Measured before moving
+  them: on `test` the items **on belts** cost 0.16 ms of `itemPoints()`'s
+  2.65 ms a frame, and the machines' share the rest -- so the closed form
+  on the GPU (step 3 below) would buy little, and the machine half was
+  fixed in JS instead (see "How items draw").
 - **The washout** is a full-screen pass: the board drawn into a texture,
   then each pixel over an inactive cell (`lv.dim.cells`, an R8 texture)
   desaturated 0.9 toward its luminance and mixed 0.6 toward the dark wash
@@ -3353,16 +3394,21 @@ fall slightly differently). Otherwise the same:
 [tests/gl_compare.mjs](tests/gl_compare.mjs) draws seven views both ways
 and compares them pixel for pixel -- brightness within half a level, 1-4%
 of pixels differing by more than 30 (9% with the grid on), all at edges.
+The status views (a long afterglow, sluggishness, truthiness, the
+override with the solo floor) are centred on a machine that fired a few
+ticks ago with a falsy truth bit, and each reports how far its picture
+moved from the view it varies: on the first version they were centred on
+a part of the board that is always busy or never fires, and changed
+nothing at all -- three checks that could not fail.
 
 ### The plan
 
 1. **Done: the board pass on the GPU**, colours and items still from JS.
-2. **Status colours and afterglow in the shader**: upload each machine's
-   resting state and last-fired tick and each run's (`runEnd()`) once per
-   tick, and the heat ramp as uniforms, so the per-frame colour pass (and
-   `gateStatus()`/`beltStatus()`) goes away; layer tints as a per-layer
-   uniform table. Ghosts in GL, so their order is the Canvas order again.
-3. **Items from the closed form on the GPU**: each run's head, tail,
+2. **Done: status colours, afterglow and layer tints in the shaders**,
+   from per-tick data. Still to do from this step: ghosts in GL, so their
+   order is the Canvas order again.
+3. **Items from the closed form on the GPU** -- deprioritised: belts are
+   0.16 ms of the items' cost (see above). Each run's head, tail,
    anchor and ring uploaded per tick (the desktop's `belt_device.py`
    layout, as data textures), positions evaluated per instance at `alpha`;
    flow.js only for what is inside a machine (a few per gate). Needs a GPU
