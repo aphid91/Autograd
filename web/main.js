@@ -1659,6 +1659,20 @@ function blurFrame(k, E, advance, finish) {
   return true;
 }
 
+// Debug > GPU sync: wait for `canvas` to finish rasterising, by copying
+// one pixel of it into a 1x1 canvas of its own and reading that back.
+// Never getImageData() on the board's canvas itself: Chrome counts
+// readbacks and, past a few, moves that canvas to CPU (software) drawing
+// for good -- so ticking GPU sync once left the whole board slow until a
+// reload, unticked or not.
+let syncCanvas = null;
+function gpuSync(canvas) {
+  if (!syncCanvas) syncCanvas = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
+  if (syncCanvas.canvas.width !== 1) { syncCanvas.canvas.width = 1; syncCanvas.canvas.height = 1; }
+  syncCanvas.drawImage(canvas, 0, 0, 1, 1, 0, 0, 1, 1);
+  return syncCanvas.getImageData(0, 0, 1, 1);
+}
+
 // Debug > profile frames (prof.js): the timing tree over the board, a
 // report a second. Paused, nothing paints on its own, so a report needs
 // the sim playing or the board being moved.
@@ -1984,7 +1998,7 @@ function paint(now) {
   MB.cam = { cx: cam.cx, cy: cam.cy, zoom: cam.zoom };
   // Debug > GPU sync: wait for the canvas to finish rasterising, so the
   // pixel cost shows up as a number (prof.js).
-  if (P.prof.on && P.prof.gpuSync) P.span("gpu sync", () => ctx.getImageData(0, 0, 1, 1));
+  if (P.prof.on && P.prof.gpuSync) P.span("gpu sync", () => gpuSync(ctx.canvas));
   P.end();
   P.span("layerPanel", () => syncLayerPanel(lv));
   debug.renderMs = performance.now() - t0;

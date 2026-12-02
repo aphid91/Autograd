@@ -84,6 +84,13 @@ function report(w, a) {
   const walk = (parent) => {
     const list = (kids.get(parent) || []).sort((x, y) => a.get(y)[0] - a.get(x)[0]);
     for (const p of list) { rows.push([p, a.get(p)[0] / n, a.get(p)[1] / n]); walk(p); }
+    // What a span's children do not account for: its own work between
+    // them, or a pass nobody gave a span. Without this row a tree whose
+    // children sum to far less than their parent reads as complete.
+    if (parent && list.length) {
+      const rest = a.get(parent)[0] - list.reduce((t, p) => t + a.get(p)[0], 0);
+      if (rest / n >= 0.05) rows.push([`${parent}/(unspanned)`, rest / n, 0]);
+    }
   };
   walk("");
   return { frames: w.frames, frame: w.frameSum / n, frameMax: w.frameMax, rows };

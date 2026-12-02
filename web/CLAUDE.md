@@ -3251,6 +3251,21 @@ longer flips (`UNPACK_FLIP_Y`, which can force a slow copy of a canvas):
 BRIGHT reads the source upside down instead, checked identical to under
 a thousandth of a level on average, Canvas and GL.
 
+**GPU sync must never read back the board's own canvas.** It used to call
+`getImageData(0, 0, 1, 1)` on it every frame, and Chrome counts readbacks
+on a 2D canvas: past a few it moves that canvas to CPU (software) drawing,
+**for good** -- so ticking GPU sync once left the board slow until a
+reload, unticked or not, and every profile taken with it on measured a
+demoted canvas. `gpuSync()` in main.js copies one pixel into a 1x1 canvas
+of its own (`willReadFrequently`) and reads that, which waits just the
+same. WebGL readbacks (the GL board's, bloom's) do not demote anything.
+
+**`(unspanned)`** under a span is the time its children do not account
+for. A phone profile had `render` at 10.8 ms with its children summing to
+4.2, which read as complete until the row existed. Labels (`notes`), the
+vector marks and index badges now have spans, and a label's text is
+wrapped once per text, size and width rather than every frame.
+
 **These are main-thread CPU times.** Canvas 2D *records* draw calls there
 and rasterises them later, so a fill's pixel cost is in no span: `frame`
 (paint to paint) minus `paint` is idle, raster and compositing. **GPU sync**

@@ -383,7 +383,7 @@ export function render(ctx, board, cam, dpr, opts = {}) {
   }
 
   // The vector picker's highlights, over the ghosts they move.
-  if (view.vector) drawVectorMarks(ctx, view.vector, px);
+  if (view.vector) span("vector", () => drawVectorMarks(ctx, view.vector, px));
 
   // The inspected entity: an outline that stays a few pixels wide at any
   // zoom, drawn over everything so it cannot be hidden by what it marks.
@@ -396,7 +396,7 @@ export function render(ctx, board, cam, dpr, opts = {}) {
   }
 
   if (cargo && view.itemText !== false) span("itemLabels", () => drawItemLabels(ctx, cargo, cam, dpr));
-  if (view.notes !== false && board.notes?.length) drawNotes(ctx, board.notes, cam, dpr, view.noteSel ?? -1, !!view.noteGrips);
+  if (view.notes !== false && board.notes?.length) span("notes", () => drawNotes(ctx, board.notes, cam, dpr, view.noteSel ?? -1, !!view.noteGrips));
   // A selection of buttons: each wears a resize grip at its bottom-right
   // corner, sized in screen px like its hit area (main.js buttonGripHit()).
   if (view.buttonGrips?.length) {
@@ -431,7 +431,7 @@ export function render(ctx, board, cam, dpr, opts = {}) {
     }
     ctx.setLineDash([]);
   }
-  if (view.indexLabels?.length) drawIndexLabels(ctx, view.indexLabels, cam, dpr);
+  if (view.indexLabels?.length) span("indexLabels", () => drawIndexLabels(ctx, view.indexLabels, cam, dpr));
 
   // Always called: a keyboard's or a button's value draws at every zoom and
   // whatever View > source values says (emitShown() decides per machine).
@@ -970,6 +970,7 @@ function drawDim(ctx, rects, on, world) {
 // clipped to it, sized in world cells so they zoom with the board. Over
 // everything, in screen space. Below 6 px the text is noise and only the
 // box shows; the selected label gets a solid outline.
+const noteWraps = new WeakMap();   // note -> its wrapped lines, keyed by text, size and width
 function drawNotes(ctx, notes, cam, dpr, selected, grips = false) {
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.textBaseline = "top";
@@ -1005,7 +1006,11 @@ function drawNotes(ctx, notes, cam, dpr, selected, grips = false) {
     ctx.font = `600 ${px.toFixed(1)}px system-ui, sans-serif`;
     ctx.fillStyle = noteCss(n.colour, 1);
     const pad = PAD * px;
-    const lines = wrap(n.text, (sx1 - sx0) - 2 * pad, (t) => ctx.measureText(t).width);
+    // Wrapped once per text, size and width, not per frame: measureText
+    // per word per label per frame showed on a labelled board.
+    const lw = (sx1 - sx0) - 2 * pad, wk = `${n.text}|${px.toFixed(2)}|${lw.toFixed(1)}`;
+    let lines = noteWraps.get(n);
+    if (lines?.key !== wk) noteWraps.set(n, lines = Object.assign(wrap(n.text, lw, (t) => ctx.measureText(t).width), { key: wk }));
     lines.forEach((l, k) => ctx.fillText(l, sx0 + pad, sy0 + pad + k * LINE * px));
     ctx.restore();
   });
