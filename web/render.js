@@ -200,11 +200,15 @@ export function render(ctx, board, cam, dpr, opts = {}) {
   LOOK.corner = Math.max(0, +view.corner || 0);
   LOOK.chevrons = view.chevronAlpha ?? 1;
   ctx.setTransform(1, 0, 0, 1, 0, 0);
-  if (boardPart) {
+  // Its own span: the frame's first draw into the canvas, where Chrome makes
+  // the main thread wait if the GPU is still busy with the last frame -- GPU
+  // time that would otherwise read as unexplained work in render().
+  if (boardPart) span("clear", () => {
     ctx.fillStyle = COL.void;
     ctx.fillRect(0, 0, ctx.canvas.width, ctx.canvas.height);
-  }
+  });
   if (!board) return;
+  begin("prep");
 
   // World transform: x right, y up, one unit per cell.
   ctx.setTransform(dpr * z, 0, 0, -dpr * z,
@@ -242,6 +246,7 @@ export function render(ctx, board, cam, dpr, opts = {}) {
     ctx.restore();
   };
   const ghosts = (view.ghosts || [view.ghost]).filter(Boolean);
+  end();
   const drawGhosts = () => { if (ghosts.length) span("ghosts", () => { for (const g of ghosts) drawGhost(ctx, board.T, g, z, px, on, S, view.ports, view.labels, view.seedTint); }); };
 
   let cargo = null;
@@ -366,7 +371,7 @@ export function render(ctx, board, cam, dpr, opts = {}) {
   // box itself dashed -- fainter for the camera's, which is the screen --
   // and, with a soft edge, the fringe's outer limit, rounded since distance
   // is Euclidean. Screen-pixel lines. An editing mark: never in a video.
-  if (view.soundSpace) {
+  if (view.soundSpace) span("soundSpace", () => {
     const { rect: r, fringe: D, camera } = view.soundSpace;
     ctx.lineWidth = (camera ? 1.5 : 2) * px;
     ctx.setLineDash([6 * px, 4 * px]);
@@ -380,7 +385,7 @@ export function render(ctx, board, cam, dpr, opts = {}) {
       ctx.stroke();
     }
     ctx.setLineDash([]);
-  }
+  });
 
   // The vector picker's highlights, over the ghosts they move.
   if (view.vector) span("vector", () => drawVectorMarks(ctx, view.vector, px));
@@ -436,11 +441,11 @@ export function render(ctx, board, cam, dpr, opts = {}) {
   // Always called: a keyboard's or a button's value draws at every zoom and
   // whatever View > source values says (emitShown() decides per machine).
   span("emitLabels", () => drawLabels(ctx, board.T, structs, cam, dpr, on, view.dim?.rows, view.labels));
-  if (view.labels && z >= LOD.marks) {
+  if (view.labels && z >= LOD.marks && ghosts.some(g => g.structs?.length)) span("ghostLabels", () => {
     ctx.globalAlpha = 0.7;
     for (const g of ghosts) if (g.structs?.length) drawLabels(ctx, board.T, g.structs, cam, dpr, on);
     ctx.globalAlpha = 1;
-  }
+  });
   // Layer labels last of all, over the Source values too: they name whole
   // modules, and a value showing through one makes both unreadable.
   if (view.layerLabels?.length) span("layerLabels", () => drawLayerLabels(ctx, view.layerLabels, cam, dpr, view.layerLabelHits, view.layerLabelSel));
