@@ -491,7 +491,7 @@ function drawBoardGL(ctx, gl, board, cam, dpr, view, L, boardStructs, keysTop, h
   begin("draw");
   const ok = gl.draw(board, {
     w: ctx.canvas.width, h: ctx.canvas.height, cw: cam.w, ch: cam.h, cx: cam.cx, cy: cam.cy, zoom: z, dpr,
-    geomKey: [board, board.revision, board.styleRev, board.layersRev, view.sim, L.belts, L.unders, L.structs, beltsOn, view.gates, view.sources, keysTop, hideKey],
+    geomKey: [board, board.revision, board.styleRev, board.layersRev, view.sim, view.sim?.rebuilds, L.belts, L.unders, L.structs, beltsOn, view.gates, view.sources, keysTop, hideKey],
     getLists: () => ({
       belts: beltsOn ? (hide ? L.belts.filter(b => !hide.has(`${b.x},${b.y}`)) : L.belts) : [],
       unders: beltsOn ? L.unders : [],

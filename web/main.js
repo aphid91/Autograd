@@ -4349,7 +4349,15 @@ async function show(name, bytes) {
     sim = new Sim(T, board);
     if (!wakeList) sim.setSleeping(false);
     // Every later rebuild (an edit, a Reset) is the worker's too.
-    sim.onRebuild = (alloc) => workerBoard(false, alloc);
+    // Every rebuild -- an edit or a Reset -- starts the sim at tick 0, so the
+    // clock's fraction and the audio start over with it, exactly as Reset
+    // does: the recorder is stopped, and the synth's start tick and fade-in
+    // apply again to the first ticks of the fresh start.
+    sim.onRebuild = (alloc) => {
+      clock.reset();
+      if (audio) audio.rec.stop();
+      workerBoard(false, alloc);
+    };
     workerBoard(true);
     syncScreen();
     stopBakedPlay();

@@ -1920,8 +1920,15 @@ bumps `board.revision`; `Sim.sync()` (called at the top of every frame and
 every tick) sees it and rebuilds the index, flushes every item from every
 belt and every gate channel, and puts the seeds back on. That is the
 desktop's rule for a belt-network edit applied to *every* edit, including a
-Source's value, a seed, and lifting a selection off the board. The tick
-counter is left alone; Reset is what zeroes it.
+Source's value, a seed, and lifting a selection off the board. **The tick
+count starts over too** (`sync()` zeroes it before the seeds go back on,
+since they are dated from it): an edit is exactly a Reset's fresh start,
+and main.js's `onRebuild` does what `resetSim()` does for the rest -- the
+clock's fraction and a stopped recorder -- so Audio's start tick and
+fade-in shield the first ticks after an edit as they do after Reset. It
+used to keep counting, which left an edit's burst of activity at full
+volume. `Sim.rebuilds` counts rebuilds, for anything that keeps per-run
+ids past a frame.
 
 **The clock banks fractional ticks, not seconds.** `Clock.advance(dt)`
 adds `dt * rate` and spends the whole ticks; the remainder is `alpha`,
@@ -3380,7 +3387,7 @@ How it fits in:
   as Canvas, so the stacking is the same.
 - **Geometry is uploaded per change.** The instance buffers are rebuilt
   when `geomKey` changes: the board, its revision, `styleRev` and
-  `layersRev`, the sim, the lists, the belt/gate/source toggles, keys on
+  `layersRev`, the sim and **its rebuild count**, the lists, the belt/gate/source toggles, keys on
   top, the belts a run hides. Each instance carries its run id (from
   `segAt`) and its layer id.
 - **Colours are worked out in the vertex shaders, from per-tick data**
@@ -3404,6 +3411,15 @@ How it fits in:
   the keys on top (Canvas) ask a lazy `gateStatus()` only if drawn. A
   pressed button is a flag in the machine's status attribute, uploaded
   only when the set of pressed buttons changes.
+
+  **The run ids are per rebuild, not per board revision**, which was a
+  live bug: a Reset rebuilds the runs without an edit, and the ids come
+  back in the other scan order (the desktop's allocator), so nearly every
+  belt kept another run's id and glowed with its status -- always lit, or
+  at the wrong times. Every second Reset lined up again, which is why
+  pause, reset, play seemed to cure it. A headless check (`beltRuns`, kept
+  on the GLBoard, against `sim.segAt`) showed 4164 of 4300 belts stale
+  after one Reset before the fix, none after.
 
   Two traps found on the way. **A uniform a shader does not use is
   compiled out** and its location is null: guarding the status uniforms on

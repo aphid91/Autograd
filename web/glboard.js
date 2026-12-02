@@ -689,6 +689,7 @@ export class GLBoard {
         run[k * 2] = sidAt(b.x, b.y); run[k * 2 + 1] = layerOf(b.row);
       }
       fam.belts.upload(1, i0); fam.belts.upload(2, i1); fam.belts.upload(4, run);
+      this.beltRuns = run;   // (run id, layer) per belt: kept for tests to check against the sim
       fam.belts.n = n;
     }
     // Underground ends, and the dots over each paired span.

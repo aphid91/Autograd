@@ -320,11 +320,15 @@ export class Sim {
   }
 
   // Rebuild everything derived from the board if it changed since the last
-  // look, then start fresh: no items anywhere, seeds back on. Returns
-  // whether it did.
+  // look, then start fresh: tick 0, no items anywhere, seeds back on.
+  // Returns whether it did. Every edit is a fresh start, so it starts the
+  // count over as Reset does -- what an audio start tick and fade-in key on.
+  // The tick is zeroed before the seeds go back on, since they are dated
+  // from it.
   sync() {
     if (this.board.revision === this.seen) return false;
     this.seen = this.board.revision;
+    this.tick = 0;
     this.version++;
     this.sched = null;          // built for the new runs below, everything awake
     this.rebuild();               // records `lastAlloc`, for a worker's rebuild (simhost.js)
@@ -337,6 +341,10 @@ export class Sim {
   }
 
   rebuild() {
+    // Counted, for whatever keeps a run id per cell beyond one frame (the GL
+    // renderer's instances): a Reset rebuilds without an edit, and the ids
+    // come back in the other scan order, so nearly every cell's id changes.
+    this.rebuilds = (this.rebuilds || 0) + 1;
     // clear(): release in creation order, unstamp.
     for (const seg of this.segments.values()) {
       this.freeSids.push(seg.sid);
@@ -711,7 +719,6 @@ export class Sim {
   // anything stale.
   reset() {
     this.seen = -1;
-    this.tick = 0;
     this.sync();
   }
 

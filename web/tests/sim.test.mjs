@@ -186,3 +186,26 @@ test("restTick is when an item stops, if nothing more happens", () => {
   }
   assert.ok(checked > 10000 && future > 1000, `vacuous: ${checked} checks, ${future} still moving`);
 });
+
+// Every rebuild is a fresh start, an edit as much as Reset: tick 0, with
+// the seeds dated from it (they go back on after the count is zeroed), and
+// a rebuild count that moves, which is what keeps the GL renderer's per-
+// belt run ids from going stale (a rebuild renumbers nearly every run).
+test("an edit starts the tick count over, as Reset does", async () => {
+  const { Board } = await import("../board.js");
+  const bytes = readFileSync(join(here, "..", "..", "cpu.npz"));
+  const board = await Board.fromNpz(T, bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
+  const sim = new Sim(T, board);
+  for (let i = 0; i < 50; i++) sim.step();
+  assert.equal(sim.tick, 50);
+  const before = sim.rebuilds;
+  board.derive();            // what ends every edit: a new revision
+  assert.equal(sim.sync(), true);
+  assert.equal(sim.tick, 0);
+  assert.ok(sim.rebuilds > before);
+  for (const seg of sim.segments.values()) {
+    for (let k = seg.head; k < seg.tail; k++) assert.ok(seg.enter[k % seg.cap] <= 0, "a seed dated from the old count");
+  }
+  for (let i = 0; i < 5; i++) sim.step();
+  assert.equal(sim.tick, 5);
+});
