@@ -3261,7 +3261,12 @@ of its own (`willReadFrequently`) and reads that, which waits just the
 same. WebGL readbacks (the GL board's, bloom's) do not demote anything.
 
 **`(unspanned)`** under a span is the time its children do not account
-for. A phone profile had `render` at 10.8 ms with its children summing to
+for. The `render` span in `paint()` also covers **building render()'s
+arguments** -- `layerOpts()` (the layer labels' activity fade walks every
+machine and run once per sim version, i.e. every frame at high tick
+rates), the audio box, the vector marks -- which is why that row stayed at
+~7 ms on a phone after every pass inside `render()` had a span. They are
+now `render/args/*`. A phone profile had `render` at 10.8 ms with its children summing to
 4.2, which read as complete until the row existed. Labels (`notes`), the
 vector marks and index badges now have spans, and a label's text is
 wrapped once per text, size and width rather than every frame.
@@ -3325,7 +3330,8 @@ largest JS span left.
 
 ## The GL renderer
 
-**Dev > GL renderer** (off by default; a Dev dial, `glRender`) draws the
+**Dev > GL renderer** (**on by default** since the player checked it on a
+phone; a Dev dial, `glRender`, so a stored `false` still wins) draws the
 board pass in WebGL2 ([glboard.js](glboard.js)) instead of Canvas 2D: the
 background and grid, belts and seeds, underground ends and spans, machine
 bodies, control overlays, glyphs, ports, items and the inactive-layer
@@ -3447,8 +3453,8 @@ nothing at all -- three checks that could not fail.
 ## Rules
 
 - **No build step, no npm, no framework.** Plain ES modules and Canvas 2D,
-  with WebGL2 for the bloom's post-pass and the GL renderer (both optional,
-  both off by default). Shaders are strings in their modules.
+  with WebGL2 for the bloom's post-pass (off by default) and the GL
+  renderer (on by default, Canvas 2D when it is off or unavailable). Shaders are strings in their modules.
   The point is to iterate cheaply.
 - **Hold the save's own arrays as the model.** `Board` keeps the int32 grid
   and float32 entity table exactly as the file has them, so writing a save

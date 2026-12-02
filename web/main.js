@@ -1979,19 +1979,25 @@ function paint(now) {
   // Motion blur drew this frame's samples already: their mean, bloomed, then
   // the sharp marks over it. Otherwise the ordinary whole render.
   if (MB.drawn) P.span("blur composite", () => blurComposite(ctx, MB.accs.get("screen"), bloomHook("screen")));
-  render(ctx, board, cam, dpr, { ...view, gl, selected: info,
-                                glStatus: gl && sim ? P.span("glStatus", () => glStatus(sim, sim.tick + clock.alpha, clock.rate)) : null,
-                                glLayers: gl ? lv?.glTable || null : null, ghosts, sim, alpha: clock.alpha, hide, vector: vectorMarks(), asciiChars: asciiChars(),
-                                indexLabels: indexLabels(), noteSel: noteEdit, noteGrips: labelHeld(),
-                                buttonGrips: shell?.state.mode === "build" ? buttonBoxes() : null,
-                                ghostNotes: ghostNotes(),
+  // What render() is handed, in its own span: building it calls helpers
+  // that walk the board (the layer labels' activity, the audio box...),
+  // which otherwise read as unexplained time inside `render`.
+  const S = (name, fn) => P.span(name, fn);
+  const opts = S("args", () => ({ ...view, gl, selected: info,
+                                glStatus: gl && sim ? S("glStatus", () => glStatus(sim, sim.tick + clock.alpha, clock.rate)) : null,
+                                glLayers: gl ? lv?.glTable || null : null, ghosts, sim, alpha: clock.alpha, hide,
+                                vector: S("vectorMarks", vectorMarks), asciiChars: asciiChars(),
+                                indexLabels: S("indexLabels", indexLabels), noteSel: noteEdit, noteGrips: labelHeld(),
+                                buttonGrips: shell?.state.mode === "build" ? S("buttonBoxes", buttonBoxes) : null,
+                                ghostNotes: S("ghostNotes", ghostNotes),
                                 pixels: sim?.screen ? { screen, alpha: view.pixelAlpha, max: view.pixelMax, textBg: view.pixelTextBg } : null,
-                                frameBoxes: videoBoxes(),
-                                soundSpace: spaceMarks(),
-                                ...layerOpts(lv, gTint, bTint),
+                                frameBoxes: S("videoBoxes", videoBoxes),
+                                soundSpace: S("spaceMarks", spaceMarks),
+                                ...S("layerOpts", () => layerOpts(lv, gTint, bTint)),
                                 layerLabelHits: labelHits = [], layerLabelSel: labelSel,
                                 part: MB.drawn ? "overlay" : null,
-                                onWorld: bloomHook("screen") });
+                                onWorld: bloomHook("screen") }));
+  render(ctx, board, cam, dpr, opts);
   // What this frame showed, for the next one's span (kept with blur off
   // too, so switching it on mid-play starts from here).
   MB.S = sim ? sim.tick + clock.alpha : null;
