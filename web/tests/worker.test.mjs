@@ -301,3 +301,35 @@ test("audio straight from the worker: the reference's ticks, and a pause ends wi
   assert.equal(pair.log.at(-1).type, "stop", "the stop comes last");
   assert.equal(heard(pair.log).bits.length, before + 7, "the last ticks went first");
 });
+
+// Every batch down the direct line is played at the rate it is labelled
+// with, and that label must be the rate its ticks ran at. The worker posts
+// its tap every few ms with its clock's rate *at the post*, so ticks run
+// just before a rate change used to go out under the new rate: with gate
+// steady loudness on, a burst of 10000-tps ticks labelled 30 was played
+// sqrt(10000/30) times too loud (and stretched out to a second and a half),
+// and 30-tps ticks labelled 10000 too quiet -- a blip at every change.
+test("a rate change does not relabel the ticks already run", { skip: !existsSync(join(root, "cpu.npz")) }, async () => {
+  const pair = new Pair(await loadBoard(join(root, "cpu.npz")), null, true);
+  pair.frame();
+  const ranAt = [];   // the rate each tick ran at, by tick number
+  const run = (n) => { for (let i = 0; i < n; i++) { ranAt[pair.host.sim.tick] = pair.host.clock.rate; pair.host.sim.step(); } };
+  pair.host.message({ type: "rate", rate: 30 });
+  run(5);
+  pair.host.message({ type: "rate", rate: 10000 });
+  run(40);
+  pair.host.message({ type: "rate", rate: 30 });
+  run(3);
+  pair.frame();
+  let checked = 0;
+  for (const b of pair.log) {
+    if (b.type !== "ticks") continue;
+    for (let k = 0; k < b.n; k++) {
+      const t = b.tick0 + k;
+      if (ranAt[t] === undefined) continue;
+      assert.equal(b.rate, ranAt[t], `tick ${t} ran at ${ranAt[t]} tps but was sent as ${b.rate}`);
+      checked++;
+    }
+  }
+  assert.equal(checked, 48, "every tick run was sent");
+});

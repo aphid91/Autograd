@@ -2162,6 +2162,16 @@ What sounds:
   buzz, whose loudness depends on how the rate lines up with the tone). A
   correction from the jittered stream's spectrum (`1 - sinc^2`) was tried
   and overcorrected badly at high rates, so the plain law stays.
+
+  **A batch's rate label must be the rate its ticks ran at.** The worker
+  posts ticks every `AUDIO_POST_MS` labelled with `clock.rate` *at post
+  time*, so a rate change used to relabel the ticks run just before it:
+  slowing 10k → 30 sent a 10k-tick batch marked 30, scaled up by
+  `sqrt(30/30)` instead of down by `sqrt(30/10000)` (+25 dB) and played
+  at the wrong speed -- a short loud blip; speeding up, a quiet one. The
+  worker's `"rate"` handler now flushes `sendAudio()` before
+  `setRate()`. Pinned by "a rate change does not relabel the ticks
+  already run" (worker.test.mjs), which failed before the flush.
 - **Click timing** (a sub-folder; `clicks()` in audio-dsp.js). **Jitter**
   (ticks, 0..4, default 1): at 0 a group's fires in one tick are a single
   impulse at the tick's start -- many fires only louder, and a buzz at the

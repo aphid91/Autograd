@@ -349,7 +349,14 @@ export class SimHost {
         // nothing of ours can arrive after the stop.
         this.audioPort?.postMessage({ type: "stop" });
         return;
-      case "rate": this.clock.setRate(m.rate); return;
+      case "rate":
+        // The ticks run so far go to the synth first, labelled with the
+        // rate they ran at: the synth plays (and, with gate steady loudness,
+        // scales) a batch by its label, so one posted after the change made
+        // a loud or quiet blip of the ticks just before it.
+        if (m.rate !== this.clock.rate) this.sendAudio();
+        this.clock.setRate(m.rate);
+        return;
       case "pull": this.pulled = this.now(); this.reply(); return;
       case "pixels": this.pixelsOn = m.on; this.wire(); return;
       case "sleeping": this.sleeping = m.on; this.sim?.setSleeping(m.on); return;
