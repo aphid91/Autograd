@@ -3007,9 +3007,10 @@ function buttonAt(sx, sy) {
   return isButtonRow(r) ? r : -1;
 }
 function pressingButtons() {
-  // Presenting: every visible button is a key to press, with nothing to
-  // inspect first -- a tap on one is the interaction, not a solo.
-  if (presenting) return !!board && !!sim;
+  // Presenting: buttons answer taps only (onTap(), tapButton()), so no
+  // finger is claimed and a drag or a pinch that starts on a key pans or
+  // zooms rather than pressing every key it crosses.
+  if (presenting) return false;
   return !!board && !!sim && !regionArmed && shell.state.mode === "hand" &&
     labelSel === null && isButtonRow(inspectRow);
 }
@@ -3025,6 +3026,15 @@ function pressButton(row, delta) {
   // straight to the synth, with sound on. Paused or playing alike.
   audio?.keyClick?.(delta > 0);
   redraw();
+}
+// A tap on a button (presenting): down now, up a moment later -- held long
+// enough for the sim to tick over it (1.5 ticks, 100 ms to 1 s), so a Hold
+// button sees the finger and every mode draws lit while it is down.
+function tapButton(row) {
+  pressButton(row, 1);
+  const ms = Math.min(1000, Math.max(100, 1500 / Math.max(clock.rate, 1e-3)));
+  const s0 = sim;
+  setTimeout(() => { if (sim === s0 && board?.field(row, T.entity.F_ALIVE)) pressButton(row, -1); }, ms);
 }
 const pressHooks = {
   claims(sx, sy) {
@@ -3444,8 +3454,9 @@ function onTap(sx, sy) {
   if (presenting) {
     const [wx, wy] = cam.screenToWorld(sx, sy);
     const any = seeAt(Math.floor(wx), Math.floor(wy));
+    // A button is pressed by a tap, and only by one.
+    if (isButtonRow(any)) { tapButton(any); return; }
     // A keyboard is a key too: it takes the device's keys, as in the Hand.
-    // (A button never gets here: pressHooks claims its finger.)
     if (isKeyboard(any)) {
       presentKeyRow = any;
       keycap().start();

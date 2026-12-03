@@ -3199,10 +3199,14 @@ them: the panel's **Presentation** folder, and **Export presentation
   washout and the labels are layer view). A view, never an edit: nothing
   is saved and no undo step is made. Long press, selection drags and
   editing keys are all off.
-- **Keys are pressed, not soloed.** A finger on a **button** presses it
-  exactly as in the Hand (`pressHooks`; `pressingButtons()` is simply on
-  while presenting -- there is nothing to inspect first): held, dragged
-  across a row, it clicks. A tap on a **keyboard** gives it the device's
+- **Keys are pressed, not soloed -- and only by a tap.** A tap on a
+  **button** presses it (`tapButton()` from `onTap()`): down at once, up
+  1.5 ticks later (100 ms to 1 s), so a Hold button sees the finger and
+  the key draws lit. No finger is claimed (`pressingButtons()` is off while
+  presenting), so a drag or a pinch that starts on a key pans or zooms.
+  It used to press exactly as in the Hand -- held, dragged across a row,
+  it clicks -- and on BottomFeeder's keyboard of buttons every pan pressed
+  a run of keys. The editor keeps the Hand's slide. A tap on a **keyboard** gives it the device's
   keys (`presentKeyRow`, the Hand's `KeyCapture`); a tap anywhere else
   takes them back (that tap alone is not an interaction; a key typed is).
   Neither solos.
