@@ -1099,15 +1099,25 @@ function driveFollow() {
   if (!f) return;
   const moved = f.set && (cam.cx !== f.set.cx || cam.cy !== f.set.cy || cam.zoom !== f.set.zoom);
   const rated = f.rate !== null && clock.rate !== f.rate;
-  if (moved || rated) { endFollow(true); return; }
+  // Presenting, the viewer taking the camera (a pan, a pinch) or the rate
+  // (a speed button) takes only that: the script's presses, keys and
+  // layers play on. Ending the whole follow there silently stopped the
+  // show's presses the first time anyone touched the speed. Reset re-arms
+  // it all. In the editor any of these is the player taking over.
+  if (presenting) { if (moved) f.camFree = true; if (rated) f.rateFree = true; }
+  else if (moved || rated) { endFollow(true); return; }
   if (sim !== f.sim || board.revision !== f.rev) { endFollow(false); return; }
   const at = sim.tick + clock.alpha;
-  const box = f.replay.camAt(at), fit = fitBox(box, cam.w, cam.h);
-  cam.cx = fit.cx; cam.cy = fit.cy; cam.zoom = fit.zoom;
-  f.set = { cx: cam.cx, cy: cam.cy, zoom: cam.zoom };
-  const r = f.replay.rateAt(at);
-  if (Math.abs(r - clock.rate) > 1e-9 * r) clock.setRate(r);
-  f.rate = clock.rate;
+  if (!f.camFree) {
+    const box = f.replay.camAt(at), fit = fitBox(box, cam.w, cam.h);
+    cam.cx = fit.cx; cam.cy = fit.cy; cam.zoom = fit.zoom;
+    f.set = { cx: cam.cx, cy: cam.cy, zoom: cam.zoom };
+  }
+  if (!f.rateFree) {
+    const r = f.replay.rateAt(at);
+    if (Math.abs(r - clock.rate) > 1e-9 * r) clock.setRate(r);
+    f.rate = clock.rate;
+  }
   const L = f.replay.layersAt(sim.tick);
   if (L && L !== f.layers) { applyLayerState(L); f.layers = L; }
 }

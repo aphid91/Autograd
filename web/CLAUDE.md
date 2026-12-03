@@ -3208,6 +3208,13 @@ them: the panel's **Presentation** folder, and **Export presentation
   editor any interaction ends a followed script (`scriptCut()`), but here
   the camera and the rate are the show's and the presses the viewer's own,
   so the script plays on beside them.
+- **Taking the speed or the camera takes only that.** A speed button, a
+  pan or a pinch used to end the whole follow (`driveFollow()` reads any
+  rate or camera it did not set as the player taking over -- right in the
+  editor), so the first touch of the speed silently stopped the script's
+  presses for the rest of the show. Presenting, it sets `follow.rateFree`
+  / `camFree` instead: the script stops driving that one thing and its
+  presses, keys and layers play on. Reset re-arms all of it.
 
 - **The hammer** (bottom right, over the tap-to-begin cover) goes to the
   editor: `#edit=<name>`, which loads that presentation's board, applies
