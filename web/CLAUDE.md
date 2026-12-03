@@ -3204,17 +3204,26 @@ them: the panel's **Presentation** folder, and **Export presentation
   while presenting -- there is nothing to inspect first): held, dragged
   across a row, it clicks. A tap on a **keyboard** gives it the device's
   keys (`presentKeyRow`, the Hand's `KeyCapture`); a tap anywhere else
-  takes them back. Neither solos, and **neither stops the script**: in the
-  editor any interaction ends a followed script (`scriptCut()`), but here
-  the camera and the rate are the show's and the presses the viewer's own,
-  so the script plays on beside them.
-- **Taking the speed or the camera takes only that.** A speed button, a
-  pan or a pinch used to end the whole follow (`driveFollow()` reads any
-  rate or camera it did not set as the player taking over -- right in the
-  editor), so the first touch of the speed silently stopped the script's
-  presses for the rest of the show. Presenting, it sets `follow.rateFree`
-  / `camFree` instead: the script stops driving that one thing and its
-  presses, keys and layers play on. Reset re-arms all of it.
+  takes them back (that tap alone is not an interaction; a key typed is).
+  Neither solos.
+- **What the viewer takes from the script**, each said in a toast
+  (`notify()`: the presentation's own toast while presenting):
+  - **A pan or a pinch takes the camera only** -- "Camera no longer
+    scripted. Reset to follow it again." (`follow.camFree`); presses,
+    keys, layers and the rate play on.
+  - **A speed button, a button press or a typed key cancels the whole
+    script** -- "Script cancelled. Reset to replay it." -- presses, layers,
+    camera and rate alike (`api.cancelScript()`, `pressButton()`,
+    `typeKey()`, all `scriptCut()`).
+  Reset re-arms all of it. The rate is cancelled **by its cause**, not
+  detected: a rate that merely differs from the script's is put back by
+  `driveFollow()`, so nothing ends a show unasked. Two things did. Reading
+  any rate or camera the script had not set as the viewer taking over
+  ended the whole follow, so the first speed tap silently stopped the
+  presses; and in Preview the editor's **video dry run** (Video > end
+  camera) started on every unpause and moved the camera each frame, which
+  read as a pan and ended the script with nobody touching it.
+  `startDryRun()` now does nothing while presenting.
 
 - **The hammer** (bottom right, over the tap-to-begin cover) goes to the
   editor: `#edit=<name>`, which loads that presentation's board, applies

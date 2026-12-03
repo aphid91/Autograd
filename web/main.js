@@ -892,7 +892,10 @@ function checkSoundSel() {
 // Fit board alike without touching camera.js.
 let dry = null;   // { start, t0, sim, rev, set }: set = the view last applied
 function startDryRun() {
-  if (!endCam || !sim || recording) { dry = null; return; }
+  // Not presenting: a presentation has no video. The editor's end camera
+  // survived into Preview, and the dry run moving the camera every frame
+  // read as the viewer panning -- it ended the script with nobody touching.
+  if (presenting || !endCam || !sim || recording) { dry = null; return; }
   dry = { start: camState(), t0: sim.tick, sim, rev: board.revision, set: null };
 }
 function endDryRun() {
@@ -1090,8 +1093,11 @@ function endFollow(say = true) {
   follow = null;
   if (f.sim) f.sim.beforeStep = null;
   if (W.ready && !W.failed) wpost({ type: "script", inputs: [], revision: board?.revision ?? 0 });
-  if (say) toast("Script stopped. Reset to replay it.", 2000);
+  if (say) notify("Script cancelled. Reset to replay it.");
 }
+// A toast in the style of the page on screen: a presentation's own, or the
+// editor's.
+function notify(text) { if (presenting && presenter) presenter.say(text); else toast(text, 2000); }
 // Any interaction the player makes while a script is followed ends it.
 function scriptCut() { if (follow) endFollow(true); }
 function driveFollow() {
@@ -1099,13 +1105,16 @@ function driveFollow() {
   if (!f) return;
   const moved = f.set && (cam.cx !== f.set.cx || cam.cy !== f.set.cy || cam.zoom !== f.set.zoom);
   const rated = f.rate !== null && clock.rate !== f.rate;
-  // Presenting, the viewer taking the camera (a pan, a pinch) or the rate
-  // (a speed button) takes only that: the script's presses, keys and
-  // layers play on. Ending the whole follow there silently stopped the
-  // show's presses the first time anyone touched the speed. Reset re-arms
-  // it all. In the editor any of these is the player taking over.
-  if (presenting) { if (moved) f.camFree = true; if (rated) f.rateFree = true; }
-  else if (moved || rated) { endFollow(true); return; }
+  // Presenting, the viewer taking the camera (a pan, a pinch) takes only
+  // the camera: the script's presses, keys, layers and rate play on. A
+  // speed button or a press cancels the whole script, but by saying so
+  // (present.js, pressButton(), typeKey()) -- a rate that merely differs
+  // here is put back, not read as the viewer, so nothing ends a show
+  // unasked. Reset re-arms it all. In the editor either is the player
+  // taking over.
+  if (presenting) {
+    if (moved && !f.camFree) { f.camFree = true; notify("Camera no longer scripted. Reset to follow it again."); }
+  } else if (moved || rated) { endFollow(true); return; }
   if (sim !== f.sim || board.revision !== f.rev) { endFollow(false); return; }
   const at = sim.tick + clock.alpha;
   if (!f.camFree) {
@@ -1113,11 +1122,9 @@ function driveFollow() {
     cam.cx = fit.cx; cam.cy = fit.cy; cam.zoom = fit.zoom;
     f.set = { cx: cam.cx, cy: cam.cy, zoom: cam.zoom };
   }
-  if (!f.rateFree) {
-    const r = f.replay.rateAt(at);
-    if (Math.abs(r - clock.rate) > 1e-9 * r) clock.setRate(r);
-    f.rate = clock.rate;
-  }
+  const r = f.replay.rateAt(at);
+  if (Math.abs(r - clock.rate) > 1e-9 * r) clock.setRate(r);
+  f.rate = clock.rate;
   const L = f.replay.layersAt(sim.tick);
   if (L && L !== f.layers) { applyLayerState(L); f.layers = L; }
 }
@@ -2907,7 +2914,7 @@ function isKeyboard(row) {
 function typeKey(code) {
   const row = presenting ? presentKeyRow : inspectRow;
   if (!sim || !isKeyboard(row) || !(presenting || pickable(row))) return;
-  if (!presenting) scriptCut();
+  scriptCut();
   sim.sync();
   if (W.ready && !W.failed && W.running) {
     wpost({ type: "key", row, code, revision: board.revision });
@@ -3008,9 +3015,9 @@ function pressingButtons() {
 }
 function pressButton(row, delta) {
   if (!sim) return;
-  // A presentation's script plays on under the viewer's presses: the
-  // camera and the rate are the show's, the presses are the viewer's own.
-  if (!presenting) scriptCut();
+  // A press is the player (or a presentation's viewer) taking over: the
+  // script ends, presses, layers, camera and rate alike.
+  scriptCut();
   sim.sync();
   if (W.ready && !W.failed && W.running) wpost({ type: "press", row, delta, revision: board.revision });
   else if (sim.press(row, delta)) { mirrorMoved(); scriptInput(sim.tick, 0, row, delta); }
@@ -4866,6 +4873,8 @@ const presentApi = {
   setPlaying: (on) => shell.setPaused(!on),
   isPlaying: () => !clock.paused,
   reset: () => resetSim(),
+  // A speed button: the viewer taking over, so the script ends (and says so).
+  cancelScript: () => scriptCut(),
   // A presentation's interaction script (its record's `script`, with its
   // smoothing dials), followed from now and re-armed by every Reset; null
   // stops it. A presentation without one follows nothing, whatever the

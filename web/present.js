@@ -165,6 +165,7 @@ export async function startPresentation(name, api, opts = {}) {
       b.dataset.rate = String(r);
       b.onclick = () => {
         if (api.rate() === r) return;
+        api.cancelScript?.();   // a speed of the viewer's own ends the script
         api.setRate(r);
         scheduled = false;   // changing the rate ends the schedule
         syncSpeed();
@@ -225,6 +226,7 @@ export async function startPresentation(name, api, opts = {}) {
     // (bare board) for the view as it was. Not before the cover is tapped.
     tap(layerId) { if (begun && !closed) api.solo(layerId ?? null); },
     togglePlay() { if (begun && !closed) playBtn.click(); },
+    say: (text) => toast(text),
     // Everything this page put on the screen, taken off again.
     close() {
       closed = true;
