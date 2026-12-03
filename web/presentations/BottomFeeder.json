@@ -58,7 +58,7 @@
     "layerLabelBelt": false,
     "layerLabelMin": 0,
     "layerLabelBox": 0.43999999999999995,
-    "layerSoloMin": 3.2959746043559335e-17,
+    "layerSoloMin": 0.45,
     "bg": "#050507",
     "corner": 0.11000000000000001,
     "chevronAlpha": 0.31999999999999995,
@@ -408,8 +408,8 @@
     {
      "id": 55,
      "name": "'\\n' always goes up, '0' down",
-     "visible": false,
-     "active": false,
+     "visible": true,
+     "active": true,
      "tint": 1,
      "label": 1
     },
@@ -579,7 +579,7 @@
     "layerLabelBelt": false,
     "layerLabelMin": 0,
     "layerLabelBox": 0.43999999999999995,
-    "layerSoloMin": 3.2959746043559335e-17,
+    "layerSoloMin": 0.45,
     "bg": "#050507",
     "corner": 0.11000000000000001,
     "chevronAlpha": 0.31999999999999995,
@@ -929,8 +929,8 @@
     {
      "id": 55,
      "name": "'\\n' always goes up, '0' down",
-     "visible": false,
-     "active": false,
+     "visible": true,
+     "active": true,
      "tint": 1,
      "label": 1
     },
@@ -1341,8 +1341,8 @@
      },
      {
       "id": 55,
-      "visible": false,
-      "active": false,
+      "visible": true,
+      "active": true,
       "muted": false,
       "tint": 1
      },
