@@ -130,10 +130,18 @@ export class Screen {
 // to descender as tall as the square, centred (see drawGlyph) -- over a
 // black square when `textBg` is set, and over nothing otherwise. A space
 // draws only that background.
+//
+// Two passes: every square first (colours and black boxes, in fire order,
+// so squares still stack by fire), then every glyph. A glyph can run past
+// its square (W, M, the control arrows) and squares of different sizes
+// overlap, so drawing box-then-glyph per pixel had a newer neighbour's box
+// cut into an older glyph -- which one depended on fire order and flickered
+// as they refired. Glyphs now draw over every square, coloured ones too.
 export function drawPixels(ctx, board, screen, alpha, max, on, textBg = false) {
   if (!screen?.px.size || !(alpha > 0)) return;
   const E = board.T.entity;
   ctx.globalAlpha = Math.min(1, alpha);
+  const glyphs = [];
   for (const [row, p] of screen.px) {
     const k = pixelSize(p.z, max);
     if (!k || !board.alive(row)) continue;
@@ -149,8 +157,9 @@ export function drawPixels(ctx, board, screen, alpha, max, on, textBg = false) {
       ctx.fillStyle = "#000";
       ctx.fillRect(cx - k, cy - k, 2 * k, 2 * k);
     }
-    if (p.ch !== " ") drawGlyph(ctx, p.ch, p.css, cx, cy, 2 * k);
+    if (p.ch !== " ") glyphs.push(p, cx, cy, 2 * k);
   }
+  for (let i = 0; i < glyphs.length; i += 4) drawGlyph(ctx, glyphs[i].ch, glyphs[i].css, glyphs[i + 1], glyphs[i + 2], glyphs[i + 3]);
   ctx.globalAlpha = 1;
 }
 

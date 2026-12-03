@@ -1053,7 +1053,12 @@ stamps naming "sink" resolve through `T.aliases` (`typeByName()`).
   rebuild. Not saved.
 - **The most recent fire draws on top** where squares overlap: the Screen
   is a Map that re-inserts a row on each fire, so iteration order is fire
-  order.
+  order. **Glyphs are the exception: they all draw after all the squares**
+  (two passes in `drawPixels()`), so no square -- a black box or a
+  coloured one -- ever covers a character. A glyph can run past its square
+  (`W`, `M`, the control arrows) and squares of different sizes overlap;
+  drawn box-then-glyph per pixel, a newer neighbour's box cut into an
+  older glyph, and which one flickered as they refired.
 - Drawn over the board and its items; while it is on, the planning ghosts
   move above it so what is being placed stays visible.
 - **Not heard in a forecast**, like audio: `forecast()` runs a real step,
