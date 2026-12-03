@@ -150,6 +150,8 @@ function setPickV(v) { if (vec.picking === "select") vec.sv = v; else vec.v = v;
 // page, and clears it on the way back (enterPreview()).
 let presenting = presentationName();
 let presenter = null;
+// A presentation's solo (soloLayer(), below): { board, id, current, active: Map(id -> bool) }.
+let presentSolo = null;
 
 // A handle for the console and for headless tests. Not an API.
 const debug = window.gates = {
@@ -2144,7 +2146,11 @@ function layerView() {
   // inactive, a status colour on an active layer is at least this bright
   // (its value lifted, hue and saturation kept), so even the idle parts of
   // what is soloed stand out from the washed-out rest.
-  const solo = view.layerSoloMin > 0 && t.list.some(l => !isActive(t, l.id)) ? Math.min(1, view.layerSoloMin) : 0;
+  // Presenting, it is the tap's solo alone (soloLayer()): off with nothing
+  // soloed, whatever the view leaves inactive or hidden, and then only the
+  // soloed layer -- the one active layer -- is lifted.
+  const soloOn = presenting ? !!soloedLayer() : t.list.some(l => !isActive(t, l.id));
+  const solo = view.layerSoloMin > 0 && soloOn ? Math.min(1, view.layerSoloMin) : 0;
   const key = `${board.revision}/${board.layersRev}/${hueOn}/${solo}/${JSON.stringify(t)}`;
   if (lvCache?.board === board && lvCache.key === key) return lvCache.lv;
   const stats = layerStats(board, t);
@@ -4784,7 +4790,6 @@ async function openForEditing(name) {
 // board puts every layer's active flag and the current layer back as they
 // were. Tapping another entity solos its layer instead, from the same saved
 // state. A view, never an edit: nothing here is an undo step or saved.
-let presentSolo = null;   // { board, id, current, active: Map(id -> bool) }
 function soloLayer(id) {
   if (!board) return;
   const t = board.layers;

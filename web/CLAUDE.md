@@ -492,7 +492,9 @@ both ticked.
     rest. Status colours only: a machine's own colour is left alone.
     Applied after the tint. Checked in Chromium with dark starved/blocked
     pickers and the board isolated on one layer: 0 left them dark, 0.6
-    lifted them.
+    lifted them. **In a presentation it follows the tap's solo alone**
+    (see "Presentation mode"): off with nothing soloed, whatever the view
+    leaves inactive or hidden, and on the soloed layer only while one is.
 - **The colour swatch opens Tweakpane's picker** (`openPicker()` in
   layerpanel.js; the native `<input type=color>` neither showed the colour
   on Android nor took a typed one): a box beside the panel with the
@@ -3173,7 +3175,10 @@ them: the panel's **Presentation** folder, and **Export presentation
   label: it is not drawn on the board while soloed, whatever its size or
   the labels' switch. A tap on another layer's entity solos that one
   instead; a tap on bare board puts every layer's active flag and the
-  current layer back as they were. The sim plays on throughout. Changing
+  current layer back as they were. The sim plays on throughout. View >
+  layer status > **min brightness on solo** follows this solo alone here:
+  off until something is soloed (a view's own hidden or inactive layers do
+  not trigger it), then it lifts the soloed layer only. Changing
   view (the **i** button) drops the solo first, so the view starts from
   its own layers; closing a preview drops it too. Needs View > layers on
   in the presentation's view -- with layers off, a tap does nothing (the
