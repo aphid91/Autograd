@@ -41,7 +41,7 @@ import { KEY_QUEUE_MAX } from "./keyboard.js";
 import { BUTTON_MODE_NAMES, BUTTON_DEFAULT_VALUE, nextMode } from "./button.js";
 import { KeyCapture } from "./keycapture.js";
 import { cropBox, evenDim, fitBox, frameBox, frameCount, viewBox } from "./video-params.js";
-import { cleanScript, Replay, InputCursor, inputsOf, scriptSummary, CAM_SAMPLE_MS } from "./script.js";
+import { cleanScript, Replay, InputCursor, applyInput, inputsOf, scriptSummary, CAM_SAMPLE_MS } from "./script.js";
 import { presentationName, editName, startPresentation, fetchPresentation, presentationRecord, safeName } from "./present.js";
 import * as P from "./prof.js";
 import { applyDelta, exportFull, boardMessage } from "./simhost.js";
@@ -601,7 +601,7 @@ async function recordVideoNow() {
     // Each clone (the frames', the soundtrack's) its own cursor over the presses.
     const arm = (c) => {
       const cur = new InputCursor(inputs, c.tick);
-      c.beforeStep = (x) => cur.due(x.tick, (kind, row, v) => { if (kind === 0) x.press(row, v); else x.inject(row, v, KEY_QUEUE_MAX); });
+      c.beforeStep = (x) => cur.due(x.tick, (kind, row, v) => applyInput(x, kind, row, v, KEY_QUEUE_MAX));
     };
     arm(copy);
     savedLayers = layerState();
@@ -1074,7 +1074,7 @@ function armFollow() {
   follow = { replay, sim, rev: board.revision, set: null, rate: null, layers: null, inputs,
              key: `${src.camSmooth}|${src.rateGlide}` };
   // The main thread's own steps (worker off, a bake's playback, a takeover).
-  sim.beforeStep = (s) => cursor.due(s.tick, (kind, row, v) => { if (kind === 0) s.press(row, v); else s.inject(row, v, KEY_QUEUE_MAX); });
+  sim.beforeStep = (s) => cursor.due(s.tick, (kind, row, v) => applyInput(s, kind, row, v, KEY_QUEUE_MAX));
   if (W.ready && !W.failed) wpost({ type: "script", inputs, revision: board.revision, from: sim.tick });
   driveFollow();
 }

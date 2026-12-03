@@ -240,6 +240,17 @@ export class InputCursor {
   get done() { return this.i >= this.inputs.length; }
 }
 
+// Apply one input from a script: a press (kind 0) or a key (kind 1). A press
+// a button took is also told to the sim's audio recorder, if it has one
+// (Recorder / simhost.js AudioTap `key()`), which files it under the tick
+// it lands on: a script's presses click in step with the ticks, live, in a
+// presentation and in a video's soundtrack. A finger's press does not come
+// through here -- it clicks at once (main.js pressButton()).
+export function applyInput(sim, kind, row, v, keyMax) {
+  if (kind !== 0) return void (keyMax === undefined ? sim.inject(row, v) : sim.inject(row, v, keyMax));
+  if (sim.press(row, v)) sim.audio?.key?.(v > 0);
+}
+
 // Everything a replay needs, worked out once per script and pair of dials.
 export class Replay {
   constructor(script, { cameraSmoothS = 0, rateGlideS = 0 } = {}) {

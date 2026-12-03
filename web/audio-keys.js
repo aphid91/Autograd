@@ -1,8 +1,9 @@
 // The buttons' sound (button.js): a click when a finger lands on a button
-// and another when it leaves, evoking a mechanical keyboard switch. Not a
-// tick sound -- it is the player's own touch, so it plays the moment the
-// synth hears of it, with none of the ticks' latency, and is never in a
-// bake (presses are not on the board).
+// and another when it leaves, evoking a mechanical keyboard switch. A
+// finger's press is not a tick sound -- it is the player's own touch, so it
+// plays the moment the synth hears of it, with none of the ticks' latency.
+// A script's press (script.js applyInput()) is: it rides its tick's batch
+// and clicks at that tick's sample, live and in a bake.
 //
 // One click: white noise under an attack/release envelope, rung through a
 // two-pole resonator at the tone (the bright "tick"), plus a sine a little
@@ -24,8 +25,9 @@ export class KeyClicks {
   }
 
   // A finger landed (down) or left: one click, with that half's dials
-  // ({ gain, tone, attackMs, releaseMs }).
-  trigger(d) {
+  // ({ gain, tone, attackMs, releaseMs }). `delay`: samples into the next
+  // render() it starts at (a script's press, at its tick's sample).
+  trigger(d, delay = 0) {
     if (!(d.gain > 0)) return;
     const sr = this.sr;
     const A = Math.max(1, Math.round(d.attackMs * sr / 1000));
@@ -36,7 +38,7 @@ export class KeyClicks {
     const g = (1 - r * r) * 0.5;
     if (this.live.length >= MAX_CLICKS) this.live.shift();
     this.live.push({
-      t: 0, A, R, k: Math.log(1000) / R, amp: d.gain * NORM,
+      t: -Math.max(0, Math.round(delay)), A, R, k: Math.log(1000) / R, amp: d.gain * NORM,
       c1: 2 * r * Math.cos(w), c2: -r * r, g, y1: 0, y2: 0,
       pw: w * POP_RATIO, seed: 0x9e3779b9 >>> 0,
     });
@@ -49,7 +51,9 @@ export class KeyClicks {
       let { t, y1, y2, seed } = c;
       const { A, R, k, amp, c1, c2, g, pw } = c;
       const end = A + R;
-      for (let s = 0; s < n && t < end; s++, t++) {
+      let s = 0;
+      if (t < 0) { s = Math.min(n, -t); t += s; }
+      for (; s < n && t < end; s++, t++) {
         const env = t < A ? (t + 1) / A : Math.exp(-(t - A) * k);
         seed ^= seed << 13; seed >>>= 0; seed ^= seed >>> 17; seed ^= seed << 5; seed >>>= 0;
         const x = (seed / 2147483648 - 1) * env;

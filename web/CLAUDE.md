@@ -2462,11 +2462,27 @@ short two-pole resonator at the **tone** (the tick), plus a sine at 0.3×
 the tone under the same envelope (the keycap's pop). Release is
 exponential, -60 dB at the release time, where the click ends.
 
-- **Not a tick sound.** `pressButton()` in main.js sends `{ type: "key",
-  down }` straight to the worklet (`audio.keyClick()`) and the synth adds
-  the click from the next block, outside the ticks' queue and latency, so
-  it is heard paused or playing, with sound on. Never in a bake or a
-  video's soundtrack: presses are not on the board.
+- **A finger's press is not a tick sound.** `pressButton()` in main.js
+  sends `{ type: "key", down }` straight to the worklet
+  (`audio.keyClick()`) and the synth adds the click from the next block,
+  outside the ticks' queue and latency, so it is heard paused or playing,
+  with sound on.
+- **A script's press is**, so it is heard wherever the script plays: the
+  editor's follow preview, a presentation, and a video's soundtrack. All
+  four places a script's inputs are applied (the mirror's follow, the
+  worker, a video's frames and its soundtrack clones) go through
+  `applyInput()` in script.js, which tells the sim's audio recorder of a
+  press the button took (`Recorder.key()`, or the worker's
+  `AudioTap.key()`). The recorder files it under the tick it lands on (it
+  is made before the step, so `pre()` takes it) as `[tick index, down]`
+  pairs (`ke`) in that tick's batch, through `take()`, `ingest()` and
+  `flush()`, and the synth clicks it in `nextTick()` at that tick's own
+  sample (`KeyClicks.trigger(d, delay)`: `logAt` in the realtime block
+  walk, `keyAt` where `render()` applies a tick). So it sits on the tick
+  grid with the rest of the sound, in a bake to the sample; a backlog the
+  realtime synth skips takes its clicks with it. The button dials are still
+  `REALTIME_ONLY` for the Bake dialog's staleness (a plain bake has no
+  script), though a video's soundtrack now uses them.
 - **Audio > buttons**: press gain, tone, attack, release, and the same four
   for the release. They ride saves and presets like any dial but are
   `REALTIME_ONLY`, so changing them never makes a bake stale.
@@ -2475,6 +2491,15 @@ exponential, -60 dB at the release time, where the click ends.
 `tests/keys.test.mjs`: heard in the first block with nothing ticking, over
 by its release time; each half answers only to its own dials; repeatable,
 and two at once add; the folder's dials and the bake key.
+`tests/button.test.mjs` holds a script's clicks: in a bake the press and
+the release each start exactly on their tick's sample, and a press no
+button took is silent; through a `SimHost` with an audio tap, the main
+thread's recorder ingests each under its tick, the bake synth clicks there
+to the sample, and the realtime block renderer hears both about six ticks
+apart (its playback speed steers, so not to the sample). Mutation-tested:
+the recorder not told, the tap's `take()`, `ingest()` or `flush()`
+dropping the presses, and the offline click placed at the block's start
+each fail it.
 
 ### Realtime at high tick rates
 
@@ -3042,7 +3067,8 @@ is the model, pure and tested in `tests/script.test.mjs`; main.js's
   state and frame f is the tick `timeline.tickAt(f / 60)` -- the scripted
   rate, glided -- with the script's camera cropped to the video's aspect,
   its layers applied per frame (and put back after) and its presses on the
-  clone (`video.js script`). **Set duration to script length** sets the
+  clone (`video.js script`); its presses click in the soundtrack (see
+  "Button clicks"). **Set duration to script length** sets the
   duration to the script's seconds, from where a tail can be added or the
   script cut short. The afterglow uses the scripted rate.
 - **Its soundtrack follows the rate**: `bakeAudio({ timeline })` places

@@ -15,6 +15,11 @@ import { installWebTypes } from "../webtypes.js";
 import { BUTTON_TYPE, BTN_EVENT, BTN_HOLD, BTN_TOGGLE, BUTTON_EVENT_MAX, BUTTON_DEFAULT_VALUE, F_BTN_VALUE } from "../button.js";
 import { SimHost, applyDelta, exportFull, boardMessage } from "../simhost.js";
 import { stateLine } from "./sim_state.mjs";
+import { InputCursor, applyInput } from "../script.js";
+import { bakeAudio } from "../audio-bake.js";
+import { Recorder } from "../audio.js";
+import { GatesSynth } from "../audio-dsp.js";
+import { AUDIO_DEFAULTS } from "../audio-params.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = join(here, "..", "..");
@@ -321,4 +326,80 @@ test("a recorded press's tick, replayed as a script on a worker, lands where it 
   B.send({ type: "script", inputs: got, revision: rep.board.revision });
   B.send({ ...boardMessage(b, b.lastAlloc, false), epoch: 2 });
   assert.equal(B.h.script, null);
+});
+
+// A script's presses click in the sound (script.js applyInput()), at their
+// own tick's sample: in a bake -- a video's soundtrack -- and through the
+// worker's audio tap, ingested by the main thread's recorder -- live play,
+// a follow preview and a presentation. A finger's press is not this path
+// (it clicks at once, main.js pressButton()). Only the clicks sound here:
+// every other gain is 0.
+const QUIET = { ...AUDIO_DEFAULTS, beltGain: 0, g0Gain: 0, g1Gain: 0, softClip: false, startTick: 0 };
+const SR = 48000, RATE = 20, SPT = SR / RATE;
+const firstSound = (a) => a.findIndex(x => x !== 0);
+const armed = (inputs) => (c) => {
+  const cur = new InputCursor(inputs, c.tick);
+  c.beforeStep = (x) => cur.due(x.tick, (k, row, v) => applyInput(x, k, row, v));
+};
+
+test("a script's presses click in a bake, each at its tick", async () => {
+  const r = await rig(BTN_HOLD);
+  const sim = new Sim(T, r.board);
+  sim.sync();
+  const inputs = [[10, 0, r.row, 1], [16, 0, r.row, -1]];
+  const bake = (params, prepare) => bakeAudio({ start: sim, params, rate: RATE, seconds: 1.5, sampleRate: SR, t0: 0, prepare });
+  const none = await bake(QUIET, null);
+  assert.equal(firstSound(none.samples), -1, "nothing else sounds");
+  const both = await bake(QUIET, armed(inputs));
+  assert.equal(firstSound(both.samples), 10 * SPT, "the press clicks at tick 10's sample");
+  const up = await bake({ ...QUIET, btnGain: 0 }, armed(inputs));
+  assert.equal(firstSound(up.samples), 16 * SPT, "the release at tick 16's");
+  // A press the button did not take (no machine at the row) is silent.
+  const gone = await bake(QUIET, armed([[10, 0, 999999, 1]]));
+  assert.equal(firstSound(gone.samples), -1);
+});
+
+test("a script's presses on a worker reach the main thread's recorder and click", async () => {
+  const r = await rig(BTN_HOLD);
+  const mirror = new Sim(T, r.board);
+  mirror.sync();
+  const inbox = [], h = new SimHost(T, (m) => inbox.push(structuredClone(m)));
+  const send = (m) => { const { transfer, ...rest } = m; h.message(structuredClone(rest)); };
+  send({ ...boardMessage(mirror, mirror.lastAlloc, true), epoch: 1 });
+  // The bake's synth, and two realtime ones (the block renderer) hearing
+  // only the press or only the release.
+  const synth = new GatesSynth(SR, { offline: true }), live = new GatesSynth(SR), liveUp = new GatesSynth(SR);
+  synth.message({ type: "params", p: { ...QUIET } });
+  live.message({ type: "params", p: { ...QUIET, btnUpGain: 0 } });
+  liveUp.message({ type: "params", p: { ...QUIET, btnGain: 0 } });
+  const rec = new Recorder({ postMessage: (m) => { for (const x of [synth, live, liveUp]) x.message(structuredClone(m)); } }, QUIET);
+  rec.attach(mirror);
+  rec.ensure(mirror);
+  send({ type: "audio", cfg: rec.tapConfig(mirror) });
+  send({ type: "script", inputs: [[10, 0, r.row, 1], [16, 0, r.row, -1]], revision: r.board.revision, from: 0 });
+  // Each pull's ticks are flushed and that much time rendered, as frames
+  // do live: realtime playback skips a backlog it is handed all at once.
+  const ke = [], N = 40 * SPT, out = new Float32Array(N), a = new Float32Array(N), b = new Float32Array(N);
+  let at = 0;
+  while (h.sim.tick < 30) {
+    for (let i = 0; i < 4; i++) { if (h.script) h.scriptDue(); h.sim.step(); }
+    send({ type: "pull" });
+    for (const d of inbox.splice(0)) if (d.audio) {
+      if (d.audio.ke) for (let q = 0; q < d.audio.ke.length; q += 2) ke.push(d.audio.tick0 + d.audio.ke[q], d.audio.ke[q + 1]);
+      rec.ingest(d.audio);
+    }
+    rec.flush(RATE);
+    for (const end = at + 4 * SPT; at < end; at += 128) {
+      live.render(a.subarray(at, at + 128), 128);
+      liveUp.render(b.subarray(at, at + 128), 128);
+    }
+  }
+  assert.deepEqual(ke, [10, 1, 16, 0], "the tap filed each under its tick");
+  for (let i = 0; i < N; i += 128) synth.render(out.subarray(i, i + 128), 128);
+  assert.equal(firstSound(out), 10 * SPT, "and the bake's synth clicks at that tick");
+  // Realtime (the block renderer): both heard, as far apart as their ticks
+  // (to within a block or two; the playback speed steers on the lag).
+  const pa = firstSound(a), pb = firstSound(b);
+  assert.ok(pa > 0 && pb > pa, `realtime: both heard, press first (${pa}, ${pb})`);
+  assert.ok(Math.abs((pb - pa) - 6 * SPT) <= 256, `six ticks apart: ${pb - pa} samples`);
 });

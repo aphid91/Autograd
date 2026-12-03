@@ -36,7 +36,7 @@
 import { Sim, Clock } from "./sim.js";
 import { Board } from "./board.js";
 import { isCut } from "./mblur.js";
-import { InputCursor } from "./script.js";
+import { InputCursor, applyInput } from "./script.js";
 
 // The gate block of an entity row: input values, input held, output values,
 // output held -- MAX_CHANNELS slots each, from F_IN_VALUE.
@@ -83,6 +83,7 @@ class AudioTap {
     this.fires = new Float64Array(6);
     this.f0F = new Float32Array(0); this.f1F = new Float32Array(0);
     this.tf = []; this.to = new Uint32Array(0);
+    this.kp = []; this.ke = [];      // a script's presses: pending, then [tick index, down] pairs (Recorder)
     this.n = 0; this.cap = 0; this.tick0 = 0; this.off = 0;
     this.bits = new Uint32Array(0); this.f0 = new Float32Array(0); this.f1 = new Float32Array(0);
   }
@@ -111,7 +112,9 @@ class AudioTap {
     this.off = this.n * this.words;
     this.bits.fill(0, this.off, this.off + this.words);
     this.fires.fill(0);
+    if (this.kp.length) { for (const d of this.kp) this.ke.push(this.n, d); this.kp.length = 0; }
   }
+  key(down) { this.kp.push(down ? 1 : 0); }
   flip(i, bit) { this.tf.push(i * 2 + bit); }
   hit(seg) {
     const i = seg.aIdx;
@@ -132,13 +135,14 @@ class AudioTap {
       Object.assign(out, { f0F: this.f0F.slice(0, n), f1F: this.f1F.slice(0, n), to: this.to.slice(0, n), tf: Int32Array.from(this.tf) });
       this.tf.length = 0;
     }
+    if (this.ke.length) { out.ke = Int32Array.from(this.ke); this.ke.length = 0; }
     this.n = 0;
     return out;
   }
 }
 
 // The buffers an audio batch (a tap's take(), or Recorder.flush()) can carry.
-export const audioBuffers = (a) => [a.bits, a.f0, a.f1, a.f0F, a.f1F, a.to, a.tf].filter(Boolean).map(x => x.buffer);
+export const audioBuffers = (a) => [a.bits, a.f0, a.f1, a.f0F, a.f1F, a.to, a.tf, a.ke].filter(Boolean).map(x => x.buffer);
 
 // --- the dynamic state, as messages -------------------------------------------
 
@@ -448,7 +452,7 @@ export class SimHost {
   // The script's inputs due at the current tick, onto the sim.
   scriptDue() {
     const sim = this.sim;
-    this.script.due(sim.tick, (kind, row, v) => { if (kind === 0) sim.press(row, v); else sim.inject(row, v); });
+    this.script.due(sim.tick, (kind, row, v) => applyInput(sim, kind, row, v));
 
   }
 

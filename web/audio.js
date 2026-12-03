@@ -46,6 +46,11 @@ export class Recorder {
     this.fires = new Float64Array(6);
     this.f0F = new Float32Array(0); this.f1F = new Float32Array(0);
     this.tf = []; this.to = new Uint32Array(0);
+    // A script's button presses (script.js applyInput()): `kp` the ones
+    // made before the coming tick, then `ke` [tick index, down] pairs for
+    // the ticks recorded, shipped with them so the synth clicks each at its
+    // tick's sample -- realtime and in a bake alike.
+    this.kp = []; this.ke = [];
     this.n = 0;
     this.cap = 0;
     // Fire "counts" are sums of the firing gates' spatial gains (1 each
@@ -186,7 +191,12 @@ export class Recorder {
     for (let w = 0; w < W; w++) bits[off + w] = 0;
     this.off = off;
     this.fires.fill(0);
+    if (this.kp.length) { for (const d of this.kp) this.ke.push(this.n, d); this.kp.length = 0; }
   }
+
+  // A script's press (down) or release of a button, made before the coming
+  // tick: it clicks at that tick's start.
+  key(down) { this.kp.push(down ? 1 : 0); }
 
   flip(i, bit) { this.tf.push(i * 2 + bit); }
 
@@ -233,6 +243,7 @@ export class Recorder {
       this.f0F.fill(0, this.n, this.n + a.n); this.f1F.fill(0, this.n, this.n + a.n);
       this.to.fill(this.tf.length, this.n, this.n + a.n);
     }
+    if (a.ke) for (let q = 0; q < a.ke.length; q += 2) this.ke.push(this.n + a.ke[q], a.ke[q + 1]);
     this.n += a.n;
   }
 
@@ -270,6 +281,7 @@ export class Recorder {
       transfer.push(m.f0F.buffer, m.f1F.buffer, m.to.buffer, m.tf.buffer);
     }
     this.tf.length = 0;
+    if (this.ke.length) { m.ke = Int32Array.from(this.ke); transfer.push(m.ke.buffer); this.ke.length = 0; }
     this.port.postMessage(m, transfer);
     this.n = 0;
   }
@@ -278,6 +290,7 @@ export class Recorder {
   stop() {
     this.n = 0;
     this.tf.length = 0;
+    this.ke.length = 0; this.kp.length = 0;
     if (this.stopped) return;
     this.stopped = true;
     this.port.postMessage({ type: "stop" });

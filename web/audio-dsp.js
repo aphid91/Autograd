@@ -402,6 +402,8 @@ export class GatesSynth {
       if (d === left && this.queue.length === 1) break;   // keep the newest tick
       this.flips(b, this.qi, this.qi + d);
       this.qi += d; this.queued -= d; drop -= d;
+      // A script's presses on the skipped ticks go unheard, as their ticks do.
+      if (b.ke) { let q = b.kq || 0; while (q < b.ke.length && b.ke[q] < this.qi) q += 2; b.kq = q; }
       if (this.qi >= b.n) { this.queue.shift(); this.qi = 0; }
     }
   }
@@ -618,6 +620,16 @@ export class GatesSynth {
       for (let v = 0; v < this.nv; v++) if (this.vSeg[v] >= 0) this.vInc[v] = this.pitch(this.vSeg[v]) / this.sr;
     }
     const p = this.p, norm = p.norm;
+    // A script's button presses on this tick (Recorder.key()): each clicks
+    // at the tick's own sample -- `logAt` in a block being walked, `keyAt`
+    // where render() applies it.
+    if (b.ke) {
+      const ke = b.ke, at = this.logging ? this.logAt : (this.keyAt || 0);
+      let q = b.kq || 0;
+      while (q < ke.length && ke[q] < k) q += 2;
+      for (; q < ke.length && ke[q] === k; q += 2) this.keyClicks.trigger(keyDials(p, !!ke[q + 1]), at);
+      b.kq = q;
+    }
     // Gates at steady loudness: clicks land at random times, so their power
     // adds and a gate's loudness (RMS) grows as the square root of the
     // tick rate. Scaling by sqrt(GATE_REF_RATE / rate) holds it where it
@@ -713,6 +725,7 @@ export class GatesSynth {
   // Fill out[0..n) with mono samples.
   render(out, n) {
     const sr = this.sr, p = this.p;
+    this.keyAt = 0;                  // where in this block a tick is applied (a script press's click)
     // Start once the oldest queued tick was run the latency ago; follow the
     // lag (lagS()) with the playback speed.
     const target = Math.max(p.latencyMs / 1000, 1e-3);
@@ -759,6 +772,7 @@ export class GatesSynth {
         // whatever its chunks.
         const next = this.tickSample ? Math.round(this.tickSample(this.played)) : Math.round(this.played * sr / this.rate);
         if (next <= this.sampleNo) {
+          this.keyAt = i;
           if (this.nextTick()) this.played++; else this.held = true;
           continue;
         }
@@ -777,6 +791,7 @@ export class GatesSynth {
       i += span;
       if (moving) {
         this.tickPos += span * tps;
+        this.keyAt = i;
         while (this.tickPos >= 1) {
           this.tickPos -= 1;
           if (!this.nextTick()) {
