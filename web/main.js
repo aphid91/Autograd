@@ -173,6 +173,10 @@ const debug = window.gates = {
   get soundSel() { return soundSel; },
   get audio() { return audio; },
   get presenter() { return presenter; },
+  get follow() { return follow; },
+  scriptRecordStart: () => scriptRecordStart(),
+  scriptRecordStop: () => scriptRecordStop(),
+  presentAction: (k) => presentAction(k),
   captureViewState: () => captureViewState(),
   placement: () => currentPlacement(),
   plan: () => currentPlan(),
@@ -1763,6 +1767,14 @@ function mirrorMoved() {
   W.epoch++;
   W.delta = null;
   W.ahead = true;
+  // The new state reaches the worker only when it is next told to play
+  // (workerFrame()), so a worker still ticking must stop: otherwise every
+  // delta it sends carries the old epoch and is dropped, and the mirror
+  // sits on the restored tick for good. Reset while playing did exactly
+  // that whenever it restored a snapshot (a script's tick 0, a bake's)
+  // rather than rebuilding -- the presentation preview froze a second in,
+  // once the glide between deltas ran out.
+  if (W.running && !W.failed) { wpost({ type: "pause" }); W.running = false; }
 }
 // The worker's view of the settings the tick depends on: the Pixel screen,
 // the wake list, the audio recorder's configuration.
@@ -2875,15 +2887,17 @@ const keycap = () => (capture ||= new KeyCapture((code) => typeKey(code), () => 
   if (isKeyboard(inspectRow)) shell.setInspectValue(handValueOf(inspectRow));
 }));
 let lastKey = null;    // the last code typed, for the Hand's bar
+// Presenting: the keyboard a tap gave the keys to (there is no Hand), or -1.
+let presentKeyRow = -1;
 
 function isKeyboard(row) {
   return !!board && row >= 0 && board.describe(row)?.td.class === "Keyboard";
 }
 
 function typeKey(code) {
-  const row = inspectRow;
-  if (!sim || !isKeyboard(row) || !pickable(row)) return;
-  scriptCut();
+  const row = presenting ? presentKeyRow : inspectRow;
+  if (!sim || !isKeyboard(row) || !(presenting || pickable(row))) return;
+  if (!presenting) scriptCut();
   sim.sync();
   if (W.ready && !W.failed && W.running) {
     wpost({ type: "key", row, code, revision: board.revision });
@@ -2893,7 +2907,7 @@ function typeKey(code) {
     scriptInput(sim.tick, 1, row, code);
   }
   lastKey = code;
-  shell.setInspectValue(handValueOf(row));
+  if (!presenting) shell.setInspectValue(handValueOf(row));
   redraw();
 }
 
@@ -2976,12 +2990,17 @@ function buttonAt(sx, sy) {
   return isButtonRow(r) ? r : -1;
 }
 function pressingButtons() {
-  return !!board && !!sim && !presenting && !regionArmed && shell.state.mode === "hand" &&
+  // Presenting: every visible button is a key to press, with nothing to
+  // inspect first -- a tap on one is the interaction, not a solo.
+  if (presenting) return !!board && !!sim;
+  return !!board && !!sim && !regionArmed && shell.state.mode === "hand" &&
     labelSel === null && isButtonRow(inspectRow);
 }
 function pressButton(row, delta) {
   if (!sim) return;
-  scriptCut();
+  // A presentation's script plays on under the viewer's presses: the
+  // camera and the rate are the show's, the presses are the viewer's own.
+  if (!presenting) scriptCut();
   sim.sync();
   if (W.ready && !W.failed && W.running) wpost({ type: "press", row, delta, revision: board.revision });
   else if (sim.press(row, delta)) { mirrorMoved(); scriptInput(sim.tick, 0, row, delta); }
@@ -3407,7 +3426,17 @@ function onTap(sx, sy) {
   // goes back to the view; nothing else answers.
   if (presenting) {
     const [wx, wy] = cam.screenToWorld(sx, sy);
-    const row = layersOn() ? seeAt(Math.floor(wx), Math.floor(wy)) : -1;
+    const any = seeAt(Math.floor(wx), Math.floor(wy));
+    // A keyboard is a key too: it takes the device's keys, as in the Hand.
+    // (A button never gets here: pressHooks claims its finger.)
+    if (isKeyboard(any)) {
+      presentKeyRow = any;
+      keycap().start();
+      return;
+    }
+    presentKeyRow = -1;
+    if (capture?.active) capture.stop();
+    const row = layersOn() ? any : -1;
     presenter?.tap(row >= 0 ? board.layerOf(row) : null);
     return;
   }
@@ -4744,6 +4773,8 @@ function exitPreview() {
   presenter?.close();
   presenter = null;
   presenting = null;
+  presentKeyRow = -1;
+  if (capture?.active) capture.stop();
   document.body.classList.remove("presenting");
   // All of it put back while still frozen: the preferences were never
   // touched, so the restored state needs no writing either.

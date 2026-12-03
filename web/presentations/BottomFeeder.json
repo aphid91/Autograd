@@ -1,0 +1,5721 @@
+{
+ "version": 1,
+ "board": "BottomFeeder.npz",
+ "rate": 5,
+ "rates": [
+  30,
+  240,
+  1200,
+  10000
+ ],
+ "startCamera": {
+  "cx": 223.3856720837145,
+  "cy": 192.74620423128556,
+  "hw": 109.33247389186997,
+  "hh": 179.26405662889755
+ },
+ "endCamera": null,
+ "schedule": {
+  "ticks": 0,
+  "lerpStart": 0,
+  "lerpEnd": 1,
+  "fadeIn": 0.25,
+  "fadeOut": 0.25
+ },
+ "views": [
+  {
+   "name": "default",
+   "view": {
+    "grid": false,
+    "ports": true,
+    "labels": true,
+    "seedTint": false,
+    "notes": false,
+    "momentum": true,
+    "items": false,
+    "belts": true,
+    "gates": true,
+    "gateStatus": true,
+    "sources": true,
+    "beltStatus": true,
+    "beltActive": true,
+    "statusGlow": 30,
+    "statusGlowTime": true,
+    "statusGlowS": 0.5,
+    "statusSluggish": 0.5,
+    "fps": true,
+    "itemText": true,
+    "pixelAlpha": 0.54,
+    "pixelMax": 29,
+    "pixelTextBg": false,
+    "layers": true,
+    "layersMenu": true,
+    "keysStatus": false,
+    "simpleView": true,
+    "truthiness": true,
+    "layerHue": true,
+    "layerLabelFade": 1.55,
+    "layerLabelBelt": false,
+    "layerLabelMin": 0,
+    "layerLabelBox": 0.43999999999999995,
+    "layerSoloMin": 3.2959746043559335e-17,
+    "bg": "#050507",
+    "corner": 0.11000000000000001,
+    "chevronAlpha": 0.31999999999999995,
+    "bloom": 0.7100000000000001,
+    "bloomCutoff": 0.3299999999999999,
+    "bloomRadius": 6,
+    "motionBlur": 1,
+    "statusFade": 0.85
+   },
+   "colours": {
+    "gateRunning": "#00ff40",
+    "gateStarved": "#1d1650",
+    "gateBlocked": "#4a3f14",
+    "beltMoving": "#22deff",
+    "beltEmpty": "#002a34",
+    "beltStalled": "#50451b",
+    "gateRunningF": "#8d6a00",
+    "beltMovingF": "#ff4e00"
+   },
+   "dev": {
+    "forceBuild": false,
+    "glRender": true,
+    "beltWidth": 1,
+    "chevronSize": 1.2500000000000002,
+    "overlayWidth": 1,
+    "overlayEdge": 1,
+    "portScale": 1,
+    "portEdge": 1,
+    "glyphScale": 1,
+    "glyphWeight": 1,
+    "emitSize": 1,
+    "gridOpacity": 1,
+    "ghostAlpha": 0.6,
+    "tapMarginPx": 20,
+    "lodZoom": 0,
+    "lodBeltSolid": 0,
+    "lodGrid": 6,
+    "lodMarks": 5,
+    "keysFollowZoom": false,
+    "keysOnTop": true,
+    "lodPorts": 8,
+    "lodPortEdge": 14,
+    "lodChevrons": 10,
+    "lodItemDots": 6,
+    "lodItems": 3,
+    "itemTextMin": 6,
+    "itemTextGood": 10,
+    "noteTextMin": 6
+   },
+   "layers": [
+    {
+     "id": 0,
+     "name": "Background",
+     "visible": true,
+     "active": true,
+     "tint": 0,
+     "label": 0
+    },
+    {
+     "id": 5,
+     "name": "Program Counter",
+     "visible": true,
+     "active": true,
+     "tint": 1,
+     "label": 1.5
+    },
+    {
+     "id": 7,
+     "name": "A register",
+     "visible": true,
+     "active": true,
+     "tint": 1,
+     "label": 2.5
+    },
+    {
+     "id": 13,
+     "name": "D register",
+     "visible": true,
+     "active": true,
+     "tint": 1,
+     "label": 2
+    },
+    {
+     "id": 14,
+     "name": "Instruction decode",
+     "visible": true,
+     "active": true,
+     "tint": 1,
+     "label": 3.5
+    },
+    {
+     "id": 17,
+     "name": "Jump logic",
+     "visible": true,
+     "active": true,
+     "tint": 1,
+     "label": 3.5
+    },
+    {
+     "id": 22,
+     "name": "PROM addressing",
+     "visible": true,
+     "active": true,
+     "tint": 1,
+     "label": 2.5
+    },
+    {
+     "id": 23,
+     "name": "ALU",
+     "visible": true,
+     "active": true,
+     "tint": 1,
+     "label": 3.5
+    },
+    {
+     "id": 24,
+     "name": "Cache",
+     "visible": true,
+     "active": true,
+     "tint": 1,
+     "label": 5
+    },
+    {
+     "id": 25,
+     "name": "Main memory",
+     "visible": true,
+     "active": true,
+     "tint": 1,
+     "label": 5
+    },
+    {
+     "id": 26,
+     "name": "Memory addressing",
+     "visible": true,
+     "active": true,
+     "tint": 1,
+     "label": 3.5
+    },
+    {
+     "id": 27,
+     "name": "16x Ring buffer",
+     "visible": true,
+     "active": true,
+     "tint": 1,
+     "label": 3.5
+    },
+    {
+     "id": 28,
+     "name": "32x Register",
+     "visible": true,
+     "active": true,
+     "tint": 1,
+     "label": 3.5
+    },
+    {
+     "id": 29,
+     "name": "Cache controller",
+     "visible": true,
+     "active": true,
+     "tint": 1,
+     "label": 3.5
+    },
+    {
+     "id": 30,
+     "name": "Instruction encode",
+     "visible": true,
+     "active": true,
+     "tint": 1,
+     "label": 3.5
+    },
+    {
+     "id": 31,
+     "name": "Memory controller",
+     "visible": true,
+     "active": true,
+     "tint": 1,
+     "label": 4
+    },
+    {
+     "id": 33,
+     "name": "ALU bypass",
+     "visible": true,
+     "active": true,
+     "tint": 1,
+     "label": 1
+    },
+    {
+     "id": 34,
+     "name": "Logging",
+     "visible": true,
+     "active": true,
+     "tint": 1,
+     "label": 5
+    },
+    {
+     "id": 35,
+     "name": "Burn",
+     "visible": true,
+     "active": true,
+     "tint": 1,
+     "label": 4.5
+    },
+    {
+     "id": 36,
+     "name": "128x Write-once registers",
+     "visible": true,
+     "active": true,
+     "tint": 1,
+     "label": 3.5
+    },
+    {
+     "id": 37,
+     "name": "PROM tree",
+     "visible": true,
+     "active": true,
+     "tint": 1,
+     "label": 4.5
+    },
+    {
+     "id": 38,
+     "name": "Input",
+     "visible": true,
+     "active": true,
+     "tint": 1,
+     "label": 0
+    },
+    {
+     "id": 39,
+     "name": "Editor memory control",
+     "visible": true,
+     "active": true,
+     "tint": 1,
+     "label": 3.5
+    },
+    {
+     "id": 40,
+     "name": "Signal duplicators",
+     "visible": true,
+     "active": true,
+     "tint": 1,
+     "label": 3.5
+    },
+    {
+     "id": 41,
+     "name": "1hot encoder",
+     "visible": true,
+     "active": true,
+     "tint": 1,
+     "label": 3
+    },
+    {
+     "id": 42,
+     "name": "Write control",
+     "visible": true,
+     "active": true,
+     "tint": 1,
+     "label": 1
+    },
+    {
+     "id": 43,
+     "name": "Editor output",
+     "visible": true,
+     "active": true,
+     "tint": 1,
+     "label": 3
+    },
+    {
+     "id": 44,
+     "name": "Current line ring buffer",
+     "visible": true,
+     "active": true,
+     "tint": 1,
+     "label": 0
+    },
+    {
+     "id": 45,
+     "name": "Pattern matching",
+     "visible": true,
+     "active": true,
+     "tint": 1,
+     "label": 5.5
+    },
+    {
+     "id": 46,
+     "name": "Cursor register",
+     "visible": true,
+     "active": true,
+     "tint": 1,
+     "label": 2.5
+    },
+    {
+     "id": 47,
+     "name": "Comp bits",
+     "visible": true,
+     "active": true,
+     "tint": 1,
+     "label": 5
+    },
+    {
+     "id": 48,
+     "name": "Pattern match registers",
+     "visible": true,
+     "active": true,
+     "tint": 1,
+     "label": 3
+    },
+    {
+     "id": 49,
+     "name": "Comp routing",
+     "visible": true,
+     "active": true,
+     "tint": 1,
+     "label": 0
+    },
+    {
+     "id": 50,
+     "name": "Dest routing",
+     "visible": true,
+     "active": true,
+     "tint": 1,
+     "label": 2
+    },
+    {
+     "id": 51,
+     "name": "'@' Instruction",
+     "visible": true,
+     "active": true,
+     "tint": 1,
+     "label": 3.5
+    },
+    {
+     "id": 52,
+     "name": "Delimiter duplicator",
+     "visible": true,
+     "active": true,
+     "tint": 1,
+     "label": 0
+    },
+    {
+     "id": 54,
+     "name": "duplicate truths",
+     "visible": true,
+     "active": true,
+     "tint": 1,
+     "label": 1.5
+    },
+    {
+     "id": 55,
+     "name": "'\\n' always goes up, '0' down",
+     "visible": false,
+     "active": false,
+     "tint": 1,
+     "label": 1
+    },
+    {
+     "id": 56,
+     "name": "Character count",
+     "visible": true,
+     "active": true,
+     "tint": 1,
+     "label": 1.5
+    },
+    {
+     "id": 57,
+     "name": "Assembly source",
+     "visible": true,
+     "active": true,
+     "tint": 1,
+     "label": 3.5
+    },
+    {
+     "id": 60,
+     "name": "Jump bits",
+     "visible": true,
+     "active": true,
+     "tint": 1,
+     "label": 3.5
+    },
+    {
+     "id": 61,
+     "name": "Editor formatting",
+     "visible": true,
+     "active": true,
+     "tint": 1,
+     "label": 1.5
+    },
+    {
+     "id": 62,
+     "name": "Editor display",
+     "visible": true,
+     "active": true,
+     "tint": 1,
+     "label": 6
+    },
+    {
+     "id": 63,
+     "name": "ALU result",
+     "visible": true,
+     "active": true,
+     "tint": 1,
+     "label": 6
+    },
+    {
+     "id": 64,
+     "name": "Memory write log",
+     "visible": true,
+     "active": true,
+     "tint": 1,
+     "label": 6
+    },
+    {
+     "id": 65,
+     "name": "Interrupt",
+     "visible": true,
+     "active": true,
+     "tint": 1,
+     "label": 3.5
+    },
+    {
+     "id": 66,
+     "name": "Instruction bitwise decomposition",
+     "visible": true,
+     "active": true,
+     "tint": 1,
+     "label": 2
+    },
+    {
+     "id": 67,
+     "name": "Dest bits",
+     "visible": true,
+     "active": true,
+     "tint": 1,
+     "label": 3.5
+    },
+    {
+     "id": 68,
+     "name": "Comp LUT",
+     "visible": true,
+     "active": true,
+     "tint": 1,
+     "label": 4
+    },
+    {
+     "id": 69,
+     "name": "LUT addressing",
+     "visible": true,
+     "active": true,
+     "tint": 1,
+     "label": 3
+    },
+    {
+     "id": 70,
+     "name": "Dest LUT",
+     "visible": true,
+     "active": true,
+     "tint": 1,
+     "label": 4
+    },
+    {
+     "id": 71,
+     "name": "Jump LUT",
+     "visible": true,
+     "active": true,
+     "tint": 1,
+     "label": 4
+    },
+    {
+     "id": 72,
+     "name": "Formatting",
+     "visible": true,
+     "active": true,
+     "tint": 1,
+     "label": 4.5
+    },
+    {
+     "id": 73,
+     "name": "Instruction display",
+     "visible": true,
+     "active": true,
+     "tint": 1,
+     "label": 4
+    }
+   ],
+   "showLabels": true
+  },
+  {
+   "name": "detail",
+   "view": {
+    "grid": false,
+    "ports": true,
+    "labels": true,
+    "seedTint": false,
+    "notes": false,
+    "momentum": true,
+    "items": true,
+    "belts": true,
+    "gates": true,
+    "gateStatus": true,
+    "sources": true,
+    "beltStatus": true,
+    "beltActive": true,
+    "statusGlow": 30,
+    "statusGlowTime": true,
+    "statusGlowS": 0.5,
+    "statusSluggish": 0.5,
+    "fps": true,
+    "itemText": true,
+    "pixelAlpha": 0.54,
+    "pixelMax": 29,
+    "pixelTextBg": false,
+    "layers": true,
+    "layersMenu": true,
+    "keysStatus": false,
+    "simpleView": false,
+    "truthiness": true,
+    "layerHue": true,
+    "layerLabelFade": 1.55,
+    "layerLabelBelt": false,
+    "layerLabelMin": 0,
+    "layerLabelBox": 0.43999999999999995,
+    "layerSoloMin": 3.2959746043559335e-17,
+    "bg": "#050507",
+    "corner": 0.11000000000000001,
+    "chevronAlpha": 0.31999999999999995,
+    "bloom": 6.071532165918825e-17,
+    "bloomCutoff": 0.3299999999999999,
+    "bloomRadius": 6,
+    "motionBlur": 1,
+    "statusFade": 0.85
+   },
+   "colours": {
+    "gateRunning": "#00ff40",
+    "gateStarved": "#1d1650",
+    "gateBlocked": "#4a3f14",
+    "beltMoving": "#22deff",
+    "beltEmpty": "#002a34",
+    "beltStalled": "#50451b",
+    "gateRunningF": "#8d6a00",
+    "beltMovingF": "#ff4e00"
+   },
+   "dev": {
+    "forceBuild": false,
+    "glRender": true,
+    "beltWidth": 1,
+    "chevronSize": 1.2500000000000002,
+    "overlayWidth": 1,
+    "overlayEdge": 1,
+    "portScale": 1,
+    "portEdge": 1,
+    "glyphScale": 1,
+    "glyphWeight": 1,
+    "emitSize": 1,
+    "gridOpacity": 1,
+    "ghostAlpha": 0.6,
+    "tapMarginPx": 20,
+    "lodZoom": 0,
+    "lodBeltSolid": 0,
+    "lodGrid": 6,
+    "lodMarks": 5,
+    "keysFollowZoom": false,
+    "keysOnTop": true,
+    "lodPorts": 8,
+    "lodPortEdge": 14,
+    "lodChevrons": 10,
+    "lodItemDots": 6,
+    "lodItems": 3,
+    "itemTextMin": 6,
+    "itemTextGood": 10,
+    "noteTextMin": 6
+   },
+   "layers": [
+    {
+     "id": 0,
+     "name": "Background",
+     "visible": true,
+     "active": true,
+     "tint": 0,
+     "label": 0
+    },
+    {
+     "id": 5,
+     "name": "Program Counter",
+     "visible": true,
+     "active": true,
+     "tint": 1,
+     "label": 1.5
+    },
+    {
+     "id": 7,
+     "name": "A register",
+     "visible": true,
+     "active": true,
+     "tint": 1,
+     "label": 2.5
+    },
+    {
+     "id": 13,
+     "name": "D register",
+     "visible": true,
+     "active": true,
+     "tint": 1,
+     "label": 2
+    },
+    {
+     "id": 14,
+     "name": "Instruction decode",
+     "visible": true,
+     "active": true,
+     "tint": 1,
+     "label": 3.5
+    },
+    {
+     "id": 17,
+     "name": "Jump logic",
+     "visible": true,
+     "active": true,
+     "tint": 1,
+     "label": 3.5
+    },
+    {
+     "id": 22,
+     "name": "PROM addressing",
+     "visible": true,
+     "active": true,
+     "tint": 1,
+     "label": 2.5
+    },
+    {
+     "id": 23,
+     "name": "ALU",
+     "visible": true,
+     "active": true,
+     "tint": 1,
+     "label": 3.5
+    },
+    {
+     "id": 24,
+     "name": "Cache",
+     "visible": true,
+     "active": true,
+     "tint": 1,
+     "label": 5
+    },
+    {
+     "id": 25,
+     "name": "Main memory",
+     "visible": true,
+     "active": true,
+     "tint": 1,
+     "label": 5
+    },
+    {
+     "id": 26,
+     "name": "Memory addressing",
+     "visible": true,
+     "active": true,
+     "tint": 1,
+     "label": 3.5
+    },
+    {
+     "id": 27,
+     "name": "16x Ring buffer",
+     "visible": true,
+     "active": true,
+     "tint": 1,
+     "label": 3.5
+    },
+    {
+     "id": 28,
+     "name": "32x Register",
+     "visible": true,
+     "active": true,
+     "tint": 1,
+     "label": 3.5
+    },
+    {
+     "id": 29,
+     "name": "Cache controller",
+     "visible": true,
+     "active": true,
+     "tint": 1,
+     "label": 3.5
+    },
+    {
+     "id": 30,
+     "name": "Instruction encode",
+     "visible": true,
+     "active": true,
+     "tint": 1,
+     "label": 3.5
+    },
+    {
+     "id": 31,
+     "name": "Memory controller",
+     "visible": true,
+     "active": true,
+     "tint": 1,
+     "label": 4
+    },
+    {
+     "id": 33,
+     "name": "ALU bypass",
+     "visible": true,
+     "active": true,
+     "tint": 1,
+     "label": 1
+    },
+    {
+     "id": 34,
+     "name": "Logging",
+     "visible": true,
+     "active": true,
+     "tint": 1,
+     "label": 5
+    },
+    {
+     "id": 35,
+     "name": "Burn",
+     "visible": true,
+     "active": true,
+     "tint": 1,
+     "label": 4.5
+    },
+    {
+     "id": 36,
+     "name": "128x Write-once registers",
+     "visible": true,
+     "active": true,
+     "tint": 1,
+     "label": 3.5
+    },
+    {
+     "id": 37,
+     "name": "PROM tree",
+     "visible": true,
+     "active": true,
+     "tint": 1,
+     "label": 4.5
+    },
+    {
+     "id": 38,
+     "name": "Input",
+     "visible": true,
+     "active": true,
+     "tint": 1,
+     "label": 0
+    },
+    {
+     "id": 39,
+     "name": "Editor memory control",
+     "visible": true,
+     "active": true,
+     "tint": 1,
+     "label": 3.5
+    },
+    {
+     "id": 40,
+     "name": "Signal duplicators",
+     "visible": true,
+     "active": true,
+     "tint": 1,
+     "label": 3.5
+    },
+    {
+     "id": 41,
+     "name": "1hot encoder",
+     "visible": true,
+     "active": true,
+     "tint": 1,
+     "label": 3
+    },
+    {
+     "id": 42,
+     "name": "Write control",
+     "visible": true,
+     "active": true,
+     "tint": 1,
+     "label": 1
+    },
+    {
+     "id": 43,
+     "name": "Editor output",
+     "visible": true,
+     "active": true,
+     "tint": 1,
+     "label": 3
+    },
+    {
+     "id": 44,
+     "name": "Current line ring buffer",
+     "visible": true,
+     "active": true,
+     "tint": 1,
+     "label": 0
+    },
+    {
+     "id": 45,
+     "name": "Pattern matching",
+     "visible": true,
+     "active": true,
+     "tint": 1,
+     "label": 5.5
+    },
+    {
+     "id": 46,
+     "name": "Cursor register",
+     "visible": true,
+     "active": true,
+     "tint": 1,
+     "label": 2.5
+    },
+    {
+     "id": 47,
+     "name": "Comp bits",
+     "visible": true,
+     "active": true,
+     "tint": 1,
+     "label": 5
+    },
+    {
+     "id": 48,
+     "name": "Pattern match registers",
+     "visible": true,
+     "active": true,
+     "tint": 1,
+     "label": 3
+    },
+    {
+     "id": 49,
+     "name": "Comp routing",
+     "visible": true,
+     "active": true,
+     "tint": 1,
+     "label": 0
+    },
+    {
+     "id": 50,
+     "name": "Dest routing",
+     "visible": true,
+     "active": true,
+     "tint": 1,
+     "label": 2
+    },
+    {
+     "id": 51,
+     "name": "'@' Instruction",
+     "visible": true,
+     "active": true,
+     "tint": 1,
+     "label": 3.5
+    },
+    {
+     "id": 52,
+     "name": "Delimiter duplicator",
+     "visible": true,
+     "active": true,
+     "tint": 1,
+     "label": 0
+    },
+    {
+     "id": 54,
+     "name": "duplicate truths",
+     "visible": true,
+     "active": true,
+     "tint": 1,
+     "label": 1.5
+    },
+    {
+     "id": 55,
+     "name": "'\\n' always goes up, '0' down",
+     "visible": false,
+     "active": false,
+     "tint": 1,
+     "label": 1
+    },
+    {
+     "id": 56,
+     "name": "Character count",
+     "visible": true,
+     "active": true,
+     "tint": 1,
+     "label": 1.5
+    },
+    {
+     "id": 57,
+     "name": "Assembly source",
+     "visible": true,
+     "active": true,
+     "tint": 1,
+     "label": 3.5
+    },
+    {
+     "id": 60,
+     "name": "Jump bits",
+     "visible": true,
+     "active": true,
+     "tint": 1,
+     "label": 3.5
+    },
+    {
+     "id": 61,
+     "name": "Editor formatting",
+     "visible": true,
+     "active": true,
+     "tint": 1,
+     "label": 1.5
+    },
+    {
+     "id": 62,
+     "name": "Editor display",
+     "visible": true,
+     "active": true,
+     "tint": 1,
+     "label": 6
+    },
+    {
+     "id": 63,
+     "name": "ALU result",
+     "visible": true,
+     "active": true,
+     "tint": 1,
+     "label": 6
+    },
+    {
+     "id": 64,
+     "name": "Memory write log",
+     "visible": true,
+     "active": true,
+     "tint": 1,
+     "label": 6
+    },
+    {
+     "id": 65,
+     "name": "Interrupt",
+     "visible": true,
+     "active": true,
+     "tint": 1,
+     "label": 3.5
+    },
+    {
+     "id": 66,
+     "name": "Instruction bitwise decomposition",
+     "visible": true,
+     "active": true,
+     "tint": 1,
+     "label": 2
+    },
+    {
+     "id": 67,
+     "name": "Dest bits",
+     "visible": true,
+     "active": true,
+     "tint": 1,
+     "label": 3.5
+    },
+    {
+     "id": 68,
+     "name": "Comp LUT",
+     "visible": true,
+     "active": true,
+     "tint": 1,
+     "label": 4
+    },
+    {
+     "id": 69,
+     "name": "LUT addressing",
+     "visible": true,
+     "active": true,
+     "tint": 1,
+     "label": 3
+    },
+    {
+     "id": 70,
+     "name": "Dest LUT",
+     "visible": true,
+     "active": true,
+     "tint": 1,
+     "label": 4
+    },
+    {
+     "id": 71,
+     "name": "Jump LUT",
+     "visible": true,
+     "active": true,
+     "tint": 1,
+     "label": 4
+    },
+    {
+     "id": 72,
+     "name": "Formatting",
+     "visible": true,
+     "active": true,
+     "tint": 1,
+     "label": 4.5
+    },
+    {
+     "id": 73,
+     "name": "Instruction display",
+     "visible": true,
+     "active": true,
+     "tint": 1,
+     "label": 4
+    }
+   ],
+   "showLabels": true
+  }
+ ],
+ "script": {
+  "v": 1,
+  "start": {
+   "cam": {
+    "cx": 265.63996842513325,
+    "cy": 176.63370608873285,
+    "hw": 13.463041423448235,
+    "hh": 22.0743145583362
+   },
+   "rate": 5,
+   "layers": {
+    "current": 14,
+    "showLabels": true,
+    "list": [
+     {
+      "id": 0,
+      "visible": true,
+      "active": true,
+      "muted": false,
+      "tint": 0
+     },
+     {
+      "id": 5,
+      "visible": true,
+      "active": true,
+      "muted": false,
+      "tint": 1
+     },
+     {
+      "id": 7,
+      "visible": true,
+      "active": true,
+      "muted": false,
+      "tint": 1
+     },
+     {
+      "id": 13,
+      "visible": true,
+      "active": true,
+      "muted": false,
+      "tint": 1
+     },
+     {
+      "id": 14,
+      "visible": true,
+      "active": true,
+      "muted": false,
+      "tint": 1
+     },
+     {
+      "id": 17,
+      "visible": true,
+      "active": true,
+      "muted": false,
+      "tint": 1
+     },
+     {
+      "id": 22,
+      "visible": true,
+      "active": true,
+      "muted": false,
+      "tint": 1
+     },
+     {
+      "id": 23,
+      "visible": true,
+      "active": true,
+      "muted": false,
+      "tint": 1
+     },
+     {
+      "id": 24,
+      "visible": true,
+      "active": true,
+      "muted": false,
+      "tint": 1
+     },
+     {
+      "id": 25,
+      "visible": true,
+      "active": true,
+      "muted": false,
+      "tint": 1
+     },
+     {
+      "id": 26,
+      "visible": true,
+      "active": true,
+      "muted": false,
+      "tint": 1
+     },
+     {
+      "id": 27,
+      "visible": true,
+      "active": true,
+      "muted": false,
+      "tint": 1
+     },
+     {
+      "id": 28,
+      "visible": true,
+      "active": true,
+      "muted": false,
+      "tint": 1
+     },
+     {
+      "id": 29,
+      "visible": true,
+      "active": true,
+      "muted": false,
+      "tint": 1
+     },
+     {
+      "id": 30,
+      "visible": true,
+      "active": true,
+      "muted": false,
+      "tint": 1
+     },
+     {
+      "id": 31,
+      "visible": true,
+      "active": true,
+      "muted": false,
+      "tint": 1
+     },
+     {
+      "id": 33,
+      "visible": true,
+      "active": true,
+      "muted": false,
+      "tint": 1
+     },
+     {
+      "id": 34,
+      "visible": true,
+      "active": true,
+      "muted": false,
+      "tint": 1
+     },
+     {
+      "id": 35,
+      "visible": true,
+      "active": true,
+      "muted": false,
+      "tint": 1
+     },
+     {
+      "id": 36,
+      "visible": true,
+      "active": true,
+      "muted": false,
+      "tint": 1
+     },
+     {
+      "id": 37,
+      "visible": true,
+      "active": true,
+      "muted": false,
+      "tint": 1
+     },
+     {
+      "id": 38,
+      "visible": true,
+      "active": true,
+      "muted": true,
+      "tint": 1
+     },
+     {
+      "id": 39,
+      "visible": true,
+      "active": true,
+      "muted": false,
+      "tint": 1
+     },
+     {
+      "id": 40,
+      "visible": true,
+      "active": true,
+      "muted": false,
+      "tint": 1
+     },
+     {
+      "id": 41,
+      "visible": true,
+      "active": true,
+      "muted": false,
+      "tint": 1
+     },
+     {
+      "id": 42,
+      "visible": true,
+      "active": true,
+      "muted": false,
+      "tint": 1
+     },
+     {
+      "id": 43,
+      "visible": true,
+      "active": true,
+      "muted": false,
+      "tint": 1
+     },
+     {
+      "id": 44,
+      "visible": true,
+      "active": true,
+      "muted": false,
+      "tint": 1
+     },
+     {
+      "id": 45,
+      "visible": true,
+      "active": true,
+      "muted": false,
+      "tint": 1
+     },
+     {
+      "id": 46,
+      "visible": true,
+      "active": true,
+      "muted": false,
+      "tint": 1
+     },
+     {
+      "id": 47,
+      "visible": true,
+      "active": true,
+      "muted": false,
+      "tint": 1
+     },
+     {
+      "id": 48,
+      "visible": true,
+      "active": true,
+      "muted": false,
+      "tint": 1
+     },
+     {
+      "id": 49,
+      "visible": true,
+      "active": true,
+      "muted": false,
+      "tint": 1
+     },
+     {
+      "id": 50,
+      "visible": true,
+      "active": true,
+      "muted": false,
+      "tint": 1
+     },
+     {
+      "id": 51,
+      "visible": true,
+      "active": true,
+      "muted": false,
+      "tint": 1
+     },
+     {
+      "id": 52,
+      "visible": true,
+      "active": true,
+      "muted": false,
+      "tint": 1
+     },
+     {
+      "id": 54,
+      "visible": true,
+      "active": true,
+      "muted": false,
+      "tint": 1
+     },
+     {
+      "id": 55,
+      "visible": false,
+      "active": false,
+      "muted": false,
+      "tint": 1
+     },
+     {
+      "id": 56,
+      "visible": true,
+      "active": true,
+      "muted": false,
+      "tint": 1
+     },
+     {
+      "id": 57,
+      "visible": true,
+      "active": true,
+      "muted": true,
+      "tint": 1
+     },
+     {
+      "id": 60,
+      "visible": true,
+      "active": true,
+      "muted": false,
+      "tint": 1
+     },
+     {
+      "id": 61,
+      "visible": true,
+      "active": true,
+      "muted": false,
+      "tint": 1
+     },
+     {
+      "id": 62,
+      "visible": true,
+      "active": true,
+      "muted": false,
+      "tint": 1
+     },
+     {
+      "id": 63,
+      "visible": true,
+      "active": true,
+      "muted": false,
+      "tint": 1
+     },
+     {
+      "id": 64,
+      "visible": true,
+      "active": true,
+      "muted": false,
+      "tint": 1
+     },
+     {
+      "id": 65,
+      "visible": true,
+      "active": true,
+      "muted": false,
+      "tint": 1
+     },
+     {
+      "id": 66,
+      "visible": true,
+      "active": true,
+      "muted": false,
+      "tint": 1
+     },
+     {
+      "id": 67,
+      "visible": true,
+      "active": true,
+      "muted": false,
+      "tint": 1
+     },
+     {
+      "id": 68,
+      "visible": true,
+      "active": true,
+      "muted": false,
+      "tint": 1
+     },
+     {
+      "id": 69,
+      "visible": true,
+      "active": true,
+      "muted": false,
+      "tint": 1
+     },
+     {
+      "id": 70,
+      "visible": true,
+      "active": true,
+      "muted": false,
+      "tint": 1
+     },
+     {
+      "id": 71,
+      "visible": true,
+      "active": true,
+      "muted": false,
+      "tint": 1
+     },
+     {
+      "id": 72,
+      "visible": true,
+      "active": true,
+      "muted": false,
+      "tint": 1
+     },
+     {
+      "id": 73,
+      "visible": true,
+      "active": true,
+      "muted": false,
+      "tint": 1
+     }
+    ]
+   }
+  },
+  "events": [
+   {
+    "t": 2.693499267101288,
+    "k": "cam",
+    "cx": 265.6912651642328,
+    "cy": 177.17232390394162,
+    "hw": 13.463041423448235,
+    "hh": 22.0743145583362
+   },
+   {
+    "t": 3.3719990229606625,
+    "k": "cam",
+    "cx": 265.7682102728821,
+    "cy": 178.07002094751087,
+    "hw": 13.463041423448235,
+    "hh": 22.0743145583362
+   },
+   {
+    "t": 4.074999755620956,
+    "k": "cam",
+    "cx": 265.7682102728821,
+    "cy": 178.2239111648094,
+    "hw": 13.463041423448235,
+    "hh": 22.0743145583362
+   },
+   {
+    "t": 4.700999267101288,
+    "k": "cam",
+    "cx": 265.7682102728821,
+    "cy": 178.68558387136892,
+    "hw": 13.463041423448235,
+    "hh": 22.0743145583362
+   },
+   {
+    "t": 5.3699992668628695,
+    "k": "cam",
+    "cx": 265.7682102728821,
+    "cy": 178.9933663606299,
+    "hw": 13.463041423448235,
+    "hh": 22.0743145583362
+   },
+   {
+    "t": 6.109000488519668,
+    "k": "cam",
+    "cx": 265.7682102728821,
+    "cy": 179.19855331702792,
+    "hw": 13.463041423448235,
+    "hh": 22.0743145583362
+   },
+   {
+    "t": 6.7030004882812495,
+    "k": "cam",
+    "cx": 265.7938586424318,
+    "cy": 179.30114679522694,
+    "hw": 13.463041423448235,
+    "hh": 22.0743145583362
+   },
+   {
+    "t": 7.363000975847244,
+    "k": "cam",
+    "cx": 265.7938586424318,
+    "cy": 179.35244353432645,
+    "hw": 13.463041423448235,
+    "hh": 22.0743145583362
+   },
+   {
+    "t": 8.092500244379043,
+    "k": "cam",
+    "cx": 265.9221004901806,
+    "cy": 179.42939069763963,
+    "hw": 13.463041423448235,
+    "hh": 22.0743145583362
+   },
+   {
+    "t": 8.683500000238418,
+    "k": "cam",
+    "cx": 266.075992762143,
+    "cy": 179.53198417583866,
+    "hw": 13.463041423448235,
+    "hh": 22.0743145583362
+   },
+   {
+    "t": 9.378500732183456,
+    "k": "cam",
+    "cx": 266.1529378707923,
+    "cy": 179.6858743931372,
+    "hw": 13.463041423448235,
+    "hh": 22.0743145583362
+   },
+   {
+    "t": 10.093999511003494,
+    "k": "cam",
+    "cx": 266.2555313489913,
+    "cy": 179.916709719085,
+    "hw": 13.463041423448235,
+    "hh": 22.0743145583362
+   },
+   {
+    "t": 10.696499999761581,
+    "k": "cam",
+    "cx": 266.33247645764055,
+    "cy": 180.14754709969668,
+    "hw": 13.463041423448235,
+    "hh": 22.0743145583362
+   },
+   {
+    "t": 11.373999267816544,
+    "k": "cam",
+    "cx": 266.4350678811757,
+    "cy": 180.30143731699522,
+    "hw": 13.463041423448235,
+    "hh": 22.0743145583362
+   },
+   {
+    "t": 12.071999999284744,
+    "k": "cam",
+    "cx": 266.588962207802,
+    "cy": 180.53227469760694,
+    "hw": 13.463041423448235,
+    "hh": 22.0743145583362
+   },
+   {
+    "t": 12.67799975514412,
+    "k": "cam",
+    "cx": 266.6659073164513,
+    "cy": 180.68616491490548,
+    "hw": 13.463041423448235,
+    "hh": 22.0743145583362
+   },
+   {
+    "t": 13.373000732660293,
+    "k": "cam",
+    "cx": 266.8454459032996,
+    "cy": 180.8913518713035,
+    "hw": 13.463041423448235,
+    "hh": 22.0743145583362
+   },
+   {
+    "t": 14.075,
+    "k": "cam",
+    "cx": 266.9736877510484,
+    "cy": 181.04524414326596,
+    "hw": 13.463041423448235,
+    "hh": 22.0743145583362
+   },
+   {
+    "t": 14.705499511957168,
+    "k": "cam",
+    "cx": 267.0762812292474,
+    "cy": 181.19913436056447,
+    "hw": 13.463041423448235,
+    "hh": 22.0743145583362
+   },
+   {
+    "t": 15.342500244379043,
+    "k": "cam",
+    "cx": 267.1275800230108,
+    "cy": 181.353024577863,
+    "hw": 13.463041423448235,
+    "hh": 22.0743145583362
+   },
+   {
+    "t": 16.102499266862868,
+    "k": "cam",
+    "cx": 267.2814702403093,
+    "cy": 181.58386195847473,
+    "hw": 13.463041423448235,
+    "hh": 22.0743145583362
+   },
+   {
+    "t": 16.704000244140623,
+    "k": "cam",
+    "cx": 267.3071186098591,
+    "cy": 181.73775217577327,
+    "hw": 13.463041423448235,
+    "hh": 22.0743145583362
+   },
+   {
+    "t": 17.38,
+    "k": "cam",
+    "cx": 267.38406371850834,
+    "cy": 181.96858750172106,
+    "hw": 13.463041423448235,
+    "hh": 22.0743145583362
+   },
+   {
+    "t": 18.080499999523163,
+    "k": "cam",
+    "cx": 267.40971208805814,
+    "cy": 182.0711809799201,
+    "hw": 13.463041423448235,
+    "hh": 22.0743145583362
+   },
+   {
+    "t": 18.6775,
+    "k": "cam",
+    "cx": 267.48665719670737,
+    "cy": 182.32766673008155,
+    "hw": 13.463041423448235,
+    "hh": 22.0743145583362
+   },
+   {
+    "t": 19.371000000238418,
+    "k": "cam",
+    "cx": 267.56360230535665,
+    "cy": 182.55850205602934,
+    "hw": 13.463041423448235,
+    "hh": 22.0743145583362
+   },
+   {
+    "t": 20.079499756097793,
+    "k": "cam",
+    "cx": 267.6405494686698,
+    "cy": 182.78933943664103,
+    "hw": 13.463041423448235,
+    "hh": 22.0743145583362
+   },
+   {
+    "t": 20.67150073170662,
+    "k": "cam",
+    "cx": 267.69184620776934,
+    "cy": 182.94322965393957,
+    "hw": 13.463041423448235,
+    "hh": 22.0743145583362
+   },
+   {
+    "t": 21.343500243425368,
+    "k": "cam",
+    "cx": 267.7687913164186,
+    "cy": 183.12276824078788,
+    "hw": 13.463041423448235,
+    "hh": 22.0743145583362
+   },
+   {
+    "t": 22.10900048851967,
+    "k": "cam",
+    "cx": 267.8970331641674,
+    "cy": 183.32795725184982,
+    "hw": 13.463041423448235,
+    "hh": 22.0743145583362
+   },
+   {
+    "t": 22.694500243663786,
+    "k": "cam",
+    "cx": 267.92268153371714,
+    "cy": 183.40490236049908,
+    "hw": 13.463041423448235,
+    "hh": 22.0743145583362
+   },
+   {
+    "t": 23.343000975847243,
+    "k": "cam",
+    "cx": 268.0765727783476,
+    "cy": 183.53314420824785,
+    "hw": 13.463041423448235,
+    "hh": 22.0743145583362
+   },
+   {
+    "t": 24.10549902319908,
+    "k": "cam",
+    "cx": 268.3330575011771,
+    "cy": 183.84092669750882,
+    "hw": 13.463041423448235,
+    "hh": 22.0743145583362
+   },
+   {
+    "t": 24.691000732183458,
+    "k": "cam",
+    "cx": 268.5638928271249,
+    "cy": 184.09741039300638,
+    "hw": 13.463041423448235,
+    "hh": 22.0743145583362
+   },
+   {
+    "t": 25.36850048780441,
+    "k": "cam",
+    "cx": 268.82037754995446,
+    "cy": 184.22565429541908,
+    "hw": 13.463041423448235,
+    "hh": 22.0743145583362
+   },
+   {
+    "t": 26.106500244140623,
+    "k": "cam",
+    "cx": 269.1025106423337,
+    "cy": 184.4821379909166,
+    "hw": 13.463041423448235,
+    "hh": 22.0743145583362
+   },
+   {
+    "t": 26.72200048804283,
+    "k": "cam",
+    "cx": 269.28205025651397,
+    "cy": 184.58473146911564,
+    "hw": 13.463041423448235,
+    "hh": 22.0743145583362
+   },
+   {
+    "t": 27.385499511957168,
+    "k": "cam",
+    "cx": 269.58983171844295,
+    "cy": 184.73862168641418,
+    "hw": 13.463041423448235,
+    "hh": 22.0743145583362
+   },
+   {
+    "t": 28.065499755144117,
+    "k": "cam",
+    "cx": 269.7437229630734,
+    "cy": 184.86686558882687,
+    "hw": 13.463041423448235,
+    "hh": 22.0743145583362
+   },
+   {
+    "t": 28.706500244140624,
+    "k": "cam",
+    "cx": 270.05150442500246,
+    "cy": 184.9694590670259,
+    "hw": 13.463041423448235,
+    "hh": 22.0743145583362
+   },
+   {
+    "t": 29.366999756097794,
+    "k": "cam",
+    "cx": 270.2823407782822,
+    "cy": 185.17464602342392,
+    "hw": 13.463041423448235,
+    "hh": 22.0743145583362
+   },
+   {
+    "t": 30.07400073170662,
+    "k": "cam",
+    "cx": 270.56447387066146,
+    "cy": 185.50807688223466,
+    "hw": 13.463041423448235,
+    "hh": 22.0743145583362
+   },
+   {
+    "t": 30.706999267339704,
+    "k": "cam",
+    "cx": 270.7696618543915,
+    "cy": 185.86715405593122,
+    "hw": 13.463041423448235,
+    "hh": 22.0743145583362
+   },
+   {
+    "t": 31.37799902319908,
+    "k": "cam",
+    "cx": 270.92355207169004,
+    "cy": 186.17493859985612,
+    "hw": 13.463041423448235,
+    "hh": 22.0743145583362
+   },
+   {
+    "t": 32.07749902367592,
+    "k": "cam",
+    "cx": 271.30827966960027,
+    "cy": 186.68790599085122,
+    "hw": 13.463041423448235,
+    "hh": 22.0743145583362
+   },
+   {
+    "t": 32.733000243902204,
+    "k": "cam",
+    "cx": 271.7699513488278,
+    "cy": 187.09827990364732,
+    "hw": 13.463041423448235,
+    "hh": 22.0743145583362
+   },
+   {
+    "t": 33.39100000023842,
+    "k": "cam",
+    "cx": 272.10338220763856,
+    "cy": 187.55995466487073,
+    "hw": 13.463041423448235,
+    "hh": 22.0743145583362
+   },
+   {
+    "t": 34.080499511957164,
+    "k": "cam",
+    "cx": 272.3342185609183,
+    "cy": 187.9190318385673,
+    "hw": 13.463041423448235,
+    "hh": 22.0743145583362
+   },
+   {
+    "t": 34.69749975562095,
+    "k": "cam",
+    "cx": 272.61635165329756,
+    "cy": 188.0985724800795,
+    "hw": 13.463041423448235,
+    "hh": 22.0743145583362
+   },
+   {
+    "t": 35.37849951148033,
+    "k": "cam",
+    "cx": 272.87283637612705,
+    "cy": 188.12421879496534,
+    "hw": 13.463041423448235,
+    "hh": 22.0743145583362
+   },
+   {
+    "t": 36.090000487565995,
+    "k": "cam",
+    "cx": 273.05237393564335,
+    "cy": 188.149869219179,
+    "hw": 13.463041423448235,
+    "hh": 22.0743145583362
+   },
+   {
+    "t": 36.732000732421874,
+    "k": "cam",
+    "cx": 273.02672659342556,
+    "cy": 188.22681227316437,
+    "hw": 13.463041423448235,
+    "hh": 22.0743145583362
+   },
+   {
+    "t": 37.36399975538254,
+    "k": "cam",
+    "cx": 273.07802333252505,
+    "cy": 188.2781131215917,
+    "hw": 13.463041423448235,
+    "hh": 22.0743145583362
+   },
+   {
+    "t": 38.12100048780441,
+    "k": "cam",
+    "cx": 273.1192975474611,
+    "cy": 188.31242937908127,
+    "hw": 13.446791596852682,
+    "hh": 22.047670966260203
+   },
+   {
+    "t": 38.78750024437904,
+    "k": "cam",
+    "cx": 273.34572154755233,
+    "cy": 188.69538818111567,
+    "hw": 13.812367760163971,
+    "hh": 22.647078111358045
+   },
+   {
+    "t": 39.46899999976158,
+    "k": "cam",
+    "cx": 273.58470646637807,
+    "cy": 188.9753470831433,
+    "hw": 14.096210938084306,
+    "hh": 23.112473960451887
+   },
+   {
+    "t": 40.15400048851967,
+    "k": "cam",
+    "cx": 273.922675257458,
+    "cy": 189.3287900697802,
+    "hw": 14.45884407710211,
+    "hh": 23.707055654749727
+   },
+   {
+    "t": 40.81600048780441,
+    "k": "cam",
+    "cx": 274.3005148728205,
+    "cy": 189.6255367473442,
+    "hw": 14.73843697961938,
+    "hh": 24.16548265384483
+   },
+   {
+    "t": 41.43249975562095,
+    "k": "cam",
+    "cx": 274.64035322662994,
+    "cy": 189.86372543323452,
+    "hw": 14.947250277556954,
+    "hh": 24.507857773823996
+   },
+   {
+    "t": 42.155000244379046,
+    "k": "cam",
+    "cx": 274.8418185307942,
+    "cy": 190.18521560629924,
+    "hw": 15.257208903440652,
+    "hh": 25.016073116302973
+   },
+   {
+    "t": 42.79700048804283,
+    "k": "cam",
+    "cx": 274.9958050239326,
+    "cy": 190.40414254815883,
+    "hw": 15.462953020906212,
+    "hh": 25.353415936889707
+   },
+   {
+    "t": 43.50249926686287,
+    "k": "cam",
+    "cx": 275.15548571686446,
+    "cy": 190.56921885625937,
+    "hw": 15.592270843739927,
+    "hh": 25.565448434558387
+   },
+   {
+    "t": 44,
+    "k": "cam",
+    "cx": 275.25539758877636,
+    "cy": 190.77477774287675,
+    "hw": 15.947051636272322,
+    "hh": 26.14715523967717
+   },
+   {
+    "t": 44.85749926686287,
+    "k": "cam",
+    "cx": 275.4066917815224,
+    "cy": 190.86233408070404,
+    "hw": 16.26738121339374,
+    "hh": 26.672375034024792
+   },
+   {
+    "t": 45.46149926781654,
+    "k": "cam",
+    "cx": 275.5808842989635,
+    "cy": 191.038945528572,
+    "hw": 16.703859867818867,
+    "hh": 27.388035545846332
+   },
+   {
+    "t": 46.1764990234375,
+    "k": "cam",
+    "cx": 275.6816859017884,
+    "cy": 191.1767554219075,
+    "hw": 17.07719332442575,
+    "hh": 28.00016172871152
+   },
+   {
+    "t": 46.846500488519666,
+    "k": "cam",
+    "cx": 275.7851952146406,
+    "cy": 191.33541289228236,
+    "hw": 17.37252238689109,
+    "hh": 28.484390100149504
+   },
+   {
+    "t": 47.481499755382536,
+    "k": "cam",
+    "cx": 275.8564167001716,
+    "cy": 191.44746704481054,
+    "hw": 17.583697560458003,
+    "hh": 28.830637806117963
+   },
+   {
+    "t": 48.1475,
+    "k": "cam",
+    "cx": 276.13781949336413,
+    "cy": 191.6954132262885,
+    "hw": 17.927146081266866,
+    "hh": 29.39376395603278
+   },
+   {
+    "t": 48.81499902367592,
+    "k": "cam",
+    "cx": 276.37745472694746,
+    "cy": 191.9999536771477,
+    "hw": 18.270083427609006,
+    "hh": 29.956051972451778
+   },
+   {
+    "t": 49.52799951195717,
+    "k": "cam",
+    "cx": 276.6377350609363,
+    "cy": 192.5304101184061,
+    "hw": 18.803436211097917,
+    "hh": 30.830549550153126
+   },
+   {
+    "t": 50.17499975562095,
+    "k": "cam",
+    "cx": 276.7886381267329,
+    "cy": 192.84217419302394,
+    "hw": 19.165539093876102,
+    "hh": 31.424261824038318
+   },
+   {
+    "t": 50.86050048828125,
+    "k": "cam",
+    "cx": 276.96444299668525,
+    "cy": 193.0936694532446,
+    "hw": 19.54648597670297,
+    "hh": 32.04887115688134
+   },
+   {
+    "t": 51.544500243663784,
+    "k": "cam",
+    "cx": 277.0641462090069,
+    "cy": 193.27992129566795,
+    "hw": 19.85443978499302,
+    "hh": 32.55379935399677
+   },
+   {
+    "t": 52.21349951148033,
+    "k": "cam",
+    "cx": 277.29419515093224,
+    "cy": 193.46941873352222,
+    "hw": 20.301979517195957,
+    "hh": 33.28759586514728
+   },
+   {
+    "t": 52.93199999928474,
+    "k": "cam",
+    "cx": 277.48257829306397,
+    "cy": 193.91659209037653,
+    "hw": 20.842306385169305,
+    "hh": 34.173528313307976
+   },
+   {
+    "t": 53.586000000238414,
+    "k": "cam",
+    "cx": 277.69541532292106,
+    "cy": 194.4433345872816,
+    "hw": 21.353120128701118,
+    "hh": 35.01107035903055
+   },
+   {
+    "t": 54.24099926710129,
+    "k": "cam",
+    "cx": 277.9479621625729,
+    "cy": 195.07141324322953,
+    "hw": 21.96102532375886,
+    "hh": 36.007805797575635
+   },
+   {
+    "t": 54.8885009765625,
+    "k": "cam",
+    "cx": 278.1754847316166,
+    "cy": 195.57864371941756,
+    "hw": 22.454522350329878,
+    "hh": 36.81695495306728
+   },
+   {
+    "t": 55.55750024437904,
+    "k": "cam",
+    "cx": 278.45236544638567,
+    "cy": 196.21699361225407,
+    "hw": 23.101113000280368,
+    "hh": 37.87711995951428
+   },
+   {
+    "t": 56.26299999952316,
+    "k": "cam",
+    "cx": 278.80223695677523,
+    "cy": 196.83001980879973,
+    "hw": 23.705718918479754,
+    "hh": 38.868445827302224
+   },
+   {
+    "t": 56.960500975847246,
+    "k": "cam",
+    "cx": 279.0928871910791,
+    "cy": 197.59681744183231,
+    "hw": 24.441281100376848,
+    "hh": 40.07449061835018
+   },
+   {
+    "t": 57.64799975514412,
+    "k": "cam",
+    "cx": 279.394691945908,
+    "cy": 198.36326448675814,
+    "hw": 25.176486952271198,
+    "hh": 41.27995116247207
+   },
+   {
+    "t": 58.27750097632408,
+    "k": "cam",
+    "cx": 279.602606914891,
+    "cy": 198.7687194631236,
+    "hw": 25.56953598775312,
+    "hh": 41.9244034651269
+   },
+   {
+    "t": 58.94200048804283,
+    "k": "cam",
+    "cx": 279.81532071504046,
+    "cy": 199.3370909570813,
+    "hw": 26.111942159725462,
+    "hh": 42.81374518828664
+   },
+   {
+    "t": 59.609499511718745,
+    "k": "cam",
+    "cx": 280.12626385340815,
+    "cy": 199.60720963401718,
+    "hw": 26.46306786138584,
+    "hh": 43.389459021749886
+   },
+   {
+    "t": 60.27450024366379,
+    "k": "cam",
+    "cx": 280.2840320613907,
+    "cy": 199.60282364833327,
+    "hw": 26.637477305603436,
+    "hh": 43.67542478628347
+   },
+   {
+    "t": 60.93900024414062,
+    "k": "cam",
+    "cx": 280.52102436371655,
+    "cy": 199.59719561810377,
+    "hw": 26.952299432041894,
+    "hh": 44.19161443692386
+   },
+   {
+    "t": 61.61949999928474,
+    "k": "cam",
+    "cx": 280.8018934025413,
+    "cy": 199.62507226241232,
+    "hw": 27.878294610014557,
+    "hh": 45.709897579280536
+   },
+   {
+    "t": 62.29299951195717,
+    "k": "cam",
+    "cx": 281.0500939675938,
+    "cy": 199.66110896766014,
+    "hw": 28.882253764703663,
+    "hh": 47.35601226371804
+   },
+   {
+    "t": 62.96500073194504,
+    "k": "cam",
+    "cx": 281.3059761033025,
+    "cy": 199.68599573879646,
+    "hw": 29.761387307752255,
+    "hh": 48.79745998401101
+   },
+   {
+    "t": 63.630500243902205,
+    "k": "cam",
+    "cx": 281.60193236032796,
+    "cy": 199.7481407713721,
+    "hw": 31.262346314174245,
+    "hh": 51.258467137210474
+   },
+   {
+    "t": 64.28999975562095,
+    "k": "cam",
+    "cx": 282.2106613578146,
+    "cy": 200.02532887792637,
+    "hw": 33.3819609411695,
+    "hh": 54.7338363756392
+   },
+   {
+    "t": 64.95600000023842,
+    "k": "cam",
+    "cx": 282.4434219148092,
+    "cy": 200.09124509736242,
+    "hw": 34.69203992237101,
+    "hh": 56.88187221818954
+   },
+   {
+    "t": 65.61349975585938,
+    "k": "cam",
+    "cx": 282.4513014234531,
+    "cy": 200.11986643869832,
+    "hw": 35.061829481336275,
+    "hh": 57.488187744395276
+   },
+   {
+    "t": 66.29399951100349,
+    "k": "cam",
+    "cx": 283.1860612793364,
+    "cy": 198.51675451231344,
+    "hw": 35.061829481336275,
+    "hh": 57.488187744395276
+   },
+   {
+    "t": 66.9439990234375,
+    "k": "cam",
+    "cx": 283.9208184597368,
+    "cy": 196.17888540552823,
+    "hw": 35.061829481336275,
+    "hh": 57.488187744395276
+   },
+   {
+    "t": 67.61850048780441,
+    "k": "cam",
+    "cx": 284.18800823993917,
+    "cy": 194.50897202086833,
+    "hw": 35.061829481336275,
+    "hh": 57.488187744395276
+   },
+   {
+    "t": 68.27599902272225,
+    "k": "cam",
+    "cx": 284.18800823993917,
+    "cy": 193.77421484046798,
+    "hw": 35.061829481336275,
+    "hh": 57.488187744395276
+   },
+   {
+    "t": 68.96100000023841,
+    "k": "cam",
+    "cx": 284.2700224005496,
+    "cy": 193.67935324287217,
+    "hw": 35.33725504366254,
+    "hh": 57.939781875986334
+   },
+   {
+    "t": 69.62849902272224,
+    "k": "cam",
+    "cx": 286.05382434033544,
+    "cy": 193.4454710104753,
+    "hw": 38.83384544052912,
+    "hh": 63.67287248117899
+   },
+   {
+    "t": 70.2419997560978,
+    "k": "cam",
+    "cx": 287.14854108245305,
+    "cy": 193.23538893370133,
+    "hw": 41.23142913908568,
+    "hh": 67.6040062478551
+   },
+   {
+    "t": 70.94149975538254,
+    "k": "cam",
+    "cx": 287.5116242171042,
+    "cy": 192.80579233295447,
+    "hw": 41.62316486183942,
+    "hh": 68.24630521254093
+   },
+   {
+    "t": 74.19250024437905,
+    "k": "rate",
+    "rate": 30
+   },
+   {
+    "t": 85.62550171494483,
+    "k": "cam",
+    "cx": 288.78036773587365,
+    "cy": 191.14056844967115,
+    "hw": 41.62316486183942,
+    "hh": 68.24630521254093
+   },
+   {
+    "t": 89.73549878239632,
+    "k": "cam",
+    "cx": 290.2869994733514,
+    "cy": 188.52377898690455,
+    "hw": 41.62316486183942,
+    "hh": 68.24630521254093
+   },
+   {
+    "t": 94,
+    "k": "cam",
+    "cx": 291.27920018892775,
+    "cy": 187.41286583284347,
+    "hw": 41.61994591601007,
+    "hh": 68.24102735439963
+   },
+   {
+    "t": 97.84450024724006,
+    "k": "cam",
+    "cx": 291.3235025460946,
+    "cy": 186.88928486635606,
+    "hw": 42.661434531805114,
+    "hh": 69.94867621255027
+   },
+   {
+    "t": 101.8884987795353,
+    "k": "cam",
+    "cx": 291.58246808059147,
+    "cy": 186.69997879345027,
+    "hw": 43.88828619029264,
+    "hh": 71.96025060900887
+   },
+   {
+    "t": 106.87150025010109,
+    "k": "cam",
+    "cx": 291.8217131911187,
+    "cy": 185.9774245164297,
+    "hw": 45.158483676189675,
+    "hh": 74.0428958280947
+   },
+   {
+    "t": 110.75350317835807,
+    "k": "cam",
+    "cx": 291.9285383454665,
+    "cy": 184.96453774481486,
+    "hw": 46.89809371122891,
+    "hh": 76.89520073561826
+   },
+   {
+    "t": 115,
+    "k": "cam",
+    "cx": 292.0796998935227,
+    "cy": 184.09947374529486,
+    "hw": 48.07790278530391,
+    "hh": 78.82964302104061
+   },
+   {
+    "t": 119.76550171494483,
+    "k": "cam",
+    "cx": 292.3136173938734,
+    "cy": 183.1762699732333,
+    "hw": 49.20205896553994,
+    "hh": 80.67283553265305
+   },
+   {
+    "t": 123.6894987809658,
+    "k": "cam",
+    "cx": 293.40271994299684,
+    "cy": 182.36612720261232,
+    "hw": 50.02473880574532,
+    "hh": 82.02172045414385
+   },
+   {
+    "t": 127.65549878239631,
+    "k": "cam",
+    "cx": 293.9217412764572,
+    "cy": 181.2833139521999,
+    "hw": 51.49369167594313,
+    "hh": 84.43024960504147
+   },
+   {
+    "t": 131.8885017120838,
+    "k": "cam",
+    "cx": 295.17076379186113,
+    "cy": 179.7077851381877,
+    "hw": 52.51089920826115,
+    "hh": 86.0980866363076
+   },
+   {
+    "t": 136,
+    "k": "cam",
+    "cx": 296.09242303903346,
+    "cy": 178.51100102126708,
+    "hw": 52.69924885500384,
+    "hh": 86.40690907979412
+   },
+   {
+    "t": 139.90450463891028,
+    "k": "cam",
+    "cx": 296.74696412771,
+    "cy": 177.50737436647432,
+    "hw": 53.41196965159902,
+    "hh": 87.5755026064328
+   },
+   {
+    "t": 144,
+    "k": "cam",
+    "cx": 297.2994594322634,
+    "cy": 176.36186054911659,
+    "hw": 54.69250693570022,
+    "hh": 89.67510119815188
+   },
+   {
+    "t": 147.6205046403408,
+    "k": "cam",
+    "cx": 297.9020498631146,
+    "cy": 175.22178344468406,
+    "hw": 55.830025015583644,
+    "hh": 91.54020218992392
+   },
+   {
+    "t": 151.5955002486706,
+    "k": "cam",
+    "cx": 298.31767312573174,
+    "cy": 174.09031536214133,
+    "hw": 56.969967965003136,
+    "hh": 93.40927905395382
+   },
+   {
+    "t": 155.69649878382683,
+    "k": "cam",
+    "cx": 299.41415339659557,
+    "cy": 172.79931313642876,
+    "hw": 57.49637038147757,
+    "hh": 94.27238064890894
+   },
+   {
+    "t": 159.54849585413933,
+    "k": "cam",
+    "cx": 300.2974195857156,
+    "cy": 171.90819316327145,
+    "hw": 58.223514742010074,
+    "hh": 95.464623385068
+   },
+   {
+    "t": 163.79350610375405,
+    "k": "cam",
+    "cx": 301.55266833963856,
+    "cy": 170.969282296197,
+    "hw": 58.68796065515029,
+    "hh": 96.22613966207615
+   },
+   {
+    "t": 167.70549731612206,
+    "k": "cam",
+    "cx": 303.11489869548143,
+    "cy": 169.94014667561456,
+    "hw": 58.86655288104194,
+    "hh": 96.51896361232706
+   },
+   {
+    "t": 171.4915002501011,
+    "k": "cam",
+    "cx": 304.7419182928935,
+    "cy": 168.58151938872481,
+    "hw": 58.951766395964476,
+    "hh": 96.65868166516951
+   },
+   {
+    "t": 175.74849732041358,
+    "k": "cam",
+    "cx": 306.3912392618583,
+    "cy": 167.1954179815389,
+    "hw": 59.498667730161365,
+    "hh": 97.55539376043274
+   },
+   {
+    "t": 180.8035017120838,
+    "k": "cam",
+    "cx": 307.7539837360987,
+    "cy": 165.58447179767634,
+    "hw": 60.4853306601452,
+    "hh": 99.17314915421615
+   },
+   {
+    "t": 184.58050024867057,
+    "k": "cam",
+    "cx": 308.9761802112958,
+    "cy": 164.59220934758235,
+    "hw": 61.36925192466277,
+    "hh": 100.62244693352622
+   },
+   {
+    "t": 188.57350024580956,
+    "k": "cam",
+    "cx": 309.85785216708416,
+    "cy": 164.09373273615424,
+    "hw": 62.05403581644402,
+    "hh": 101.7452344639377
+   },
+   {
+    "t": 192.5994987809658,
+    "k": "cam",
+    "cx": 310.54436794032375,
+    "cy": 163.83925624444635,
+    "hw": 62.4069626717075,
+    "hh": 102.32390151056818
+   },
+   {
+    "t": 196.61049878239632,
+    "k": "cam",
+    "cx": 311.93541995606233,
+    "cy": 162.85879291302754,
+    "hw": 63.56818444396512,
+    "hh": 104.22786762539857
+   },
+   {
+    "t": 200.61550171494483,
+    "k": "cam",
+    "cx": 313.4210433613893,
+    "cy": 160.7047212597656,
+    "hw": 64.63524568554796,
+    "hh": 105.97744595312206
+   },
+   {
+    "t": 204.39550024867057,
+    "k": "cam",
+    "cx": 313.8266461074747,
+    "cy": 160.2711165295355,
+    "hw": 64.87724732654269,
+    "hh": 106.3742374491095
+   },
+   {
+    "t": 208.76649731755256,
+    "k": "cam",
+    "cx": 314.20595067684656,
+    "cy": 159.604264820586,
+    "hw": 65.73869643433584,
+    "hh": 107.7866893597383
+   },
+   {
+    "t": 212.4474958527088,
+    "k": "cam",
+    "cx": 314.2694662830959,
+    "cy": 159.60268516910727,
+    "hw": 65.74450529070428,
+    "hh": 107.79621369518883
+   },
+   {
+    "t": 216.63249438643456,
+    "k": "cam",
+    "cx": 314.3329563675878,
+    "cy": 159.6011695995679,
+    "hw": 65.7500784983955,
+    "hh": 107.8053516556099
+   },
+   {
+    "t": 221,
+    "k": "cam",
+    "cx": 314.1506214203545,
+    "cy": 159.8892104528965,
+    "hw": 65.37790158279257,
+    "hh": 107.19512176416343
+   },
+   {
+    "t": 224.69650025010108,
+    "k": "cam",
+    "cx": 313.9393820352247,
+    "cy": 160.6429614115527,
+    "hw": 64.40050111618274,
+    "hh": 105.59255331987174
+   },
+   {
+    "t": 228.62650317549705,
+    "k": "cam",
+    "cx": 313.7602929960301,
+    "cy": 161.55245067187693,
+    "hw": 63.22543933932344,
+    "hh": 103.66589481292448
+   },
+   {
+    "t": 458,
+    "k": "rate",
+    "rate": 60
+   },
+   {
+    "t": 1030,
+    "k": "cam",
+    "cx": 310.026316903305,
+    "cy": 162.6365047454733,
+    "hw": 63.22543933932344,
+    "hh": 103.66589481292448
+   },
+   {
+    "t": 1030,
+    "k": "cam",
+    "cx": 298.2221218882818,
+    "cy": 166.37048807506773,
+    "hw": 63.22543933932344,
+    "hh": 103.66589481292448
+   },
+   {
+    "t": 1030,
+    "k": "cam",
+    "cx": 288.70650718368097,
+    "cy": 169.86356085025952,
+    "hw": 63.22543933932344,
+    "hh": 103.66589481292448
+   },
+   {
+    "t": 1030,
+    "k": "cam",
+    "cx": 277.86592302650166,
+    "cy": 174.68159825345037,
+    "hw": 63.22543933932344,
+    "hh": 103.66589481292448
+   },
+   {
+    "t": 1030,
+    "k": "cam",
+    "cx": 264.0140679046178,
+    "cy": 182.14954561432123,
+    "hw": 63.22543933932344,
+    "hh": 103.66589481292448
+   },
+   {
+    "t": 1030,
+    "k": "cam",
+    "cx": 254.1370921929925,
+    "cy": 188.0516467402675,
+    "hw": 63.22543933932344,
+    "hh": 103.66589481292448
+   },
+   {
+    "t": 1030,
+    "k": "cam",
+    "cx": 244.62146783923268,
+    "cy": 192.5083424347519,
+    "hw": 63.22543933932344,
+    "hh": 103.66589481292448
+   },
+   {
+    "t": 1030,
+    "k": "cam",
+    "cx": 234.62404167498556,
+    "cy": 199.85584899216002,
+    "hw": 63.22543933932344,
+    "hh": 103.66589481292448
+   },
+   {
+    "t": 1030,
+    "k": "cam",
+    "cx": 220.15888387018805,
+    "cy": 205.26326516760497,
+    "hw": 63.22543933932344,
+    "hh": 103.66589481292448
+   },
+   {
+    "t": 1030,
+    "k": "cam",
+    "cx": 206.7136524628549,
+    "cy": 210.028644312001,
+    "hw": 63.22543933932344,
+    "hh": 103.66589481292448
+   },
+   {
+    "t": 1030,
+    "k": "cam",
+    "cx": 196.7092646444805,
+    "cy": 211.59849082519264,
+    "hw": 63.22543933932344,
+    "hh": 103.66589481292448
+   },
+   {
+    "t": 1030,
+    "k": "cam",
+    "cx": 190.92762362031516,
+    "cy": 210.75533765683994,
+    "hw": 63.22543933932344,
+    "hh": 103.66589481292448
+   },
+   {
+    "t": 1030,
+    "k": "cam",
+    "cx": 191.04807407293697,
+    "cy": 210.99623856208356,
+    "hw": 63.22543933932344,
+    "hh": 103.66589481292448
+   },
+   {
+    "t": 1030,
+    "k": "cam",
+    "cx": 195.38430484106098,
+    "cy": 210.99623856208356,
+    "hw": 63.22543933932344,
+    "hh": 103.66589481292448
+   },
+   {
+    "t": 1030,
+    "k": "cam",
+    "cx": 196.22746283399323,
+    "cy": 211.2371394673272,
+    "hw": 63.22543933932344,
+    "hh": 103.66589481292448
+   },
+   {
+    "t": 1030,
+    "k": "cam",
+    "cx": 196.22746283399323,
+    "cy": 214.85066269514078,
+    "hw": 63.22543933932344,
+    "hh": 103.66589481292448
+   },
+   {
+    "t": 1030,
+    "k": "cam",
+    "cx": 196.5888141918587,
+    "cy": 215.0915636003844,
+    "hw": 63.22543933932344,
+    "hh": 103.66589481292448
+   },
+   {
+    "t": 1030,
+    "k": "cam",
+    "cx": 196.5888141918587,
+    "cy": 214.85066269514078,
+    "hw": 63.22543933932344,
+    "hh": 103.66589481292448
+   },
+   {
+    "t": 1030,
+    "k": "cam",
+    "cx": 195.26385438843917,
+    "cy": 214.2484104320317,
+    "hw": 63.22543933932344,
+    "hh": 103.66589481292448
+   },
+   {
+    "t": 1030,
+    "k": "cam",
+    "cx": 195.26385438843917,
+    "cy": 214.12795997940987,
+    "hw": 63.22543933932344,
+    "hh": 103.66589481292448
+   },
+   {
+    "t": 1030,
+    "k": "cam",
+    "cx": 195.26385438843914,
+    "cy": 214.12795997940987,
+    "hw": 63.22543933932344,
+    "hh": 103.66589481292448
+   },
+   {
+    "t": 1030,
+    "k": "cam",
+    "cx": 197.0518827789599,
+    "cy": 215.68918421180666,
+    "hw": 66.36996513836742,
+    "hh": 108.82173214875894
+   },
+   {
+    "t": 1030,
+    "k": "cam",
+    "cx": 198.11138807950667,
+    "cy": 216.29600607217282,
+    "hw": 67.53205807607931,
+    "hh": 110.7271266466467
+   },
+   {
+    "t": 1030,
+    "k": "cam",
+    "cx": 199.37356097921452,
+    "cy": 216.9876380162538,
+    "hw": 68.40241584417015,
+    "hh": 112.15418540304825
+   },
+   {
+    "t": 1030,
+    "k": "cam",
+    "cx": 199.5038740626023,
+    "cy": 216.9876380162538,
+    "hw": 68.40241584417015,
+    "hh": 112.15418540304825
+   },
+   {
+    "t": 1030,
+    "k": "cam",
+    "cx": 198.20074322872424,
+    "cy": 217.8998400392125,
+    "hw": 68.40241584417015,
+    "hh": 112.15418540304825
+   },
+   {
+    "t": 1030,
+    "k": "cam",
+    "cx": 197.41885950877537,
+    "cy": 218.42109237276372,
+    "hw": 68.40241584417015,
+    "hh": 112.15418540304825
+   },
+   {
+    "t": 1030,
+    "k": "cam",
+    "cx": 197.67948567555098,
+    "cy": 218.55139501690752,
+    "hw": 68.40241584417015,
+    "hh": 112.15418540304825
+   },
+   {
+    "t": 1030,
+    "k": "cam",
+    "cx": 198.85230864566327,
+    "cy": 218.55139501690752,
+    "hw": 68.40241584417015,
+    "hh": 112.15418540304825
+   },
+   {
+    "t": 1030,
+    "k": "cam",
+    "cx": 198.85230864566327,
+    "cy": 218.68171853953936,
+    "hw": 68.40241584417015,
+    "hh": 112.15418540304825
+   },
+   {
+    "t": 1030,
+    "k": "cam",
+    "cx": 198.85230864566327,
+    "cy": 218.94234470631497,
+    "hw": 68.40241584417015,
+    "hh": 112.15418540304825
+   },
+   {
+    "t": 1030,
+    "k": "cam",
+    "cx": 198.85230864566327,
+    "cy": 219.33329439572245,
+    "hw": 68.40241584417015,
+    "hh": 112.15418540304825
+   },
+   {
+    "t": 1030,
+    "k": "cam",
+    "cx": 198.85230864566327,
+    "cy": 219.46359703986622,
+    "hw": 68.40241584417015,
+    "hh": 112.15418540304825
+   },
+   {
+    "t": 1030,
+    "k": "cam",
+    "cx": 198.85230864566327,
+    "cy": 219.07266822894684,
+    "hw": 68.40241584417015,
+    "hh": 112.15418540304825
+   },
+   {
+    "t": 1030,
+    "k": "cam",
+    "cx": 198.46136939549984,
+    "cy": 219.07266822894684,
+    "hw": 68.40241584417015,
+    "hh": 112.15418540304825
+   },
+   {
+    "t": 1030,
+    "k": "cam",
+    "cx": 198.46136939549984,
+    "cy": 219.20297087309058,
+    "hw": 68.40241584417015,
+    "hh": 112.15418540304825
+   },
+   {
+    "t": 1030,
+    "k": "cam",
+    "cx": 198.46136939549984,
+    "cy": 219.8545467292737,
+    "hw": 68.40241584417015,
+    "hh": 112.15418540304825
+   },
+   {
+    "t": 1030,
+    "k": "cam",
+    "cx": 198.9826217290511,
+    "cy": 220.11517289604927,
+    "hw": 68.40241584417015,
+    "hh": 112.15418540304825
+   },
+   {
+    "t": 1030,
+    "k": "cam",
+    "cx": 199.11293481243888,
+    "cy": 220.11517289604927,
+    "hw": 68.40241584417015,
+    "hh": 112.15418540304825
+   },
+   {
+    "t": 1030,
+    "k": "cam",
+    "cx": 198.9826217290511,
+    "cy": 220.11517289604927,
+    "hw": 68.40241584417015,
+    "hh": 112.15418540304825
+   },
+   {
+    "t": 1030,
+    "k": "cam",
+    "cx": 198.59168247888766,
+    "cy": 220.11517289604927,
+    "hw": 68.40241584417015,
+    "hh": 112.15418540304825
+   },
+   {
+    "t": 1030,
+    "k": "cam",
+    "cx": 198.0704249257144,
+    "cy": 220.11517289604927,
+    "hw": 68.40241584417015,
+    "hh": 112.15418540304825
+   },
+   {
+    "t": 1030,
+    "k": "cam",
+    "cx": 197.9401118423266,
+    "cy": 220.11517289604927,
+    "hw": 68.40241584417015,
+    "hh": 112.15418540304825
+   },
+   {
+    "t": 1030,
+    "k": "cam",
+    "cx": 197.8097987589388,
+    "cy": 220.11517289604927,
+    "hw": 68.40241584417015,
+    "hh": 112.15418540304825
+   },
+   {
+    "t": 1030,
+    "k": "rate",
+    "rate": 240
+   },
+   {
+    "t": 4218,
+    "k": "cam",
+    "cx": 197.71211082659045,
+    "cy": 220.23516205237908,
+    "hw": 68.25086583479427,
+    "hh": 111.90570049736748
+   },
+   {
+    "t": 4218,
+    "k": "cam",
+    "cx": 196.26665234677213,
+    "cy": 221.64671847836945,
+    "hw": 68.04077873950055,
+    "hh": 111.56123682973859
+   },
+   {
+    "t": 4218,
+    "k": "cam",
+    "cx": 192.72740363476677,
+    "cy": 226.57511067681446,
+    "hw": 70.98865583353515,
+    "hh": 116.39464439392381
+   },
+   {
+    "t": 4218,
+    "k": "cam",
+    "cx": 189.44088821050696,
+    "cy": 230.74450997068539,
+    "hw": 73.49978179624186,
+    "hh": 120.51194468684643
+   },
+   {
+    "t": 4218,
+    "k": "cam",
+    "cx": 186.31415910046582,
+    "cy": 232.96867651777762,
+    "hw": 75.87369913834084,
+    "hh": 124.40427454729787
+   },
+   {
+    "t": 4218,
+    "k": "cam",
+    "cx": 183.770766726068,
+    "cy": 236.18407001973225,
+    "hw": 78.48690512849751,
+    "hh": 128.68894761767694
+   },
+   {
+    "t": 4218,
+    "k": "cam",
+    "cx": 182.10636893582208,
+    "cy": 239.59498205970732,
+    "hw": 78.151836661038,
+    "hh": 128.13956159733846
+   },
+   {
+    "t": 4218,
+    "k": "cam",
+    "cx": 180.661770991891,
+    "cy": 243.67321105177132,
+    "hw": 79.15523155138366,
+    "hh": 129.78475110088857
+   },
+   {
+    "t": 4218,
+    "k": "cam",
+    "cx": 178.42384371083102,
+    "cy": 247.05806730756024,
+    "hw": 81.07671820020023,
+    "hh": 132.9352651171157
+   },
+   {
+    "t": 4218,
+    "k": "cam",
+    "cx": 175.6392780145701,
+    "cy": 250.72478898075673,
+    "hw": 83.36292724824993,
+    "hh": 136.68378642708265
+   },
+   {
+    "t": 4218,
+    "k": "cam",
+    "cx": 173.85177891347453,
+    "cy": 252.4901672495671,
+    "hw": 84.49594831644467,
+    "hh": 138.54151401432694
+   },
+   {
+    "t": 4218,
+    "k": "cam",
+    "cx": 171.42930772537576,
+    "cy": 253.83906789100195,
+    "hw": 85.35062457164507,
+    "hh": 139.9428609989671
+   },
+   {
+    "t": 4218,
+    "k": "cam",
+    "cx": 168.33382332542968,
+    "cy": 255.97174627036412,
+    "hw": 86.96689591611187,
+    "hh": 142.59293693257044
+   },
+   {
+    "t": 4218,
+    "k": "cam",
+    "cx": 165.46327201265447,
+    "cy": 258.3570718016558,
+    "hw": 88.47384344535244,
+    "hh": 145.06376300649364
+   },
+   {
+    "t": 4218,
+    "k": "cam",
+    "cx": 161.0804710816844,
+    "cy": 261.10700881955574,
+    "hw": 91.63443280531258,
+    "hh": 150.24593852888177
+   },
+   {
+    "t": 4218,
+    "k": "cam",
+    "cx": 158.29250905579647,
+    "cy": 261.74707918238136,
+    "hw": 93.28060997378014,
+    "hh": 152.9450487442165
+   },
+   {
+    "t": 4218,
+    "k": "cam",
+    "cx": 158.09357695914136,
+    "cy": 261.9298633334296,
+    "hw": 93.47005451900712,
+    "hh": 153.25566640861868
+   },
+   {
+    "t": 4218,
+    "k": "cam",
+    "cx": 158.27164626939125,
+    "cy": 261.9298633334296,
+    "hw": 93.47005451900712,
+    "hh": 153.25566640861868
+   },
+   {
+    "t": 4218,
+    "k": "cam",
+    "cx": 158.44971557964115,
+    "cy": 262.998279194929,
+    "hw": 93.47005451900712,
+    "hh": 153.25566640861868
+   },
+   {
+    "t": 4218,
+    "k": "cam",
+    "cx": 159.69620075139045,
+    "cy": 266.73774897512203,
+    "hw": 93.47005451900712,
+    "hh": 153.25566640861868
+   },
+   {
+    "t": 4218,
+    "k": "cam",
+    "cx": 160.76460234794473,
+    "cy": 267.4500262161216,
+    "hw": 93.47005451900712,
+    "hh": 153.25566640861868
+   },
+   {
+    "t": 4218,
+    "k": "cam",
+    "cx": 160.94268592313978,
+    "cy": 267.0938875956218,
+    "hw": 93.47005451900712,
+    "hh": 153.25566640861868
+   },
+   {
+    "t": 4218,
+    "k": "cam",
+    "cx": 160.05233937189027,
+    "cy": 266.02547173412245,
+    "hw": 93.47005451900712,
+    "hh": 153.25566640861868
+   },
+   {
+    "t": 4218,
+    "k": "cam",
+    "cx": 158.62778488989105,
+    "cy": 264.42283367692824,
+    "hw": 93.47005451900712,
+    "hh": 153.25566640861868
+   },
+   {
+    "t": 4218,
+    "k": "cam",
+    "cx": 158.27164626939125,
+    "cy": 264.2447786316235,
+    "hw": 93.47005451900712,
+    "hh": 153.25566640861868
+   },
+   {
+    "t": 4218,
+    "k": "cam",
+    "cx": 158.44971557964115,
+    "cy": 264.6009172521233,
+    "hw": 93.47005451900712,
+    "hh": 153.25566640861868
+   },
+   {
+    "t": 4218,
+    "k": "cam",
+    "cx": 158.80585420014094,
+    "cy": 264.9570558726231,
+    "hw": 93.47005451900712,
+    "hh": 153.25566640861868
+   },
+   {
+    "t": 4218,
+    "k": "cam",
+    "cx": 158.62778488989105,
+    "cy": 264.9570558726231,
+    "hw": 93.47005451900712,
+    "hh": 153.25566640861868
+   },
+   {
+    "t": 4218,
+    "k": "cam",
+    "cx": 158.09357695914133,
+    "cy": 264.9570558726231,
+    "hw": 93.47005451900712,
+    "hh": 153.25566640861868
+   },
+   {
+    "t": 4218,
+    "k": "cam",
+    "cx": 158.44971557964115,
+    "cy": 265.31319449312286,
+    "hw": 93.47005451900712,
+    "hh": 153.25566640861868
+   },
+   {
+    "t": 4218,
+    "k": "cam",
+    "cx": 158.62778488989105,
+    "cy": 265.31319449312286,
+    "hw": 93.47005451900712,
+    "hh": 153.25566640861868
+   },
+   {
+    "t": 4218,
+    "k": "cam",
+    "cx": 158.98392351039087,
+    "cy": 265.31319449312286,
+    "hw": 93.47005451900712,
+    "hh": 153.25566640861868
+   },
+   {
+    "t": 4218,
+    "k": "cam",
+    "cx": 159.69620075139045,
+    "cy": 265.31319449312286,
+    "hw": 93.47005451900712,
+    "hh": 153.25566640861868
+   },
+   {
+    "t": 4218,
+    "k": "cam",
+    "cx": 159.34006213089066,
+    "cy": 265.31319449312286,
+    "hw": 93.47005451900712,
+    "hh": 153.25566640861868
+   },
+   {
+    "t": 4218,
+    "k": "cam",
+    "cx": 159.34006213089066,
+    "cy": 264.9570558726231,
+    "hw": 93.47005451900712,
+    "hh": 153.25566640861868
+   },
+   {
+    "t": 4218,
+    "k": "cam",
+    "cx": 158.98392351039087,
+    "cy": 265.31319449312286,
+    "hw": 93.47005451900712,
+    "hh": 153.25566640861868
+   },
+   {
+    "t": 4218,
+    "k": "cam",
+    "cx": 159.16199282064076,
+    "cy": 265.31319449312286,
+    "hw": 93.47005451900712,
+    "hh": 153.25566640861868
+   },
+   {
+    "t": 4218,
+    "k": "cam",
+    "cx": 158.44971557964115,
+    "cy": 265.31319449312286,
+    "hw": 93.47005451900712,
+    "hh": 153.25566640861868
+   },
+   {
+    "t": 5573,
+    "k": "cam",
+    "cx": 158.3688982698803,
+    "cy": 265.1685337155515,
+    "hw": 93.65817652642174,
+    "hh": 153.56411560939017
+   },
+   {
+    "t": 5601,
+    "k": "cam",
+    "cx": 157.94985988632888,
+    "cy": 264.96209684800397,
+    "hw": 94.00826088282324,
+    "hh": 154.13812202904657
+   },
+   {
+    "t": 5637,
+    "k": "cam",
+    "cx": 157.40246845751233,
+    "cy": 265.25434767306757,
+    "hw": 94.64859938620967,
+    "hh": 155.18803587117048
+   },
+   {
+    "t": 5669,
+    "k": "cam",
+    "cx": 157.10688028960598,
+    "cy": 266.00997154898556,
+    "hw": 95.32761947657627,
+    "hh": 156.30137293927731
+   },
+   {
+    "t": 5702,
+    "k": "cam",
+    "cx": 156.60403395354496,
+    "cy": 266.78523411287773,
+    "hw": 96.0623469309426,
+    "hh": 157.50604909173126
+   },
+   {
+    "t": 5733,
+    "k": "cam",
+    "cx": 156.84409821211187,
+    "cy": 267.02402849045296,
+    "hw": 96.35295232736595,
+    "hh": 157.98253243091395
+   },
+   {
+    "t": 5761,
+    "k": "cam",
+    "cx": 156.83942551870433,
+    "cy": 267.2508273989674,
+    "hw": 96.57598765568942,
+    "hh": 158.3482263213345
+   },
+   {
+    "t": 5797,
+    "k": "cam",
+    "cx": 156.7524421351357,
+    "cy": 267.2898122528724,
+    "hw": 96.77712476860263,
+    "hh": 158.67801539054653
+   },
+   {
+    "t": 5825,
+    "k": "cam",
+    "cx": 156.650323775218,
+    "cy": 267.2942537536609,
+    "hw": 96.80003576387453,
+    "hh": 158.71558078907495
+   },
+   {
+    "t": 5861,
+    "k": "cam",
+    "cx": 156.09708405509565,
+    "cy": 267.2942537536609,
+    "hw": 96.80003576387453,
+    "hh": 158.71558078907495
+   },
+   {
+    "t": 6761,
+    "k": "rate",
+    "rate": 1000
+   },
+   {
+    "t": 8845,
+    "k": "cam",
+    "cx": 155.7958741856757,
+    "cy": 267.241805098468,
+    "hw": 96.67532610736042,
+    "hh": 158.5111039476415
+   },
+   {
+    "t": 8997,
+    "k": "cam",
+    "cx": 153.80969313673032,
+    "cy": 264.4279008396215,
+    "hw": 93.36810883193759,
+    "hh": 153.08851389876165
+   },
+   {
+    "t": 9135,
+    "k": "cam",
+    "cx": 151.33065438125308,
+    "cy": 261.27366770322374,
+    "hw": 88.0698179795078,
+    "hh": 144.4013134943723
+   },
+   {
+    "t": 9270,
+    "k": "cam",
+    "cx": 149.9735434640398,
+    "cy": 260.8695780567575,
+    "hw": 85.79898647882372,
+    "hh": 140.6780055672516
+   },
+   {
+    "t": 9402,
+    "k": "cam",
+    "cx": 148.203831617385,
+    "cy": 261.03513579544716,
+    "hw": 83.62202164824322,
+    "hh": 137.10860360663867
+   },
+   {
+    "t": 9540,
+    "k": "cam",
+    "cx": 146.7067513868023,
+    "cy": 261.37373627924313,
+    "hw": 81.7962172967911,
+    "hh": 134.11497250143105
+   },
+   {
+    "t": 9663,
+    "k": "cam",
+    "cx": 145.63879796389966,
+    "cy": 261.5527969279972,
+    "hw": 80.59279732919289,
+    "hh": 132.14181724809592
+   },
+   {
+    "t": 9801,
+    "k": "cam",
+    "cx": 144.59341705277586,
+    "cy": 261.84033850767486,
+    "hw": 79.3395506373882,
+    "hh": 130.08696494363014
+   },
+   {
+    "t": 9940,
+    "k": "cam",
+    "cx": 143.78188450328923,
+    "cy": 262.01139171739146,
+    "hw": 77.88793206314693,
+    "hh": 127.70685750589203
+   },
+   {
+    "t": 10080,
+    "k": "cam",
+    "cx": 143.03402622069564,
+    "cy": 262.46790627479436,
+    "hw": 76.02578545451827,
+    "hh": 124.65363879403279
+   },
+   {
+    "t": 10208,
+    "k": "cam",
+    "cx": 142.76812129998848,
+    "cy": 262.54307485356213,
+    "hw": 74.5304998465757,
+    "hh": 122.20193387639142
+   },
+   {
+    "t": 10356,
+    "k": "cam",
+    "cx": 142.56852721578508,
+    "cy": 262.04545695353306,
+    "hw": 72.92328444481062,
+    "hh": 119.56670627620197
+   },
+   {
+    "t": 10489,
+    "k": "cam",
+    "cx": 142.32360173637025,
+    "cy": 261.74616602771323,
+    "hw": 72.44974373012263,
+    "hh": 118.79027795191588
+   },
+   {
+    "t": 10629,
+    "k": "cam",
+    "cx": 142.27597362793438,
+    "cy": 261.2412989431432,
+    "hw": 71.83245294026956,
+    "hh": 117.77815367474862
+   },
+   {
+    "t": 10762,
+    "k": "cam",
+    "cx": 142.38378941155315,
+    "cy": 260.04827403383854,
+    "hw": 70.61447525333345,
+    "hh": 115.78112924759088
+   },
+   {
+    "t": 10906,
+    "k": "cam",
+    "cx": 142.7194596913265,
+    "cy": 259.80588067306513,
+    "hw": 69.82231580073032,
+    "hh": 114.48228626054747
+   },
+   {
+    "t": 11010,
+    "k": "cam",
+    "cx": 144.07278873822955,
+    "cy": 259.6106884531722,
+    "hw": 68.18358690534218,
+    "hh": 111.79538840627586
+   },
+   {
+    "t": 11811,
+    "k": "cam",
+    "cx": 144.2653093946939,
+    "cy": 259.42213193071547,
+    "hw": 68.00637947588103,
+    "hh": 111.50483500032804
+   },
+   {
+    "t": 11933,
+    "k": "cam",
+    "cx": 147.2979385068604,
+    "cy": 257.88097403633196,
+    "hw": 64.6529979417549,
+    "hh": 106.0065529635892
+   },
+   {
+    "t": 12066,
+    "k": "cam",
+    "cx": 149.06187647234037,
+    "cy": 257.4402650351314,
+    "hw": 63.10896269548795,
+    "hh": 103.47491700977774
+   },
+   {
+    "t": 12199,
+    "k": "cam",
+    "cx": 151.93560651790804,
+    "cy": 257.305928711975,
+    "hw": 61.79134049432833,
+    "hh": 101.3145131290627
+   },
+   {
+    "t": 12343,
+    "k": "cam",
+    "cx": 154.8805913032517,
+    "cy": 256.865263654084,
+    "hw": 60.45625532320657,
+    "hh": 99.12547655830814
+   },
+   {
+    "t": 12491,
+    "k": "cam",
+    "cx": 156.59937474543491,
+    "cy": 256.06282567112913,
+    "hw": 59.04763712789017,
+    "hh": 96.81587353786033
+   },
+   {
+    "t": 12628,
+    "k": "cam",
+    "cx": 157.64204579091447,
+    "cy": 255.86518603160607,
+    "hw": 58.267177761138456,
+    "hh": 95.5362142825845
+   },
+   {
+    "t": 12752,
+    "k": "cam",
+    "cx": 159.21190472001445,
+    "cy": 254.73480723089543,
+    "hw": 56.44522095060297,
+    "hh": 92.54889169458328
+   },
+   {
+    "t": 12876,
+    "k": "cam",
+    "cx": 159.75885827264824,
+    "cy": 254.28209906913807,
+    "hw": 55.68349010185312,
+    "hh": 91.29994015122642
+   },
+   {
+    "t": 13022,
+    "k": "cam",
+    "cx": 160.81397701998375,
+    "cy": 253.82922513287136,
+    "hw": 54.565040457119395,
+    "hh": 89.46610420740237
+   },
+   {
+    "t": 13158,
+    "k": "cam",
+    "cx": 161.96781060499356,
+    "cy": 252.51169000386008,
+    "hw": 52.7464705668687,
+    "hh": 86.4843348923503
+   },
+   {
+    "t": 13305,
+    "k": "cam",
+    "cx": 163.21241680023874,
+    "cy": 251.94922859203558,
+    "hw": 51.340903400779915,
+    "hh": 84.17973441009418
+   },
+   {
+    "t": 13437,
+    "k": "cam",
+    "cx": 163.86412495818712,
+    "cy": 251.63606036160172,
+    "hw": 50.60089387960638,
+    "hh": 82.96639765855618
+   },
+   {
+    "t": 13578,
+    "k": "cam",
+    "cx": 164.91267128970233,
+    "cy": 250.99513763127703,
+    "hw": 49.36810161900066,
+    "hh": 80.94508291326417
+   },
+   {
+    "t": 13677,
+    "k": "cam",
+    "cx": 165.41468473433926,
+    "cy": 250.43749091041389,
+    "hw": 48.05529502740221,
+    "hh": 78.79257481752816
+   },
+   {
+    "t": 14179,
+    "k": "rate",
+    "rate": 4500
+   },
+   {
+    "t": 16580,
+    "k": "cam",
+    "cx": 165.5310662043108,
+    "cy": 250.46735776916117,
+    "hw": 47.99467954712813,
+    "hh": 78.69318827205232
+   },
+   {
+    "t": 16749,
+    "k": "cam",
+    "cx": 167.89505471775726,
+    "cy": 248.13270996559226,
+    "hw": 45.164094755691856,
+    "hh": 74.05209588401425
+   },
+   {
+    "t": 17730,
+    "k": "cam",
+    "cx": 169.87796648691977,
+    "cy": 246.74215569919744,
+    "hw": 43.21042724054696,
+    "hh": 70.8488173739593
+   },
+   {
+    "t": 18356,
+    "k": "cam",
+    "cx": 171.7236772929754,
+    "cy": 245.99533380569935,
+    "hw": 41.70097356828679,
+    "hh": 68.37388216989211
+   },
+   {
+    "t": 18973,
+    "k": "cam",
+    "cx": 173.19785262960474,
+    "cy": 245.5755099913647,
+    "hw": 40.741167853917595,
+    "hh": 66.80016248891623
+   },
+   {
+    "t": 19611,
+    "k": "cam",
+    "cx": 174.61854334826361,
+    "cy": 245.27937316763737,
+    "hw": 39.776214228104095,
+    "hh": 65.2180021730967
+   },
+   {
+    "t": 20231,
+    "k": "cam",
+    "cx": 175.89309463227292,
+    "cy": 244.9559745730359,
+    "hw": 39.03809678741928,
+    "hh": 64.00776772055369
+   },
+   {
+    "t": 20856,
+    "k": "cam",
+    "cx": 177.3510418967,
+    "cy": 244.8173496648388,
+    "hw": 38.27419689206462,
+    "hh": 62.75525975814264
+   },
+   {
+    "t": 21464,
+    "k": "cam",
+    "cx": 178.6771398114926,
+    "cy": 244.58018594969977,
+    "hw": 37.35955199570254,
+    "hh": 61.25558680041789
+   },
+   {
+    "t": 22081,
+    "k": "cam",
+    "cx": 179.99518079204864,
+    "cy": 244.2957396555337,
+    "hw": 36.35402192555796,
+    "hh": 59.606896406612925
+   },
+   {
+    "t": 22701,
+    "k": "cam",
+    "cx": 181.2591035385367,
+    "cy": 244.2928733225509,
+    "hw": 35.57085800301716,
+    "hh": 58.3228026990205
+   },
+   {
+    "t": 23261,
+    "k": "cam",
+    "cx": 182.57097791398922,
+    "cy": 244.1201091077272,
+    "hw": 34.79744319937677,
+    "hh": 57.054693872593155
+   },
+   {
+    "t": 23912,
+    "k": "cam",
+    "cx": 183.76485360642718,
+    "cy": 244.0078768198458,
+    "hw": 33.99211871643341,
+    "hh": 55.73426519686617
+   },
+   {
+    "t": 24515,
+    "k": "cam",
+    "cx": 184.99895254528732,
+    "cy": 243.66899734332472,
+    "hw": 33.34663619196394,
+    "hh": 54.67591709862504
+   },
+   {
+    "t": 25105,
+    "k": "cam",
+    "cx": 185.8720102377892,
+    "cy": 243.28522653519934,
+    "hw": 32.566667484699515,
+    "hh": 53.39706234000959
+   },
+   {
+    "t": 25730,
+    "k": "cam",
+    "cx": 186.63866629727605,
+    "cy": 242.59673706770178,
+    "hw": 31.694009798920675,
+    "hh": 51.96623258529447
+   },
+   {
+    "t": 26275,
+    "k": "cam",
+    "cx": 187.33469127257797,
+    "cy": 242.3532779322357,
+    "hw": 30.849434339958602,
+    "hh": 50.58144710012845
+   },
+   {
+    "t": 28123,
+    "k": "cam",
+    "cx": 187.3908502534545,
+    "cy": 242.3577355006482,
+    "hw": 30.859821575862348,
+    "hh": 50.59847825271271
+   },
+   {
+    "t": 28298,
+    "k": "cam",
+    "cx": 188.9601163983362,
+    "cy": 240.2728627244573,
+    "hw": 28.886934763912365,
+    "hh": 47.36368733844523
+   },
+   {
+    "t": 29304,
+    "k": "cam",
+    "cx": 190.38061299491093,
+    "cy": 239.170286958438,
+    "hw": 27.670186654824867,
+    "hh": 45.368678955608445
+   },
+   {
+    "t": 29886,
+    "k": "cam",
+    "cx": 191.26697535184044,
+    "cy": 238.3018663014876,
+    "hw": 26.827563881095436,
+    "hh": 43.98709513837934
+   },
+   {
+    "t": 30530,
+    "k": "cam",
+    "cx": 192.08991693428678,
+    "cy": 237.20041643588453,
+    "hw": 25.918190652689894,
+    "hh": 42.49606572954222
+   },
+   {
+    "t": 30965,
+    "k": "cam",
+    "cx": 192.8497296204494,
+    "cy": 236.3912034016338,
+    "hw": 25.16868806438458,
+    "hh": 41.26716392524983
+   },
+   {
+    "t": 41558,
+    "k": "press",
+    "row": 6030,
+    "x": 185,
+    "y": 226,
+    "d": 1
+   },
+   {
+    "t": 41921,
+    "k": "press",
+    "row": 6030,
+    "x": 185,
+    "y": 226,
+    "d": -1
+   },
+   {
+    "t": 47969,
+    "k": "cam",
+    "cx": 192.851053220081,
+    "cy": 236.3442241368924,
+    "hw": 25.220839545942482,
+    "hh": 41.35267270238153
+   },
+   {
+    "t": 47969,
+    "k": "cam",
+    "cx": 192.15952087148136,
+    "cy": 234.62885494969314,
+    "hw": 26.99046759146785,
+    "hh": 44.254195835196455
+   },
+   {
+    "t": 47969,
+    "k": "cam",
+    "cx": 191.84984581732994,
+    "cy": 233.0569711299708,
+    "hw": 28.591761467889302,
+    "hh": 46.87971436527398
+   },
+   {
+    "t": 47969,
+    "k": "cam",
+    "cx": 192.1961144768892,
+    "cy": 231.28082551338008,
+    "hw": 30.24383816628063,
+    "hh": 49.588497586520816
+   },
+   {
+    "t": 47969,
+    "k": "cam",
+    "cx": 192.04745930622352,
+    "cy": 228.91637231362978,
+    "hw": 32.399811158070776,
+    "hh": 53.123480842025316
+   },
+   {
+    "t": 47969,
+    "k": "cam",
+    "cx": 191.7047532460563,
+    "cy": 226.4248803644849,
+    "hw": 34.99752865947892,
+    "hh": 57.38275862749702
+   },
+   {
+    "t": 47969,
+    "k": "cam",
+    "cx": 191.52636742164762,
+    "cy": 224.66632142143808,
+    "hw": 36.832501921094526,
+    "hh": 60.391423290185436
+   },
+   {
+    "t": 47969,
+    "k": "cam",
+    "cx": 191.31288857973686,
+    "cy": 222.7729112532365,
+    "hw": 38.80321505597767,
+    "hh": 63.62265019318588
+   },
+   {
+    "t": 47969,
+    "k": "cam",
+    "cx": 191.0989291859865,
+    "cy": 220.85669960399616,
+    "hw": 40.795434466130004,
+    "hh": 66.88913928326119
+   },
+   {
+    "t": 47969,
+    "k": "cam",
+    "cx": 190.846367842225,
+    "cy": 219.21066149910757,
+    "hw": 42.516389610069346,
+    "hh": 69.71085719923964
+   },
+   {
+    "t": 47969,
+    "k": "cam",
+    "cx": 190.61756389346365,
+    "cy": 217.42481998564924,
+    "hw": 44.37644735012285,
+    "hh": 72.7606509537992
+   },
+   {
+    "t": 47969,
+    "k": "cam",
+    "cx": 190.42147327857234,
+    "cy": 215.9522684583677,
+    "hw": 45.919310509119704,
+    "hh": 75.29036512617391
+   },
+   {
+    "t": 47969,
+    "k": "cam",
+    "cx": 190.02834351251929,
+    "cy": 214.04616222151404,
+    "hw": 47.89410905928552,
+    "hh": 78.52829057070109
+   },
+   {
+    "t": 47969,
+    "k": "cam",
+    "cx": 189.934587331354,
+    "cy": 212.49749145450576,
+    "hw": 49.53212887592993,
+    "hh": 81.21402580304027
+   },
+   {
+    "t": 47969,
+    "k": "cam",
+    "cx": 190.15998842179562,
+    "cy": 211.50125412805681,
+    "hw": 50.62126829679957,
+    "hh": 82.99980402491273
+   },
+   {
+    "t": 47969,
+    "k": "cam",
+    "cx": 190.1448641999113,
+    "cy": 209.8750104751086,
+    "hw": 52.34195180472297,
+    "hh": 85.8210765601876
+   },
+   {
+    "t": 47969,
+    "k": "cam",
+    "cx": 190.08771834400716,
+    "cy": 207.57884693245776,
+    "hw": 54.75927501552588,
+    "hh": 89.78457568836333
+   },
+   {
+    "t": 47969,
+    "k": "cam",
+    "cx": 189.45314282348136,
+    "cy": 204.49303036339268,
+    "hw": 57.95336208684423,
+    "hh": 95.02167483419196
+   },
+   {
+    "t": 47969,
+    "k": "cam",
+    "cx": 191.90542882810902,
+    "cy": 202.49303288301473,
+    "hw": 58.654612355596775,
+    "hh": 96.1714610176914
+   },
+   {
+    "t": 47969,
+    "k": "cam",
+    "cx": 190.8727696741748,
+    "cy": 199.14310265423813,
+    "hw": 63.0510394051157,
+    "hh": 103.37994464122333
+   },
+   {
+    "t": 47969,
+    "k": "cam",
+    "cx": 189.7293305593973,
+    "cy": 196.90419870509643,
+    "hw": 66.03619909995619,
+    "hh": 108.27448162125577
+   },
+   {
+    "t": 47969,
+    "k": "cam",
+    "cx": 187.91838507500387,
+    "cy": 196.63856428035297,
+    "hw": 66.163684375135,
+    "hh": 108.48350943134271
+   },
+   {
+    "t": 47969,
+    "k": "cam",
+    "cx": 185.06531888807882,
+    "cy": 196.40573876950933,
+    "hw": 67.69399208848638,
+    "hh": 110.99263740421904
+   },
+   {
+    "t": 47969,
+    "k": "cam",
+    "cx": 183.0497323430393,
+    "cy": 194.2422161652691,
+    "hw": 72.29688778928006,
+    "hh": 118.53965181075341
+   },
+   {
+    "t": 47969,
+    "k": "cam",
+    "cx": 180.4566782640342,
+    "cy": 189.94874903561836,
+    "hw": 79.48598227738631,
+    "hh": 130.32705765232384
+   },
+   {
+    "t": 47969,
+    "k": "cam",
+    "cx": 177.49784885096346,
+    "cy": 186.14625927072302,
+    "hw": 85.78004692472577,
+    "hh": 140.64695183566127
+   },
+   {
+    "t": 47969,
+    "k": "cam",
+    "cx": 175.58030439693817,
+    "cy": 182.14450147531335,
+    "hw": 91.9853344857349,
+    "hh": 150.82128505193413
+   },
+   {
+    "t": 47969,
+    "k": "cam",
+    "cx": 175.10869591775344,
+    "cy": 180.79336045525386,
+    "hw": 94.64653859295487,
+    "hh": 155.1846569468164
+   },
+   {
+    "t": 47969,
+    "k": "cam",
+    "cx": 174.80099769305306,
+    "cy": 180.738408108021,
+    "hw": 96.75770021510588,
+    "hh": 158.64616644270805
+   },
+   {
+    "t": 47969,
+    "k": "cam",
+    "cx": 176.93442090010666,
+    "cy": 180.5638165985835,
+    "hw": 99.46405727589008,
+    "hh": 163.08357216611876
+   },
+   {
+    "t": 47969,
+    "k": "cam",
+    "cx": 178.82208057561988,
+    "cy": 179.73372935263825,
+    "hw": 103.41910897776047,
+    "hh": 169.5683665461994
+   },
+   {
+    "t": 47969,
+    "k": "cam",
+    "cx": 181.11523198765514,
+    "cy": 179.35730511834535,
+    "hw": 105.8915966845772,
+    "hh": 173.62231465979826
+   },
+   {
+    "t": 47969,
+    "k": "cam",
+    "cx": 182.95636680253105,
+    "cy": 179.3374844035885,
+    "hw": 106.85476599797897,
+    "hh": 175.20154937565806
+   },
+   {
+    "t": 47969,
+    "k": "cam",
+    "cx": 185.08926949933027,
+    "cy": 180.65696075952863,
+    "hw": 106.8718704717857,
+    "hh": 175.2295942670974
+   },
+   {
+    "t": 47969,
+    "k": "cam",
+    "cx": 186.70001071573,
+    "cy": 181.33780730247818,
+    "hw": 106.54140280423522,
+    "hh": 174.68775182485672
+   },
+   {
+    "t": 47969,
+    "k": "cam",
+    "cx": 187.36124879045605,
+    "cy": 182.35869531742662,
+    "hw": 105.51842382692693,
+    "hh": 173.01045179870226
+   },
+   {
+    "t": 47969,
+    "k": "cam",
+    "cx": 188.11968314120273,
+    "cy": 183.26884641401824,
+    "hw": 104.47322804807703,
+    "hh": 171.29672459013898
+   },
+   {
+    "t": 47969,
+    "k": "cam",
+    "cx": 190.35652640382074,
+    "cy": 185.02278363355083,
+    "hw": 102.51614564353174,
+    "hh": 168.08784694832505
+   },
+   {
+    "t": 47969,
+    "k": "cam",
+    "cx": 191.6154614026044,
+    "cy": 185.93632292253815,
+    "hw": 101.22143734480915,
+    "hh": 165.96501323279372
+   },
+   {
+    "t": 47969,
+    "k": "cam",
+    "cx": 193.4451592694387,
+    "cy": 186.21148525971228,
+    "hw": 100.75296004061678,
+    "hh": 165.19688699363857
+   },
+   {
+    "t": 47969,
+    "k": "cam",
+    "cx": 195.04783557081322,
+    "cy": 185.88614628655867,
+    "hw": 99.37240351898642,
+    "hh": 162.93329454335063
+   },
+   {
+    "t": 47969,
+    "k": "cam",
+    "cx": 195.04783557081322,
+    "cy": 185.6968324422097,
+    "hw": 99.37240351898642,
+    "hh": 162.93329454335063
+   },
+   {
+    "t": 47969,
+    "k": "cam",
+    "cx": 193.72263866037045,
+    "cy": 185.6968324422097,
+    "hw": 99.37240351898642,
+    "hh": 162.93329454335063
+   },
+   {
+    "t": 47969,
+    "k": "cam",
+    "cx": 193.7523385469228,
+    "cy": 186.1139434769916,
+    "hw": 100.04648622632227,
+    "hh": 164.03853616387704
+   },
+   {
+    "t": 47969,
+    "k": "cam",
+    "cx": 193.65707733090224,
+    "cy": 188.3775524491132,
+    "hw": 103.70344148369519,
+    "hh": 170.03456470883978
+   },
+   {
+    "t": 47969,
+    "k": "cam",
+    "cx": 192.66895384111703,
+    "cy": 190.32600247581163,
+    "hw": 106.9705033354388,
+    "hh": 175.39131499494692
+   },
+   {
+    "t": 47969,
+    "k": "cam",
+    "cx": 192.6316528419931,
+    "cy": 191.10282501665287,
+    "hw": 108.20933472330604,
+    "hh": 177.42253163317946
+   },
+   {
+    "t": 47969,
+    "k": "cam",
+    "cx": 192.55357279801285,
+    "cy": 191.5973700974754,
+    "hw": 109.00503404201022,
+    "hh": 178.72717866667503
+   },
+   {
+    "t": 47969,
+    "k": "cam",
+    "cx": 193.34121490104945,
+    "cy": 191.89205155461514,
+    "hw": 109.72604660393557,
+    "hh": 179.9093675638088
+   },
+   {
+    "t": 47969,
+    "k": "cam",
+    "cx": 195.01353977046463,
+    "cy": 191.05588074697974,
+    "hw": 109.72604660393557,
+    "hh": 179.9093675638088
+   },
+   {
+    "t": 47969,
+    "k": "cam",
+    "cx": 196.05873234768936,
+    "cy": 190.4287652006449,
+    "hw": 109.72604660393557,
+    "hh": 179.9093675638088
+   },
+   {
+    "t": 47969,
+    "k": "cam",
+    "cx": 199.19432682521915,
+    "cy": 190.21972668519996,
+    "hw": 109.72604660393557,
+    "hh": 179.9093675638088
+   },
+   {
+    "t": 47969,
+    "k": "cam",
+    "cx": 204.0022294263085,
+    "cy": 190.010688169755,
+    "hw": 109.72604660393557,
+    "hh": 179.9093675638088
+   },
+   {
+    "t": 47969,
+    "k": "cam",
+    "cx": 204.4203064571984,
+    "cy": 190.21972668519996,
+    "hw": 109.72604660393557,
+    "hh": 179.9093675638088
+   },
+   {
+    "t": 47969,
+    "k": "cam",
+    "cx": 203.37511387997367,
+    "cy": 190.8468422315348,
+    "hw": 109.72604660393557,
+    "hh": 179.9093675638088
+   },
+   {
+    "t": 47969,
+    "k": "cam",
+    "cx": 203.16607536452872,
+    "cy": 191.26491926242468,
+    "hw": 109.72604660393557,
+    "hh": 179.9093675638088
+   },
+   {
+    "t": 47969,
+    "k": "cam",
+    "cx": 203.16607536452872,
+    "cy": 191.6829962933146,
+    "hw": 109.72604660393557,
+    "hh": 179.9093675638088
+   },
+   {
+    "t": 47969,
+    "k": "cam",
+    "cx": 203.5841523954186,
+    "cy": 192.10109007006008,
+    "hw": 109.72604660393557,
+    "hh": 179.9093675638088
+   },
+   {
+    "t": 47969,
+    "k": "cam",
+    "cx": 203.16607536452872,
+    "cy": 193.9824367090646,
+    "hw": 109.72604660393557,
+    "hh": 179.9093675638088
+   },
+   {
+    "t": 47969,
+    "k": "cam",
+    "cx": 202.74799833363883,
+    "cy": 193.9824367090646,
+    "hw": 109.72604660393557,
+    "hh": 179.9093675638088
+   },
+   {
+    "t": 47969,
+    "k": "cam",
+    "cx": 202.85120133689975,
+    "cy": 193.98204787040257,
+    "hw": 109.72974131165422,
+    "hh": 179.91542549216368
+   },
+   {
+    "t": 47969,
+    "k": "cam",
+    "cx": 202.7986632549448,
+    "cy": 194.25035721320015,
+    "hw": 110.17179087539094,
+    "hh": 180.64022019592983
+   },
+   {
+    "t": 47969,
+    "k": "cam",
+    "cx": 201.35995489163625,
+    "cy": 197.05437113400245,
+    "hw": 114.83679648148154,
+    "hh": 188.28907144182244
+   },
+   {
+    "t": 47969,
+    "k": "cam",
+    "cx": 200.96964724401641,
+    "cy": 199.07729380848062,
+    "hw": 117.84712006376861,
+    "hh": 193.224867714576
+   },
+   {
+    "t": 47969,
+    "k": "cam",
+    "cx": 200.16768040311197,
+    "cy": 199.49152101128718,
+    "hw": 118.53004312371885,
+    "hh": 194.34460418201544
+   },
+   {
+    "t": 47969,
+    "k": "cam",
+    "cx": 199.297283072167,
+    "cy": 200.0165064535125,
+    "hw": 119.3863261685059,
+    "hh": 195.74858569607946
+   },
+   {
+    "t": 47969,
+    "k": "cam",
+    "cx": 198.70417438310875,
+    "cy": 200.44174111231308,
+    "hw": 120.0860494134761,
+    "hh": 196.89586813601537
+   },
+   {
+    "t": 47969,
+    "k": "cam",
+    "cx": 198.70987833632307,
+    "cy": 200.65089810544194,
+    "hw": 120.42663907216742,
+    "hh": 197.45430682938326
+   },
+   {
+    "t": 47969,
+    "k": "cam",
+    "cx": 197.9835388707456,
+    "cy": 202.91847729339622,
+    "hw": 124.18562768730386,
+    "hh": 203.6176316311036
+   },
+   {
+    "t": 47969,
+    "k": "cam",
+    "cx": 199.58014416711202,
+    "cy": 203.82327512875278,
+    "hw": 125.57101412425004,
+    "hh": 205.88914332241723
+   },
+   {
+    "t": 47969,
+    "k": "cam",
+    "cx": 205.80000500853305,
+    "cy": 208.60778789077762,
+    "hw": 125.57101412425004,
+    "hh": 205.88914332241723
+   },
+   {
+    "t": 47969,
+    "k": "cam",
+    "cx": 209.62761905096042,
+    "cy": 209.80391129027447,
+    "hw": 125.57101412425004,
+    "hh": 205.88914332241723
+   },
+   {
+    "t": 47969,
+    "k": "cam",
+    "cx": 210.34529309065852,
+    "cy": 210.0431359701738,
+    "hw": 125.57101412425004,
+    "hh": 205.88914332241723
+   },
+   {
+    "t": 47969,
+    "k": "cam",
+    "cx": 210.10606841075918,
+    "cy": 210.0431359701738,
+    "hw": 125.57101412425004,
+    "hh": 205.88914332241723
+   },
+   {
+    "t": 47969,
+    "k": "cam",
+    "cx": 208.67072033136296,
+    "cy": 210.2823606500732,
+    "hw": 125.57101412425004,
+    "hh": 205.88914332241723
+   },
+   {
+    "t": 47969,
+    "k": "cam",
+    "cx": 206.75690372813054,
+    "cy": 212.19617725330562,
+    "hw": 125.57101412425004,
+    "hh": 205.88914332241723
+   },
+   {
+    "t": 47969,
+    "k": "cam",
+    "cx": 206.75690372813054,
+    "cy": 212.435401933205,
+    "hw": 125.57101412425004,
+    "hh": 205.88914332241723
+   },
+   {
+    "t": 51822,
+    "k": "press",
+    "row": 8190,
+    "x": 120,
+    "y": 88,
+    "d": 1
+   },
+   {
+    "t": 52345,
+    "k": "press",
+    "row": 8190,
+    "x": 120,
+    "y": 88,
+    "d": -1
+   },
+   {
+    "t": 55062,
+    "k": "press",
+    "row": 10371,
+    "x": 120,
+    "y": 74,
+    "d": 1
+   },
+   {
+    "t": 55375,
+    "k": "press",
+    "row": 10371,
+    "x": 120,
+    "y": 74,
+    "d": -1
+   },
+   {
+    "t": 57772,
+    "k": "press",
+    "row": 11765,
+    "x": 162,
+    "y": 74,
+    "d": 1
+   },
+   {
+    "t": 58211,
+    "k": "press",
+    "row": 11765,
+    "x": 162,
+    "y": 74,
+    "d": -1
+   },
+   {
+    "t": 61199,
+    "k": "press",
+    "row": 2146,
+    "x": 225,
+    "y": 18,
+    "d": 1
+   },
+   {
+    "t": 61738,
+    "k": "press",
+    "row": 2146,
+    "x": 225,
+    "y": 18,
+    "d": -1
+   },
+   {
+    "t": 65191,
+    "k": "press",
+    "row": 2560,
+    "x": 232,
+    "y": 74,
+    "d": 1
+   },
+   {
+    "t": 65710,
+    "k": "press",
+    "row": 2560,
+    "x": 232,
+    "y": 74,
+    "d": -1
+   },
+   {
+    "t": 69519,
+    "k": "press",
+    "row": 10092,
+    "x": 232,
+    "y": 46,
+    "d": 1
+   },
+   {
+    "t": 69973,
+    "k": "press",
+    "row": 10092,
+    "x": 232,
+    "y": 46,
+    "d": -1
+   },
+   {
+    "t": 73580,
+    "k": "press",
+    "row": 16865,
+    "x": 190,
+    "y": 46,
+    "d": 1
+   },
+   {
+    "t": 74025,
+    "k": "press",
+    "row": 16865,
+    "x": 190,
+    "y": 46,
+    "d": -1
+   },
+   {
+    "t": 76491,
+    "k": "press",
+    "row": 15614,
+    "x": 211,
+    "y": 32,
+    "d": 1
+   },
+   {
+    "t": 77104,
+    "k": "press",
+    "row": 15614,
+    "x": 211,
+    "y": 32,
+    "d": -1
+   },
+   {
+    "t": 79940,
+    "k": "press",
+    "row": 12874,
+    "x": 232,
+    "y": 60,
+    "d": 1
+   },
+   {
+    "t": 80407,
+    "k": "press",
+    "row": 12874,
+    "x": 232,
+    "y": 60,
+    "d": -1
+   },
+   {
+    "t": 85917,
+    "k": "press",
+    "row": 6030,
+    "x": 185,
+    "y": 226,
+    "d": 1
+   },
+   {
+    "t": 85917,
+    "k": "press",
+    "row": 6030,
+    "x": 185,
+    "y": 226,
+    "d": -1
+   },
+   {
+    "t": 85917,
+    "k": "press",
+    "row": 2146,
+    "x": 225,
+    "y": 18,
+    "d": 1
+   },
+   {
+    "t": 85917,
+    "k": "press",
+    "row": 2146,
+    "x": 225,
+    "y": 18,
+    "d": -1
+   },
+   {
+    "t": 85918,
+    "k": "rate",
+    "rate": 1000
+   },
+   {
+    "t": 86532,
+    "k": "cam",
+    "cx": 206.72190087543976,
+    "cy": 212.5906047028224,
+    "hw": 125.32272746955465,
+    "hh": 205.48204677238826
+   },
+   {
+    "t": 86532,
+    "k": "cam",
+    "cx": 201.82255002088425,
+    "cy": 213.01348768315825,
+    "hw": 112.6417244202649,
+    "hh": 184.68998044644607
+   },
+   {
+    "t": 86795,
+    "k": "cam",
+    "cx": 195.70510403227243,
+    "cy": 214.9561490610316,
+    "hw": 102.67927058633482,
+    "hh": 168.35531038295986
+   },
+   {
+    "t": 86935,
+    "k": "cam",
+    "cx": 191.18122187413655,
+    "cy": 217.9329551286731,
+    "hw": 97.08544668272452,
+    "hh": 159.18354714251015
+   },
+   {
+    "t": 87067,
+    "k": "cam",
+    "cx": 188.06958441866715,
+    "cy": 220.30722039079956,
+    "hw": 93.9701418283955,
+    "hh": 154.07562114446645
+   },
+   {
+    "t": 87200,
+    "k": "cam",
+    "cx": 185.0618345131208,
+    "cy": 222.44129730942913,
+    "hw": 91.11396940559428,
+    "hh": 149.39257468336368
+   },
+   {
+    "t": 87335,
+    "k": "cam",
+    "cx": 181.37285016628485,
+    "cy": 224.35201795152182,
+    "hw": 88.615226561883,
+    "hh": 145.2955780391725
+   },
+   {
+    "t": 87479,
+    "k": "cam",
+    "cx": 177.99524296175278,
+    "cy": 226.33736313003578,
+    "hw": 85.9987939020952,
+    "hh": 141.0056144465278
+   },
+   {
+    "t": 87617,
+    "k": "cam",
+    "cx": 175.98140007999214,
+    "cy": 227.22777633016995,
+    "hw": 84.19630035506346,
+    "hh": 138.05020427618913
+   },
+   {
+    "t": 87765,
+    "k": "cam",
+    "cx": 173.91545126459505,
+    "cy": 228.64424333308764,
+    "hw": 81.9219368002026,
+    "hh": 134.32110511122826
+   },
+   {
+    "t": 87901,
+    "k": "cam",
+    "cx": 172.125237692154,
+    "cy": 230.0626219963566,
+    "hw": 79.69617397707705,
+    "hh": 130.67169283174502
+   },
+   {
+    "t": 88044,
+    "k": "cam",
+    "cx": 170.24528794542374,
+    "cy": 231.33051374685346,
+    "hw": 77.43466102112151,
+    "hh": 126.96366380640393
+   },
+   {
+    "t": 88180,
+    "k": "cam",
+    "cx": 168.19822071195995,
+    "cy": 233.15408778485008,
+    "hw": 74.72653328633287,
+    "hh": 122.52335484488195
+   },
+   {
+    "t": 88323,
+    "k": "cam",
+    "cx": 165.3599290565374,
+    "cy": 235.36990514796207,
+    "hw": 71.68457058167213,
+    "hh": 117.53568233423691
+   },
+   {
+    "t": 88449,
+    "k": "cam",
+    "cx": 163.27903537423595,
+    "cy": 237.01626419917085,
+    "hw": 69.56066822462273,
+    "hh": 114.05328283429596
+   },
+   {
+    "t": 88576,
+    "k": "cam",
+    "cx": 160.99031173985895,
+    "cy": 238.72763472796868,
+    "hw": 68.35691571705483,
+    "hh": 112.07958234072399
+   },
+   {
+    "t": 88714,
+    "k": "cam",
+    "cx": 159.35749945651273,
+    "cy": 240.18981527818903,
+    "hw": 66.75796691874085,
+    "hh": 109.45790885502981
+   },
+   {
+    "t": 88857,
+    "k": "cam",
+    "cx": 157.68708612034683,
+    "cy": 241.55913630566215,
+    "hw": 65.07825296261204,
+    "hh": 106.70381094584297
+   },
+   {
+    "t": 88989,
+    "k": "cam",
+    "cx": 156.26023493256264,
+    "cy": 243.13885006354585,
+    "hw": 63.054069194992294,
+    "hh": 103.38491235488313
+   },
+   {
+    "t": 89130,
+    "k": "cam",
+    "cx": 154.5109949784222,
+    "cy": 245.86604575986905,
+    "hw": 61.46423101496707,
+    "hh": 100.77817684996175
+   },
+   {
+    "t": 89258,
+    "k": "cam",
+    "cx": 148.89040739107915,
+    "cy": 251.72082371498703,
+    "hw": 61.46423101496707,
+    "hh": 100.77817684996175
+   },
+   {
+    "t": 89398,
+    "k": "cam",
+    "cx": 146.08011359740763,
+    "cy": 254.99950762458047,
+    "hw": 61.46423101496707,
+    "hh": 100.77817684996175
+   },
+   {
+    "t": 89897,
+    "k": "cam",
+    "cx": 146.0972465704603,
+    "cy": 255.04548602515683,
+    "hw": 61.35652796319291,
+    "hh": 100.60158443157889
+   },
+   {
+    "t": 89916,
+    "k": "cam",
+    "cx": 145.2722715517607,
+    "cy": 254.73361437700004,
+    "hw": 57.28150987331349,
+    "hh": 93.92009038297265
+   },
+   {
+    "t": 90172,
+    "k": "cam",
+    "cx": 143.39974701776242,
+    "cy": 254.57616643749193,
+    "hw": 53.82060670277481,
+    "hh": 88.2455133806799
+   },
+   {
+    "t": 90316,
+    "k": "cam",
+    "cx": 141.5850401989966,
+    "cy": 254.65040826056102,
+    "hw": 52.02608387115052,
+    "hh": 85.30317217994661
+   },
+   {
+    "t": 90459,
+    "k": "cam",
+    "cx": 140.67140557727532,
+    "cy": 254.97428226446925,
+    "hw": 50.45145754429704,
+    "hh": 82.7213783818333
+   },
+   {
+    "t": 90602,
+    "k": "cam",
+    "cx": 140.13690700429115,
+    "cy": 254.865008795065,
+    "hw": 48.68371744749955,
+    "hh": 79.8229507734826
+   },
+   {
+    "t": 90733,
+    "k": "cam",
+    "cx": 140.2396372436871,
+    "cy": 255.19092884152954,
+    "hw": 48.08191519208994,
+    "hh": 78.83622185614517
+   },
+   {
+    "t": 90876,
+    "k": "cam",
+    "cx": 140.26789291083634,
+    "cy": 255.54503626808665,
+    "hw": 47.438465618031394,
+    "hh": 77.78120703048643
+   },
+   {
+    "t": 91013,
+    "k": "cam",
+    "cx": 140.27397383372048,
+    "cy": 255.98832903951526,
+    "hw": 46.60936708668397,
+    "hh": 76.4217978743249
+   },
+   {
+    "t": 91154,
+    "k": "cam",
+    "cx": 140.13903810703786,
+    "cy": 256.31103859652467,
+    "hw": 45.71064569709324,
+    "hh": 74.94823346713393
+   },
+   {
+    "t": 91301,
+    "k": "cam",
+    "cx": 140.06625362323868,
+    "cy": 256.1237426502493,
+    "hw": 44.92670601618753,
+    "hh": 73.66286780815774
+   },
+   {
+    "t": 91441,
+    "k": "cam",
+    "cx": 140.11843770719264,
+    "cy": 256.32645979027046,
+    "hw": 44.41711812026867,
+    "hh": 72.82733569057531
+   },
+   {
+    "t": 91601,
+    "k": "cam",
+    "cx": 140.17813461924675,
+    "cy": 256.4208858357338,
+    "hw": 44.24864886391767,
+    "hh": 72.55110959565862
+   },
+   {
+    "t": 91722,
+    "k": "cam",
+    "cx": 140.41247874479936,
+    "cy": 256.79154410753983,
+    "hw": 43.58731179967756,
+    "hh": 71.46676602677552
+   },
+   {
+    "t": 91832,
+    "k": "cam",
+    "cx": 140.54152856787766,
+    "cy": 257.06300040553447,
+    "hw": 43.10724407938662,
+    "hh": 70.67963587291972
+   },
+   {
+    "t": 91965,
+    "k": "cam",
+    "cx": 140.67908184560227,
+    "cy": 257.3116917641924,
+    "hw": 42.37924836122522,
+    "hh": 69.48599723107259
+   },
+   {
+    "t": 92136,
+    "k": "cam",
+    "cx": 140.68368584366692,
+    "cy": 257.04097055052773,
+    "hw": 41.162185492018516,
+    "hh": 67.49047276025365
+   },
+   {
+    "t": 92271,
+    "k": "cam",
+    "cx": 140.4362076933981,
+    "cy": 256.81077043304754,
+    "hw": 40.47392548393296,
+    "hh": 66.36198570903336
+   },
+   {
+    "t": 92412,
+    "k": "cam",
+    "cx": 139.77109112439737,
+    "cy": 257.0050845637825,
+    "hw": 39.64275936465077,
+    "hh": 64.99918648780306
+   },
+   {
+    "t": 92535,
+    "k": "cam",
+    "cx": 139.31795184768728,
+    "cy": 257.53375310336276,
+    "hw": 39.64275936465077,
+    "hh": 64.99918648780306
+   },
+   {
+    "t": 92652,
+    "k": "cam",
+    "cx": 138.26062081861187,
+    "cy": 258.7421245079231,
+    "hw": 39.64275936465077,
+    "hh": 64.99918648780306
+   },
+   {
+    "t": 92786,
+    "k": "cam",
+    "cx": 137.0522494140516,
+    "cy": 259.5728858986434,
+    "hw": 39.64275936465077,
+    "hh": 64.99918648780306
+   },
+   {
+    "t": 92935,
+    "k": "cam",
+    "cx": 134.4844480791907,
+    "cy": 260.4791644520636,
+    "hw": 39.64275936465077,
+    "hh": 64.99918648780306
+   },
+   {
+    "t": 93069,
+    "k": "cam",
+    "cx": 132.52083849669506,
+    "cy": 261.7630651194941,
+    "hw": 39.64275936465077,
+    "hh": 64.99918648780306
+   },
+   {
+    "t": 93202,
+    "k": "cam",
+    "cx": 129.95303111174903,
+    "cy": 262.4427800846444,
+    "hw": 39.64275936465077,
+    "hh": 64.99918648780306
+   },
+   {
+    "t": 93342,
+    "k": "cam",
+    "cx": 126.17686442241299,
+    "cy": 262.36726292194453,
+    "hw": 39.64275936465077,
+    "hh": 64.99918648780306
+   },
+   {
+    "t": 94915,
+    "k": "rate",
+    "rate": 240
+   },
+   {
+    "t": 95031,
+    "k": "cam",
+    "cx": 126.25411108271959,
+    "cy": 262.2362946591225,
+    "hw": 39.51032513280285,
+    "hh": 64.78204425373022
+   },
+   {
+    "t": 95065,
+    "k": "cam",
+    "cx": 126.83182949085045,
+    "cy": 257.6230543818973,
+    "hw": 35.42239508206035,
+    "hh": 58.07937945501694
+   },
+   {
+    "t": 95098,
+    "k": "cam",
+    "cx": 127.01844090121654,
+    "cy": 254.960681397536,
+    "hw": 33.7152383982903,
+    "hh": 55.28028581394173
+   },
+   {
+    "t": 95134,
+    "k": "cam",
+    "cx": 127.17058745415089,
+    "cy": 252.60706149082284,
+    "hw": 32.035394348447,
+    "hh": 52.525974600087274
+   },
+   {
+    "t": 95166,
+    "k": "cam",
+    "cx": 126.88203399194397,
+    "cy": 251.44881630759141,
+    "hw": 31.05444943379619,
+    "hh": 50.9175945966886
+   },
+   {
+    "t": 95201,
+    "k": "cam",
+    "cx": 126.62782361397366,
+    "cy": 250.45029987227662,
+    "hw": 30.162218057795492,
+    "hh": 49.45467136610613
+   },
+   {
+    "t": 95234,
+    "k": "cam",
+    "cx": 126.76395963681865,
+    "cy": 249.35459410720446,
+    "hw": 29.213541143196032,
+    "hh": 47.899198723005796
+   },
+   {
+    "t": 95266,
+    "k": "cam",
+    "cx": 126.92100692421833,
+    "cy": 248.3444837779996,
+    "hw": 28.52472951073165,
+    "hh": 46.76980721567688
+   },
+   {
+    "t": 95299,
+    "k": "cam",
+    "cx": 126.994443235888,
+    "cy": 247.86853357248057,
+    "hw": 27.994005506567326,
+    "hh": 45.89961984544576
+   },
+   {
+    "t": 95330,
+    "k": "cam",
+    "cx": 127.43031971236809,
+    "cy": 247.5141532147301,
+    "hw": 27.084986367746964,
+    "hh": 44.40917101009418
+   },
+   {
+    "t": 95363,
+    "k": "cam",
+    "cx": 127.51748638638149,
+    "cy": 247.68453500536157,
+    "hw": 26.603424461832024,
+    "hh": 43.61959095487991
+   },
+   {
+    "t": 95395,
+    "k": "cam",
+    "cx": 127.40148040783208,
+    "cy": 247.5503470465621,
+    "hw": 26.140999739547027,
+    "hh": 42.861388669214215
+   },
+   {
+    "t": 95428,
+    "k": "cam",
+    "cx": 127.22334418842892,
+    "cy": 247.72976840056882,
+    "hw": 25.27664716088497,
+    "hh": 41.444176160496525
+   },
+   {
+    "t": 95462,
+    "k": "cam",
+    "cx": 127.1441117944051,
+    "cy": 247.55705517463142,
+    "hw": 24.585792046965427,
+    "hh": 40.31143411364117
+   },
+   {
+    "t": 95497,
+    "k": "cam",
+    "cx": 127.10046102790076,
+    "cy": 247.5059517208815,
+    "hw": 24.215656584019175,
+    "hh": 39.704551435256136
+   },
+   {
+    "t": 95531,
+    "k": "cam",
+    "cx": 127.22709403414474,
+    "cy": 247.39020229739648,
+    "hw": 23.88480079606042,
+    "hh": 39.16207262180411
+   },
+   {
+    "t": 95563,
+    "k": "cam",
+    "cx": 126.95407718237779,
+    "cy": 247.39020229739648,
+    "hw": 23.88480079606042,
+    "hh": 39.16207262180411
+   },
+   {
+    "t": 95791,
+    "k": "cam",
+    "cx": 126.81756875649432,
+    "cy": 248.34576492376294,
+    "hw": 23.88480079606042,
+    "hh": 39.16207262180411
+   },
+   {
+    "t": 95823,
+    "k": "cam",
+    "cx": 126.54455190472737,
+    "cy": 248.52777615827426,
+    "hw": 23.88480079606042,
+    "hh": 39.16207262180411
+   },
+   {
+    "t": 95851,
+    "k": "cam",
+    "cx": 126.54455190472737,
+    "cy": 248.80079301004122,
+    "hw": 23.88480079606042,
+    "hh": 39.16207262180411
+   },
+   {
+    "t": 95887,
+    "k": "cam",
+    "cx": 126.45354264228958,
+    "cy": 249.02831069836247,
+    "hw": 23.88480079606042,
+    "hh": 39.16207262180411
+   },
+   {
+    "t": 95919,
+    "k": "cam",
+    "cx": 126.45354264228958,
+    "cy": 249.2558247415016,
+    "hw": 23.88480079606042,
+    "hh": 39.16207262180411
+   },
+   {
+    "t": 95951,
+    "k": "cam",
+    "cx": 126.54455190472737,
+    "cy": 249.57434440189638,
+    "hw": 23.88480079606042,
+    "hh": 39.16207262180411
+   },
+   {
+    "t": 95984,
+    "k": "cam",
+    "cx": 126.63555752198302,
+    "cy": 250.07487894198457,
+    "hw": 23.88480079606042,
+    "hh": 39.16207262180411
+   },
+   {
+    "t": 96013,
+    "k": "cam",
+    "cx": 126.62595289514472,
+    "cy": 249.84201163282793,
+    "hw": 23.466441661750164,
+    "hh": 38.47612129485999
+   },
+   {
+    "t": 96044,
+    "k": "cam",
+    "cx": 126.8367453283719,
+    "cy": 249.23201985372012,
+    "hw": 22.786924352892534,
+    "hh": 37.36196897579838
+   },
+   {
+    "t": 96076,
+    "k": "cam",
+    "cx": 126.91077634447451,
+    "cy": 248.89566828369564,
+    "hw": 22.403985877844477,
+    "hh": 36.73409418221883
+   },
+   {
+    "t": 96110,
+    "k": "cam",
+    "cx": 127.3218035905132,
+    "cy": 248.33878284684516,
+    "hw": 21.800594403861492,
+    "hh": 35.74475954529791
+   },
+   {
+    "t": 96143,
+    "k": "cam",
+    "cx": 127.49519895797914,
+    "cy": 248.09175870043208,
+    "hw": 21.532109718341697,
+    "hh": 35.30454583608822
+   },
+   {
+    "t": 96191,
+    "k": "cam",
+    "cx": 127.53621966718381,
+    "cy": 248.17380011884146,
+    "hw": 21.532109718341697,
+    "hh": 35.30454583608822
+   },
+   {
+    "t": 96224,
+    "k": "cam",
+    "cx": 127.90540605002599,
+    "cy": 248.41993094632127,
+    "hw": 21.532109718341697,
+    "hh": 35.30454583608822
+   },
+   {
+    "t": 96251,
+    "k": "cam",
+    "cx": 128.3566371374034,
+    "cy": 248.41993094632127,
+    "hw": 21.532109718341697,
+    "hh": 35.30454583608822
+   },
+   {
+    "t": 96287,
+    "k": "cam",
+    "cx": 128.47969926501747,
+    "cy": 248.41993094632127,
+    "hw": 21.532109718341697,
+    "hh": 35.30454583608822
+   },
+   {
+    "t": 96443,
+    "k": "cam",
+    "cx": 127.98744746843539,
+    "cy": 247.43543392540883,
+    "hw": 21.532109718341697,
+    "hh": 35.30454583608822
+   },
+   {
+    "t": 96468,
+    "k": "cam",
+    "cx": 126.18252969117748,
+    "cy": 245.7535749896391,
+    "hw": 21.532109718341697,
+    "hh": 35.30454583608822
+   },
+   {
+    "t": 96509,
+    "k": "cam",
+    "cx": 125.40313293016258,
+    "cy": 244.93316737779713,
+    "hw": 21.532109718341697,
+    "hh": 35.30454583608822
+   },
+   {
+    "t": 96539,
+    "k": "cam",
+    "cx": 124.50067404153363,
+    "cy": 244.3998882997586,
+    "hw": 21.532109718341697,
+    "hh": 35.30454583608822
+   },
+   {
+    "t": 96573,
+    "k": "cam",
+    "cx": 123.68025657131405,
+    "cy": 243.825598370893,
+    "hw": 21.532109718341697,
+    "hh": 35.30454583608822
+   },
+   {
+    "t": 96606,
+    "k": "cam",
+    "cx": 122.94188051950383,
+    "cy": 243.49742612500378,
+    "hw": 21.532109718341697,
+    "hh": 35.30454583608822
+   },
+   {
+    "t": 96640,
+    "k": "cam",
+    "cx": 122.4496320090476,
+    "cy": 243.29232586510622,
+    "hw": 21.532109718341697,
+    "hh": 35.30454583608822
+   },
+   {
+    "t": 96671,
+    "k": "cam",
+    "cx": 122.03942163087487,
+    "cy": 243.25130186977566,
+    "hw": 21.532109718341697,
+    "hh": 35.30454583608822
+   },
+   {
+    "t": 96704,
+    "k": "cam",
+    "cx": 121.2600215837341,
+    "cy": 243.00517761454756,
+    "hw": 21.532109718341697,
+    "hh": 35.30454583608822
+   },
+   {
+    "t": 96736,
+    "k": "cam",
+    "cx": 120.76777635940374,
+    "cy": 242.88211877305935,
+    "hw": 21.532109718341697,
+    "hh": 35.30454583608822
+   },
+   {
+    "t": 96768,
+    "k": "cam",
+    "cx": 120.19348314441228,
+    "cy": 242.55394652717013,
+    "hw": 21.532109718341697,
+    "hh": 35.30454583608822
+   },
+   {
+    "t": 96796,
+    "k": "cam",
+    "cx": 120.11144172600291,
+    "cy": 242.43088768568194,
+    "hw": 21.532109718341697,
+    "hh": 35.30454583608822
+   },
+   {
+    "t": 96832,
+    "k": "cam",
+    "cx": 119.86531747077478,
+    "cy": 242.30782227194203,
+    "hw": 21.532109718341697,
+    "hh": 35.30454583608822
+   },
+   {
+    "t": 96863,
+    "k": "cam",
+    "cx": 119.29102425578333,
+    "cy": 241.85659118456462,
+    "hw": 21.532109718341697,
+    "hh": 35.30454583608822
+   },
+   {
+    "t": 96896,
+    "k": "cam",
+    "cx": 118.71672775466598,
+    "cy": 241.40536666943893,
+    "hw": 21.532109718341697,
+    "hh": 35.30454583608822
+   },
+   {
+    "t": 96928,
+    "k": "cam",
+    "cx": 118.63468962238248,
+    "cy": 241.28230125569902,
+    "hw": 21.532109718341697,
+    "hh": 35.30454583608822
+   },
+   {
+    "t": 97067,
+    "k": "cam",
+    "cx": 118.62741918470772,
+    "cy": 241.2227496558148,
+    "hw": 21.470058683859225,
+    "hh": 35.202805522680976
+   },
+   {
+    "t": 97071,
+    "k": "cam",
+    "cx": 118.14521842598154,
+    "cy": 239.41503888048825,
+    "hw": 18.91641936621068,
+    "hh": 31.01579934827145
+   },
+   {
+    "t": 97131,
+    "k": "cam",
+    "cx": 117.97008376704225,
+    "cy": 238.84141750904433,
+    "hw": 17.73990802714428,
+    "hh": 29.086764105553666
+   },
+   {
+    "t": 97166,
+    "k": "cam",
+    "cx": 117.6529145303264,
+    "cy": 238.68854761744942,
+    "hw": 17.358159110576793,
+    "hh": 28.460839739612258
+   },
+   {
+    "t": 97197,
+    "k": "cam",
+    "cx": 117.60460774441277,
+    "cy": 238.16552987261278,
+    "hw": 16.808725823417998,
+    "hh": 27.559976195625815
+   },
+   {
+    "t": 97231,
+    "k": "cam",
+    "cx": 117.29443037300908,
+    "cy": 237.91016719373147,
+    "hw": 16.556482791880327,
+    "hh": 27.14639267848584
+   },
+   {
+    "t": 97261,
+    "k": "cam",
+    "cx": 117.25312828933828,
+    "cy": 237.5497338487884,
+    "hw": 16.196997866130832,
+    "hh": 26.556972867583852
+   },
+   {
+    "t": 97295,
+    "k": "cam",
+    "cx": 117.27309154968707,
+    "cy": 237.20497979758372,
+    "hw": 15.85517210679006,
+    "hh": 25.99650743495966
+   },
+   {
+    "t": 97327,
+    "k": "cam",
+    "cx": 117.29404459899038,
+    "cy": 236.99371693361493,
+    "hw": 15.640015384155804,
+    "hh": 25.643731488916938
+   },
+   {
+    "t": 97362,
+    "k": "cam",
+    "cx": 117.33265096717838,
+    "cy": 236.445751109509,
+    "hw": 15.1190100124258,
+    "hh": 24.789479013534944
+   },
+   {
+    "t": 97392,
+    "k": "cam",
+    "cx": 117.28431665445243,
+    "cy": 236.03661536122314,
+    "hw": 14.702834310436991,
+    "hh": 24.107107692799282
+   },
+   {
+    "t": 97426,
+    "k": "cam",
+    "cx": 117.22123896735214,
+    "cy": 235.8251313814306,
+    "hw": 14.482757938721806,
+    "hh": 23.74626537617109
+   },
+   {
+    "t": 97457,
+    "k": "cam",
+    "cx": 117.13689503063529,
+    "cy": 235.6775547797974,
+    "hw": 14.323739401840742,
+    "hh": 23.485534899801515
+   },
+   {
+    "t": 97488,
+    "k": "cam",
+    "cx": 117.09817703254932,
+    "cy": 235.49082582478653,
+    "hw": 14.129317233924372,
+    "hh": 23.166755809942607
+   },
+   {
+    "t": 97521,
+    "k": "cam",
+    "cx": 117.02329578355139,
+    "cy": 235.30888652702146,
+    "hw": 13.93416725891452,
+    "hh": 22.846783390715245
+   },
+   {
+    "t": 97552,
+    "k": "cam",
+    "cx": 117.0624856579391,
+    "cy": 235.15915908649507,
+    "hw": 13.78670945254007,
+    "hh": 22.605008155862095
+   },
+   {
+    "t": 97576,
+    "k": "cam",
+    "cx": 117.03190662643894,
+    "cy": 234.94682178722155,
+    "hw": 13.565442887870917,
+    "hh": 22.242214371298495
+   },
+   {
+    "t": 97651,
+    "k": "cam",
+    "cx": 117.10943698856534,
+    "cy": 234.9209762628875,
+    "hw": 13.565442887870917,
+    "hh": 22.242214371298495
+   },
+   {
+    "t": 97684,
+    "k": "cam",
+    "cx": 117.10943698856534,
+    "cy": 234.71422863055045,
+    "hw": 13.565442887870917,
+    "hh": 22.242214371298495
+   },
+   {
+    "t": 97906,
+    "k": "rate",
+    "rate": 30
+   },
+   {
+    "t": 97940.56600000143,
+    "k": "cam",
+    "cx": 117.11158395232168,
+    "cy": 234.6781635561703,
+    "hw": 13.52456613843955,
+    "hh": 22.175191906114758
+   },
+   {
+    "t": 97944.49300439596,
+    "k": "cam",
+    "cx": 117.09704006117022,
+    "cy": 234.24164840977136,
+    "hw": 12.80311104361487,
+    "hh": 20.992277421789023
+   },
+   {
+    "t": 97948.63000292539,
+    "k": "cam",
+    "cx": 117.06551812320298,
+    "cy": 233.85939812337227,
+    "hw": 12.370883950645496,
+    "hh": 20.283587868607995
+   },
+   {
+    "t": 97952.59599853515,
+    "k": "cam",
+    "cx": 116.92894068203778,
+    "cy": 233.67775611603537,
+    "hw": 12.165354394234036,
+    "hh": 19.946596847295382
+   },
+   {
+    "t": 97956.63099853515,
+    "k": "cam",
+    "cx": 116.8234591478867,
+    "cy": 233.56400782134838,
+    "hw": 12.114841278154156,
+    "hh": 19.863774372150427
+   },
+   {
+    "t": 97960.67799707175,
+    "k": "cam",
+    "cx": 116.75836091007554,
+    "cy": 233.41692704922588,
+    "hw": 12.13165500531229,
+    "hh": 19.891342548650297
+   },
+   {
+    "t": 97964.80600585937,
+    "k": "cam",
+    "cx": 116.77219705565733,
+    "cy": 233.11540373747127,
+    "hw": 12.048058933527429,
+    "hh": 19.75427649304073
+   },
+   {
+    "t": 97969,
+    "k": "cam",
+    "cx": 116.73048322238316,
+    "cy": 233.01444846808639,
+    "hw": 12.064435093901093,
+    "hh": 19.781127224905553
+   },
+   {
+    "t": 97972.9269999957,
+    "k": "cam",
+    "cx": 116.792215366584,
+    "cy": 232.87769969929437,
+    "hw": 11.900179597552894,
+    "hh": 19.511810108491517
+   },
+   {
+    "t": 97976,
+    "k": "cam",
+    "cx": 116.84524821360952,
+    "cy": 232.7577671532715,
+    "hw": 11.75609711099634,
+    "hh": 19.27556912619333
+   },
+   {
+    "t": 97981,
+    "k": "cam",
+    "cx": 116.85015648541007,
+    "cy": 232.66640087823143,
+    "hw": 11.645786373145828,
+    "hh": 19.0947010853186
+   },
+   {
+    "t": 97985,
+    "k": "cam",
+    "cx": 116.85906236935462,
+    "cy": 232.56741737512365,
+    "hw": 11.55274506015451,
+    "hh": 18.942148393449596
+   },
+   {
+    "t": 97988.98600585938,
+    "k": "cam",
+    "cx": 116.86694560368069,
+    "cy": 232.41095080721112,
+    "hw": 11.415448964106737,
+    "hh": 18.717034534220765
+   },
+   {
+    "t": 97992.7239985323,
+    "k": "cam",
+    "cx": 116.83719150595904,
+    "cy": 232.28467017420223,
+    "hw": 11.338947509082885,
+    "hh": 18.591600976583056
+   },
+   {
+    "t": 97996.72600585938,
+    "k": "cam",
+    "cx": 116.83343539754364,
+    "cy": 232.18627015085335,
+    "hw": 11.323792396776094,
+    "hh": 18.566752303411455
+   },
+   {
+    "t": 98000.66499414206,
+    "k": "cam",
+    "cx": 116.85304556358358,
+    "cy": 232.0509057082751,
+    "hw": 11.235558725164982,
+    "hh": 18.422082331707408
+   },
+   {
+    "t": 98004.60999560117,
+    "k": "cam",
+    "cx": 116.8493262660079,
+    "cy": 232.01783828185435,
+    "hw": 11.220628071266532,
+    "hh": 18.397601685741186
+   },
+   {
+    "t": 98008.53100000143,
+    "k": "cam",
+    "cx": 116.88274938015336,
+    "cy": 231.93890120949357,
+    "hw": 11.149165735768234,
+    "hh": 18.280430385197217
+   },
+   {
+    "t": 98012,
+    "k": "cam",
+    "cx": 116.91855078357217,
+    "cy": 231.83845917768735,
+    "hw": 11.050113115704708,
+    "hh": 18.11802141501449
+   },
+   {
+    "t": 98016.2289985323,
+    "k": "cam",
+    "cx": 116.94082196120915,
+    "cy": 231.76181747549055,
+    "hw": 10.980274098829392,
+    "hh": 18.00351174528521
+   },
+   {
+    "t": 98019.7000029254,
+    "k": "cam",
+    "cx": 116.91306559815189,
+    "cy": 231.73969442774424,
+    "hw": 10.950529975071655,
+    "hh": 17.95474259101767
+   },
+   {
+    "t": 98024,
+    "k": "cam",
+    "cx": 116.79452704601056,
+    "cy": 231.68705110941693,
+    "hw": 10.936850997684312,
+    "hh": 17.932314222851275
+   },
+   {
+    "t": 98027.86300292969,
+    "k": "cam",
+    "cx": 116.7528555711519,
+    "cy": 231.64537963455825,
+    "hw": 10.936850997684312,
+    "hh": 17.932314222851275
+   }
+  ],
+  "end": 98584.83499706745,
+  "hash": null
+ },
+ "scriptSmooth": {
+  "camera": 2.4,
+  "rate": 3.7
+ }
+}

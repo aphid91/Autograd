@@ -41,7 +41,8 @@ Each presentation's board is in the picker too, after the bundled saves, as
 `loadBundled()` takes `presentations/<name>.npz`). It loads as a plain board
 to edit: the board only, none of the show's views. **`test`** is one: a
 large, long-running board (3.4k machines, 16.5k belts, 1.6k undergrounds)
-kept as the renderer's profiling load -- see "Profiling a frame".
+kept as the renderer's profiling load -- see "Profiling a frame". **`BottomFeeder`**
+is another, with an interaction script (camera, rate and button presses).
 
 ## Installing it, and offline
 
@@ -1850,7 +1851,10 @@ plays (the audio clock decides each frame's tick), and whenever the worker
 is off. Taking over pauses the worker and bumps the **epoch**, so any delta
 already in flight is dropped; the next time the worker plays, it is sent the
 mirror's whole dynamic state first (`exportFull`/`applyFull`, with
-everything awake). A bake's restore does the same. Every board or state
+everything awake). A bake's restore does the same. **`mirrorMoved()`
+pauses a running worker**, for any caller: the state goes over only at the
+next play, so a worker left ticking would never get it and every delta
+would be dropped (see "Reset while playing froze the preview"). Every board or state
 message bumps the epoch, and a delta carries the epoch it grew from, so a
 delta can never land on the wrong state. A Bake pauses and resets in one
 go, so a board message sent while the clock is paused but the worker is not
@@ -3185,6 +3189,15 @@ them: the panel's **Presentation** folder, and **Export presentation
   washout and the labels are layer view). A view, never an edit: nothing
   is saved and no undo step is made. Long press, selection drags and
   editing keys are all off.
+- **Keys are pressed, not soloed.** A finger on a **button** presses it
+  exactly as in the Hand (`pressHooks`; `pressingButtons()` is simply on
+  while presenting -- there is nothing to inspect first): held, dragged
+  across a row, it clicks. A tap on a **keyboard** gives it the device's
+  keys (`presentKeyRow`, the Hand's `KeyCapture`); a tap anywhere else
+  takes them back. Neither solos, and **neither stops the script**: in the
+  editor any interaction ends a followed script (`scriptCut()`), but here
+  the camera and the rate are the show's and the presses the viewer's own,
+  so the script plays on beside them.
 
 - **The hammer** (bottom right, over the tap-to-begin cover) goes to the
   editor: `#edit=<name>`, which loads that presentation's board, applies
@@ -3220,6 +3233,20 @@ The solo, as a Pixel 7 on `#b=test` with layers and labels switched on in
 the page: a tap on a machine soloed its layer (one active, the title at the
 top, its board label gone), a tap on another layer's machine moved the solo,
 and a tap on bare board put all 23 active layers and the current one back.
+On `#b=BottomFeeder` a touch held on an Event button queued its event and
+left all 53 active layers as they were.
+
+**Reset while playing froze the preview** (fixed in `mirrorMoved()`). A
+preview whose script was recorded in the session restores the script's
+tick-0 snapshot on Reset rather than rebuilding, and the mirror then waits
+to hand the worker that state "the next time it plays" -- which, with the
+worker still ticking, was never: every delta it sent carried the old epoch
+and was dropped, the mirror sat on tick 0, and the camera stopped once the
+glide between deltas ran out, about a second in. Pause, Reset, Play worked
+because the worker was already stopped. `mirrorMoved()` now pauses a
+running worker itself. A bake's Reset had the same hole. Reproduced and
+checked in Chromium (record a script, preview, play, Reset: stuck at tick
+0 before; ticking and the camera following after).
 
 ## Saving
 
@@ -3607,7 +3634,7 @@ nothing at all -- three checks that could not fail.
 | `webtypes.js` | `installWebTypes()`: Pixel and Keyboard into a loaded types.json |
 | `keycapture.js` | the hidden field that takes a keyboard's keys, physical or on-screen |
 | `ascii.js` | what a value means as a character: glyphs, the value box, recents, key codes (pure) |
-| `present.js` | presentation mode: the `#b=` route, its controls, the camera schedule, the tap that solos a layer |
+| `present.js` | presentation mode: the `#b=` route, its controls, the camera schedule, the tap that solos a layer (keys are pressed instead) |
 | `prof.js` | Debug > profile frames: named spans, the per-frame timing tree |
 | `persist.js` | the one switch that stops every localStorage write (presentation mode) |
 | `presentations/` | presentation pairs, `<name>.json` + `<name>.npz`, copied into the site |
