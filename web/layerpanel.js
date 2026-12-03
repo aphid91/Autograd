@@ -15,7 +15,7 @@
 // step -- each colour change is an undo step.
 
 import { icon } from "./icons.js";
-import { LABEL_MAX } from "./layers.js";
+import { labelFromSlider, labelToSlider } from "./layers.js";
 import { persistEnabled } from "./persist.js";
 import { Pane } from "./vendor/tweakpane-4.0.5.min.js";
 
@@ -73,7 +73,8 @@ export class LayerPanel {
     acts.append(this.renameBtn, this.deleteBtn, this.adoptBtn);
 
     this.tint = this.slider("Tint", 0, 1, 0.05, (v) => cb.onTint(v));
-    this.label = this.slider("Label", 0, LABEL_MAX, 0.5, (v) => cb.onLabel(v));
+    this.label = this.slider("Label", 0, 1, 0.001, (v) => cb.onLabel(v),
+                             { from: labelFromSlider, to: labelToSlider });
     // A long press on the word "Label" switches every layer label off or on;
     // off, the slider is dimmed and disabled (each layer keeps its size).
     const lname = this.label.wrap.querySelector(".ly-sname");
@@ -98,15 +99,18 @@ export class LayerPanel {
     return b;
   }
 
-  slider(name, min, max, step, onInput) {
+  // `curve`, if given, maps the input's position to the value ({ from })
+  // and back ({ to }): the label slider is curved (layers.js).
+  slider(name, min, max, step, onInput, curve = null) {
     const wrap = el("div", "ly-slider");
     const span = el("span", "ly-sname");
     span.textContent = name;
     const input = el("input", "", { type: "range", min: String(min), max: String(max), step: String(step) });
     const out = el("span", "ly-sval");
-    input.addEventListener("input", () => { out.textContent = fmt(Number(input.value)); onInput(Number(input.value)); });
+    const value = () => (curve ? curve.from(Number(input.value)) : Number(input.value));
+    input.addEventListener("input", () => { const v = value(); out.textContent = fmt(v); onInput(v); });
     wrap.append(span, input, out);
-    return { wrap, input, out };
+    return { wrap, input, out, pos: (v) => String(curve ? curve.to(v) : v) };
   }
 
   show(on) {
@@ -238,7 +242,7 @@ export class LayerPanel {
     this.label.input.disabled = !m.labelsOn || !m.labelEditable;
     // A slider under the finger is left alone: its own input is the truth.
     for (const [s, v] of [[this.tint, m.tint], [this.label, m.label]]) {
-      if (document.activeElement !== s.input) { s.input.value = String(v); s.out.textContent = fmt(v); }
+      if (document.activeElement !== s.input) { s.input.value = s.pos(v); s.out.textContent = fmt(v); }
     }
   }
 

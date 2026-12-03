@@ -25,7 +25,22 @@ export const PALETTE = [
 ];
 
 // The largest a label may be, in cells of text height.
-export const LABEL_MAX = 6;
+export const LABEL_MAX = 18;
+
+// The label slider is curved: its position p (0..1) gives LABEL_MAX * p^2,
+// so the small sizes, where a step is a large relative change, get most of
+// the travel (half way is 4.5, a third is 2). The value is rounded to a
+// step that grows with it -- 0.05 below 2, 0.1 below 6, 0.5 above -- so the
+// readout stays short. `labelToSlider` is the inverse, for showing a value.
+export const LABEL_CURVE = 2;
+export function labelFromSlider(p) {
+  const v = LABEL_MAX * Math.pow(Math.min(1, Math.max(0, Number(p) || 0)), LABEL_CURVE);
+  const step = v < 2 ? 0.05 : v < 6 ? 0.1 : 0.5;
+  return Math.min(LABEL_MAX, Math.round(v / step) * step);
+}
+export function labelToSlider(v) {
+  return Math.pow(Math.min(1, Math.max(0, (Number(v) || 0) / LABEL_MAX)), 1 / LABEL_CURVE);
+}
 
 function background() {
   return { id: BACKGROUND, name: "Background", colour: null, visible: true, active: true, muted: false, tint: 0, label: 0 };

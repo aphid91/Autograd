@@ -508,8 +508,12 @@ both ticked.
 - **The label slider sets the current layer only**, and is disabled with
   Background current, which never has a label. The label is the layer's
   name at its centre of mass, its height in world cells (zooming like the
-  board's own labels, 0 to 6, 0 off), in its colour over a black box, drawn
-  **last of all** -- over the Source values too. Background is counted in
+  board's own labels, 0 to 18, 0 off), in its colour over a black box, drawn
+  **last of all** -- over the Source values too. **The slider is curved**
+  (`labelFromSlider()` / `labelToSlider()` in layers.js): its position p
+  gives 18·p², so the small sizes, where a step is a large relative change,
+  take most of the travel (half way is 4.5, a third about 2); the value
+  rounds to 0.05 below 2, 0.1 below 6 and 0.5 above. Background is counted in
   `layerStats()` but never given a centre of mass.
 - **A long name wraps** (`wrapLabel()`): into about `sqrt(width / (4 ×
   line height))` lines, so the block comes out roughly four times as wide
@@ -3128,11 +3132,23 @@ them: the panel's **Presentation** folder, and **Export presentation
   good** (until a reload) the moment the camera is not where it last put it
   -- a drag, pinch, wheel or glide, detected as the dry run does -- or the
   rate is changed. 0 ticks, or no end camera: no schedule.
-- **A tap on a machine** (visible, not a belt or underground) pauses if
-  playing and opens a large panel with its name (the mini example board is
-  a later phase). Any tap or drag on the panel only dismisses it, and plays
-  on if it was playing. Long press, selection drags and editing keys are
-  all off.
+- **A tap on an entity solos its layer** (any visible entity: machine,
+  belt or underground; `soloLayer()` in main.js). The layer becomes current
+  and the only active one, so the rest washes out as an isolate does, and
+  its name shows as a **title** at the top of the screen, a fixed screen
+  size (about 1/16 of the width, 22 to 40 px, wrapped as a label is, kept
+  clear of the corner buttons; `drawLayerTitle()` in render.js), in the
+  layer's colour over the label box. The title **takes over** that layer's
+  label: it is not drawn on the board while soloed, whatever its size or
+  the labels' switch. A tap on another layer's entity solos that one
+  instead; a tap on bare board puts every layer's active flag and the
+  current layer back as they were. The sim plays on throughout. Changing
+  view (the **i** button) drops the solo first, so the view starts from
+  its own layers; closing a preview drops it too. Needs View > layers on
+  in the presentation's view -- with layers off, a tap does nothing (the
+  washout and the labels are layer view). A view, never an edit: nothing
+  is saved and no undo step is made. Long press, selection drags and
+  editing keys are all off.
 
 - **The hammer** (bottom right, over the tap-to-begin cover) goes to the
   editor: `#edit=<name>`, which loads that presentation's board, applies
@@ -3162,8 +3178,12 @@ byte-identical; the hammer straight off the cover and Esc likewise; and
 `#b=test`'s hammer opening it in the editor with its settings. The show
 itself, also as a Pixel 7: export, unzip, open; the cover's drag leaves the
 camera; the schedule zooms with the ticks and Reset
-returns it; i cycles; a machine tap pauses and the dismiss resumes; a pan
+returns it; i cycles; a pan
 and a rate change each end the schedule; localStorage byte-identical after.
+The solo, as a Pixel 7 on `#b=test` with layers and labels switched on in
+the page: a tap on a machine soloed its layer (one active, the title at the
+top, its board label gone), a tap on another layer's machine moved the solo,
+and a tap on bare board put all 23 active layers and the current one back.
 
 ## Saving
 
@@ -3551,7 +3571,7 @@ nothing at all -- three checks that could not fail.
 | `webtypes.js` | `installWebTypes()`: Pixel and Keyboard into a loaded types.json |
 | `keycapture.js` | the hidden field that takes a keyboard's keys, physical or on-screen |
 | `ascii.js` | what a value means as a character: glyphs, the value box, recents, key codes (pure) |
-| `present.js` | presentation mode: the `#b=` route, its controls, the camera schedule, the info panel |
+| `present.js` | presentation mode: the `#b=` route, its controls, the camera schedule, the tap that solos a layer |
 | `prof.js` | Debug > profile frames: named spans, the per-frame timing tree |
 | `persist.js` | the one switch that stops every localStorage write (presentation mode) |
 | `presentations/` | presentation pairs, `<name>.json` + `<name>.npz`, copied into the site |

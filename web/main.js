@@ -2316,7 +2316,8 @@ function layerOpts(lv, gTint, bTint, forVideo = false,
     beltTint: lv ? lv.beltTint(bTint, BASE_COLOURS.belt) : bTint,
     underTint: lv ? lv.beltTint(bTint, BASE_COLOURS.under) : null,
     lists: lv?.lists || null, hiddenCells: lv?.hidden || null,
-    layerLabels: layerLabelLook(lv, time.s, time.at, time.rate),
+    layerLabels: layerLabelLook(lv, time.s, time.at, time.rate, forVideo),
+    layerTitle: forVideo ? null : soloTitle(),
   };
 }
 
@@ -2736,8 +2737,18 @@ const ACT_EVERY_MS = 100;
 // with the fade on, its own opacity (down to the min visibility) or -- with
 // "fade to belt colours" -- its text going from belt moving to belt empty,
 // in the layer's hue, fully opaque.
-function layerLabelLook(lv, s, at, rate) {
-  const labels = lv?.labels;
+// A presentation's soloed layer: its name at the top of the screen, at a
+// fixed size (render.js), whatever its label size or the labels' switch.
+function soloTitle() {
+  const l = soloedLayer();
+  return l ? { text: l.name, colour: l.colour || "#e8e8e8", box: view.layerLabelBox ?? 0.82 } : null;
+}
+
+// `forVideo`: a video frame keeps every label; on screen, the soloed layer's
+// label is the title instead (soloTitle()).
+function layerLabelLook(lv, s, at, rate, forVideo = false) {
+  const solo = forVideo ? null : soloedLayer();
+  const labels = solo ? lv?.labels?.filter(l => l.id !== solo.id) : lv?.labels;
   if (!labels?.length) return null;
   const box = view.layerLabelBox ?? 0.82, fadeS = view.layerLabelFade || 0;
   if (!(fadeS > 0) || !s) return labels.map(l => ({ ...l, box }));
@@ -3386,11 +3397,12 @@ function matchRow(e, x, y) {
 
 function onTap(sx, sy) {
   if (!board) return;
-  // Presenting: a tap on a machine shows what it is; nothing else answers.
+  // Presenting: a tap on an entity solos its layer, a tap on bare board
+  // goes back to the view; nothing else answers.
   if (presenting) {
     const [wx, wy] = cam.screenToWorld(sx, sy);
-    const info = board.describe(seeAt(Math.floor(wx), Math.floor(wy)));
-    if (info && info.td.kind === "structure") presenter?.tap(info.td.class || info.td.name);
+    const row = layersOn() ? seeAt(Math.floor(wx), Math.floor(wy)) : -1;
+    presenter?.tap(row >= 0 ? board.layerOf(row) : null);
     return;
   }
   // Set audio region armed: a tap instead of a drag cancels it, and the
@@ -4766,12 +4778,43 @@ async function openForEditing(name) {
   redraw();
 }
 
+// A presentation's solo: a tap on an entity makes its layer the only
+// active one (and current, which is always active), and its name the title
+// at the top of the screen instead of a label on the board; a tap on bare
+// board puts every layer's active flag and the current layer back as they
+// were. Tapping another entity solos its layer instead, from the same saved
+// state. A view, never an edit: nothing here is an undo step or saved.
+let presentSolo = null;   // { board, id, current, active: Map(id -> bool) }
+function soloLayer(id) {
+  if (!board) return;
+  const t = board.layers;
+  if (presentSolo && presentSolo.board !== board) presentSolo = null;
+  if (id == null || !byId(t, id)) {
+    if (!presentSolo) return;
+    for (const l of t.list) if (presentSolo.active.has(l.id)) l.active = presentSolo.active.get(l.id);
+    if (byId(t, presentSolo.current)) t.current = presentSolo.current;
+    presentSolo = null;
+    layersChanged(false);
+    return;
+  }
+  if (presentSolo?.id === id) return;
+  if (!presentSolo) presentSolo = { board, current: t.current, active: new Map(t.list.map(l => [l.id, l.active])) };
+  presentSolo.id = id;
+  setCurrent(t, id);
+  for (const l of t.list) l.active = l.id === id;
+  layersChanged(false);
+}
+// The soloed layer, if a presentation has one on this board.
+const soloedLayer = () => (presentSolo && presentSolo.board === board ? byId(board.layers, presentSolo.id) : null);
+
 // The presentation page's handle on the app: everything present.js needs,
 // and nothing else.
 const presentApi = {
   cam,
   loadBoard: (name, bytes) => show(name, bytes),
-  applyView: (v) => applyViewState(v),
+  // A view's layers start from the view, not from a solo on top of it.
+  applyView: (v) => { soloLayer(null); applyViewState(v); },
+  solo: (id) => soloLayer(id),
   setRate: (r) => shell.setRate(Math.min(RATE_MAX, Math.max(RATE_MIN, r))),
   rate: () => clock.rate,
   setPlaying: (on) => shell.setPaused(!on),

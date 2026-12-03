@@ -11,7 +11,7 @@ import { readNpz } from "../npz.js";
 import {
   F_LAYER, BACKGROUND, defaultLayers, parseLayers, serialiseLayers, addLayer, removeLayer,
   renameLayer, setCurrent, isVisible, isActive, setForActive, layerStats, byId,
-  isolate, isOnlyActive, wrapLabel, LABEL_MAX,
+  isolate, isOnlyActive, wrapLabel, LABEL_MAX, labelFromSlider, labelToSlider,
 } from "../layers.js";
 import { rgbToHsv, hsvRgb, hueLock, fadeLevel, liftValue } from "../layers.js";
 
@@ -228,10 +228,25 @@ test("labels: short names stay one line, long ones wrap into even lines", () => 
   assert.deepEqual(wrapLabel("Supercalifragilisticexpialidocious", m, 1.2), ["Supercalifragilisticexpialidocious"]);
 });
 
-test("the label slider's cap is 6, and a saved value past it is clamped", () => {
-  assert.equal(LABEL_MAX, 6);
-  const t = parseLayers(JSON.stringify({ list: [{ id: 1, name: "x", label: 12 }] }));
-  assert.equal(byId(t, 1).label, 6);
+test("the label slider's cap is 18, and a saved value past it is clamped", () => {
+  assert.equal(LABEL_MAX, 18);
+  const t = parseLayers(JSON.stringify({ list: [{ id: 1, name: "x", label: 30 }] }));
+  assert.equal(byId(t, 1).label, 18);
+});
+
+test("the label slider is curved: most of its travel is the small sizes", () => {
+  assert.equal(labelFromSlider(0), 0);
+  assert.equal(labelFromSlider(1), LABEL_MAX);
+  assert.equal(labelFromSlider(0.5), 4.5);
+  assert.ok(labelFromSlider(1 / 3) < 2.1, "a third of the way is about 2");
+  // Monotonic, and the inverse puts a value back where it came from.
+  let last = -1;
+  for (let i = 0; i <= 1000; i++) {
+    const v = labelFromSlider(i / 1000);
+    assert.ok(v >= last, `monotonic at ${i}`);
+    last = v;
+  }
+  for (const v of [0, 0.5, 1, 2, 4.5, 6, 12, 18]) assert.equal(labelFromSlider(labelToSlider(v)), v);
 });
 
 test("labels: '//' forces a break, a single slash does not", () => {

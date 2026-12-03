@@ -120,7 +120,6 @@ export async function startPresentation(name, api, opts = {}) {
   // ends it on any interaction, the way the schedule ends.
   let scheduled = !rec.script && !!schedulePose(rec, 0);   // aborted for good by a pan, a pinch or a rate change
   let placed = null;                        // where the schedule last put the camera
-  let info = null;                          // the info panel, while open: { wasPlaying }
 
   api.applyView(rec.views[0]);
   api.setRate(rec.rate);
@@ -206,31 +205,6 @@ export async function startPresentation(name, api, opts = {}) {
     toast("drag to pan, pinch to zoom");
   }, { once: true });
 
-  // --- the info panel ----------------------------------------------------------
-  // A tap on a machine pauses and shows its name; any tap or drag anywhere
-  // dismisses it -- and only dismisses it -- and plays on if it was playing.
-  const openInfo = (name) => {
-    const wasPlaying = api.isPlaying();
-    if (wasPlaying) { api.setPlaying(false); syncPlay(); }
-    const catcher = el("div", "pr-catch");
-    const panel = el("div", "pr-info");
-    const title = el("div", "pr-info-title");
-    title.textContent = name;
-    panel.append(title);
-    catcher.append(panel);
-    document.body.append(catcher);
-    info = { wasPlaying, catcher };
-    catcher.addEventListener("pointerdown", (e) => {
-      e.preventDefault();
-      catcher.setPointerCapture?.(e.pointerId);
-      catcher.addEventListener("pointerup", () => {
-        catcher.remove();
-        if (info?.wasPlaying) { api.setPlaying(true); syncPlay(); }
-        info = null;
-      }, { once: true });
-    });
-  };
-
   // --- what main.js calls ------------------------------------------------------
   // Each frame: the schedule places the camera by the tick on screen -- so a
   // pause holds it and a slow device never drifts -- unless the camera is no
@@ -247,14 +221,16 @@ export async function startPresentation(name, api, opts = {}) {
   }
   return {
     frame,
-    tap(entityName) { if (begun && !closed && entityName && !info) openInfo(entityName); },
+    // A tap on the board: the layer of the entity under it, soloed, or null
+    // (bare board) for the view as it was. Not before the cover is tapped.
+    tap(layerId) { if (begun && !closed) api.solo(layerId ?? null); },
     togglePlay() { if (begun && !closed) playBtn.click(); },
     // Everything this page put on the screen, taken off again.
     close() {
       closed = true;
       if (rec.script) api.followScript?.(null);
-      for (const n of [ui, cover, editBtn, info?.catcher, ...document.querySelectorAll(".pr-toast")]) n?.remove();
-      info = null;
+      api.solo?.(null);
+      for (const n of [ui, cover, editBtn, ...document.querySelectorAll(".pr-toast")]) n?.remove();
     },
     get scheduled() { return scheduled; },
     get viewIndex() { return viewIndex; },

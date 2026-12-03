@@ -452,6 +452,7 @@ export function render(ctx, board, cam, dpr, opts = {}) {
   // Layer labels last of all, over the Source values too: they name whole
   // modules, and a value showing through one makes both unreadable.
   if (view.layerLabels?.length) span("layerLabels", () => drawLayerLabels(ctx, view.layerLabels, cam, dpr, view.layerLabelHits, view.layerLabelSel));
+  if (view.layerTitle) drawLayerTitle(ctx, view.layerTitle, cam, dpr);
 }
 
 // --- the board in WebGL2 -----------------------------------------------------
@@ -1187,6 +1188,32 @@ function layerLines(ctx, text) {
   }
   return lines;
 }
+// A presentation's soloed layer, named at the top of the screen: a fixed
+// screen size (about 1/16 of the width, 22 to 40 px), wrapped as a board
+// label is, shrunk if the block would still be wider than the screen.
+function drawLayerTitle(ctx, title, cam, dpr) {
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  const lines = layerLines(ctx, title.text);
+  let px = Math.min(40, Math.max(22, cam.w / 16));
+  ctx.font = LAYER_FONT(px);
+  const w0 = Math.max(...lines.map(t => ctx.measureText(t).width));
+  const room = cam.w - 2 * Math.min(80, cam.w * 0.12);   // clear of the corner buttons
+  if (w0 + px * 0.7 > room) {
+    px *= room / (w0 + px * 0.7);
+    ctx.font = LAYER_FONT(px);
+  }
+  const w = Math.max(...lines.map(t => ctx.measureText(t).width));
+  const lh = px * LAYER_LINE, padX = px * 0.35, padY = px * 0.2;
+  const bw = w + 2 * padX, bh = lh * lines.length + 2 * padY;
+  const cx = cam.w / 2, top = Math.max(12, px * 0.5);
+  ctx.fillStyle = `rgba(0,0,0,${title.box ?? 0.82})`;
+  ctx.fillRect(cx - bw / 2, top, bw, bh);
+  ctx.fillStyle = title.colour;
+  lines.forEach((t, i) => ctx.fillText(t, cx, top + padY + lh * (i + 0.5)));
+}
+
 // `hits`, if given, collects each drawn label's box in CSS px ({ id, x0, y0,
 // x1, y1 }) for main.js to hit-test a tap against; `sel` is the id of the
 // label the Hand has picked up, outlined.
