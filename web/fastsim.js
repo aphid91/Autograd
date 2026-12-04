@@ -374,8 +374,10 @@ export class FastSim {
 
   step() {
     const t = this.tick;
-    if (this.audio) this.audio.pre(t);
+    // A script's presses first, then the tap: a press's click belongs to
+    // the tick it was made before (Sim.step()'s order).
     if (this.beforeStep) this.beforeStep(this);
+    if (this.audio) this.audio.pre(t);
 
     // Structure: the gates whose channels changed, in row order.
     const n = this.gLen, ask = this.gAsk;
@@ -743,7 +745,7 @@ export class FastSim {
   // from, or one rebuilt from the same board the same way (same runs, same
   // gates). Afterwards it reads exactly as if it had ticked itself (but for
   // stats.fired and stats.direct, see the top), and its wake list starts
-  // with everything awake.
+  // with everything awake the next time it steps.
   writeTo(sim) {
     if (sim.order.length !== this.N || sim.gates.length !== this.G) throw new Error("FastSim.writeTo: not the same board");
     const t = this.tick;
@@ -769,7 +771,10 @@ export class FastSim {
     sim.keysVersion = (sim.keysVersion || 0) + 1;
     sim.version++;
     sim.fc = null;
-    if (sim.sleeping) sim.sched = sim.makeSched();
+    // Its wake list is stale: dropped, as a worker's delta drops the
+    // mirror's, and rebuilt with everything awake if it is ever stepped
+    // itself (Sim.step()). Building one here cost a video a few ms a frame.
+    sim.sched = null;
   }
 
   // Gate g's channel block, as the entity row holds it from F_IN_VALUE:

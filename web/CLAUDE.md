@@ -2830,8 +2830,8 @@ knowing: the first click test passed **vacuously**, at exactly 0.000 dB --
 the rig dropped the recorder's config message, so neither synth made a
 sound; the tests now assert that something did.
 
-Not chunked: **bakes and video soundtracks** still record on a copy of the
-Sim, per tick and exact, as before.
+**Bakes and video soundtracks are chunked too** -- they run this same path,
+the FastSim and its tap, offline (see "Baking" and "Video").
 
 ### Baking
 
@@ -2871,6 +2871,36 @@ ticks, so 10000 tps is far slower to bake than 240.
   Leaving the stretch, pausing, or the bake going stale hands back to
   realtime (a small skip, accepted). The meter's last line says which bake
   exists and why it is stale.
+- **It runs the live path** (`FastBake`): a FastSim compiled from the clone,
+  heard by a chunk tap, its chunks fed to the offline synth -- so a bake
+  sounds as live play does, and costs what the fast tick costs. The per-tick
+  bake (Sim and the recorder) is kept as `bakeAudioSim()`, `engine: "sim"`:
+  the reference, and the path for a board the fast tick cannot run.
+  Measured in Node: 0.5 s of `cpu.npz` at 100k tps 1.43 s -> **0.24 s**;
+  0.5 s of BottomFeeder at 300k 3.93 s -> **0.47 s**. Offline the synth
+  places chunk x at `x * C * sr / rate` (the per-tick bake's own sum at one
+  tick a chunk), and under a timeline through each chunk's first tick
+  (`cStart`), since a rate change closes a chunk early.
+  `tests/bake.test.mjs`: **at one tick a chunk the fast bake is the per-tick
+  bake to the bit** (truthiness, detune, a start tick and fade, a voice
+  limit, a moving spatial weighting); above it the clicks within 0.3 dB and
+  the mix within 3 (measured 0.01); under a gliding timeline the right
+  length and as loud, window by window; and at least twice as fast.
+  Mutation-tested 9 ways, 7 caught; the two that pass are below the
+  float32 output's last bit (the gates' gains as float32, the order of a
+  bin's amplitude product) and are documented as not load-bearing.
+- **New spatial weights are rendered up to, then sent.** The synth applies a
+  `space` message the moment it arrives, but a bake rendered only every
+  25 ms of work, so a soundtrack under a moving camera took each new
+  weighting early by however far the bake had got -- the result depended on
+  the machine's speed. Both paths now render what is fed before sending
+  new weights (`Recorder.beforeSpace`, `FastBake.step()`).
+- **And the per-tick bake labelled them 1 tps.** New weights flush what the
+  recorder holds at `lastRate || 1`, and a bake set `lastRate` only at its
+  first periodic flush, 25 ms of work in: a camera-aware soundtrack's first
+  ticks went to the synth as one tick a second each, and played that way.
+  Found by holding the fast bake to it; `rec.lastRate` is now the bake's
+  rate from the start.
 - **A bake is the same to the bit however it is chunked**, which took three
   fixes in the synth, all inaudible but each a real dependence on where a
   render call ended: offline, tick k starts at sample `round(k * sr /
@@ -3181,11 +3211,19 @@ the camera arithmetic, loaded always and tested in node;
   grid, table and lists (an edit stops the recording), so that view is
   exact for every frame. Changing a layer's visibility or sliders mid-render
   does not reach the video.
-- **Sound**: with Audio's switch on, the same ticks are baked
-  (`bakeAudio(..., t0)`: a bake may now start mid-run, at the video's own
-  first tick, so the soundtrack starts and ends with the picture; the start
-  tick still silences what comes before it) and fed to an audio track a
-  second at a time beside the frames. AAC, or Opus where AAC cannot be
+- **One pass, on the fast tick.** The frames and the soundtrack come from
+  one FastSim compiled from the copy: each frame (each motion-blur sample)
+  steps it to its tick and writes its state into the copy (`writeTo()`,
+  which no longer builds the copy a wake list it never uses) for the
+  renderer to read, and with sound the same FastSim is heard by a
+  `FastBake` in lockstep, its samples fed to the audio track as they are
+  rendered and its last ticks after the last frame. The soundtrack used to
+  be a whole separate run of the ticks on Sim, before the first frame. In
+  headless Chromium, 1 s of BottomFeeder at 300k tps with sound, 480x480:
+  **11.7 s -> 2.5 s**. A board the fast tick cannot run takes the old way.
+- **Sound**: with Audio's switch on, the soundtrack starts at the video's own
+  first tick (the start tick still silences what comes before it), and is
+  fed to an audio track a second at a time beside the frames. AAC, or Opus where AAC cannot be
   encoded (Linux Chromium); H.264, then VP9, then AV1 for the picture, each
   asked of the browser rather than assumed.
 - **The camera**: the frame is the largest box of the video's aspect that

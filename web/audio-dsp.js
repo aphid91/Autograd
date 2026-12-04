@@ -669,11 +669,11 @@ export class GatesSynth {
       // A chunk (chunktap.js): its fires in B bins, each played as the
       // per-tick renderer played one tick's -- at the bin's place in the
       // chunk, hashed by the bin's first tick.
-      this.binClicks(b.s0, k, b.B, 0, st * p.g0Gain / n0, 0);
-      this.binClicks(b.s1, k, b.B, 1, st * p.g1Gain / n1, 0);
+      this.binClicks(b.s0, k, b.B, 0, st, p.g0Gain, n0, 0);
+      this.binClicks(b.s1, k, b.B, 1, st, p.g1Gain, n1, 0);
       if (p.truthAudio && b.s0F) {
-        this.binClicks(b.s0F, k, b.B, 0, st * p.g0GainF / n0, 1);
-        this.binClicks(b.s1F, k, b.B, 1, st * p.g1GainF / n1, 1);
+        this.binClicks(b.s0F, k, b.B, 0, st, p.g0GainF, n0, 1);
+        this.binClicks(b.s1F, k, b.B, 1, st, p.g1GainF, n1, 1);
       }
       if (p.truthAudio) this.flips(b, k, k + 1);
     } else {
@@ -743,11 +743,16 @@ export class GatesSynth {
   // played by clicks() as a tick's were: at its offset into the chunk, with
   // the jitter in ticks, and the hash seeded by its first tick, so a chunk
   // of one tick a bin clicks exactly as those ticks did one by one.
-  binClicks(s, k, B, g, unitAmp, half) {
+  //
+  // The amplitude is worked in the per-tick walk's own order (steady x
+  // fires x gain / normalisation). Not load-bearing -- another order differs
+  // only in a double's last bit, which the float32 output rounds away
+  // (mutation-tested) -- but there is no reason for the two to differ.
+  binClicks(s, k, B, g, st, gain, nrm, half) {
     const per = this.per, base = k * B;
     for (let j = 0; j < B; j++) {
       const w = s[base + j];
-      if (w > 0) this.clicks(g, unitAmp * w, w, half, j / B, this.curTick + Math.floor(j * per / B));
+      if (w > 0) this.clicks(g, st * w * gain / nrm, w, half, j / B, this.curTick + Math.floor(j * per / B));
     }
   }
 

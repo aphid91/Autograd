@@ -81,13 +81,19 @@ export class ChunkTap {
   // rate, and the next segment chunks at the new one.
   setRate(rate, first = false) {
     if (!first && rate === this.rate) return;
-    if (!first) {
-      this.close();
-      if (this.fast.tick > this.cs) this.closeChunk(this.fast.tick);
-      this.close();
-    }
+    if (!first) this.flush();
     this.rate = rate;
     this.C = chunkFor(rate);
+    this.start(this.fast.tick);
+  }
+
+  // Close everything heard so far -- the whole chunks, then the partial one
+  // as a batch of its own -- and carry on with a fresh segment from now. A
+  // bake's end (audio-bake.js), and a rate change.
+  flush() {
+    this.close();
+    if (this.fast.tick > this.cs) this.closeChunk(this.fast.tick);
+    this.close();
     this.start(this.fast.tick);
   }
 
