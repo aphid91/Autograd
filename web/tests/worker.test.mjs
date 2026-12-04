@@ -38,12 +38,25 @@ async function loadBoard(path) {
 const stamps = (sim) => sim.order.map(s => `${s.lastPush},${s.lastPop}`).join(" ") + " | " + sim.gates.map(g => sim.fired[g.row]).join(" ");
 const screenLine = (sim) => [...sim.screen.px].map(([r, p]) => `${r}:${p.css}:${p.z}`).join(" ");
 
-// Every tick a recorder has posted, as one list per field.
+// Every tick a recorder has posted, as one list per field. A chunk tap's
+// batches (chunktap.js: the worker ticking a FastSim with a direct line) at
+// one tick a chunk read as the same bit rows: a run is on in a tick iff it
+// is listed in its chunk.
 function heard(log) {
   const bits = [], f0 = [], f1 = [];
   for (const b of log) {
     if (b.type !== "ticks") continue;
     const W = b.words;
+    if (b.di) {
+      assert.equal(b.per, 1, "a chunk of one tick");
+      for (let k = 0; k < b.n; k++) {
+        const row = new Uint32Array(W);
+        for (let e = b.doff[k]; e < b.doff[k + 1]; e++) row[b.di[e] >>> 5] |= 1 << (b.di[e] & 31);
+        bits.push(Array.from(row).join(","));
+        f0.push(b.f0[k]); f1.push(b.f1[k]);
+      }
+      continue;
+    }
     for (let k = 0; k < b.n; k++) {
       bits.push(Array.from(b.bits.subarray(k * W, (k + 1) * W)).join(","));
       f0.push(b.f0[k]); f1.push(b.f1[k]);
@@ -324,10 +337,13 @@ test("a rate change does not relabel the ticks already run", { skip: !existsSync
   let checked = 0;
   for (const b of pair.log) {
     if (b.type !== "ticks") continue;
-    for (let k = 0; k < b.n; k++) {
-      const t = b.tick0 + k;
+    // A chunk tap's batch: chunks of `per` ticks, labelled with the ticks'
+    // own rate (tickRate) beside the chunks' (rate).
+    const per = b.per || 1, label = b.tickRate ?? b.rate;
+    if (b.per) assert.equal(b.rate * b.per, b.tickRate, "a chunk batch plays its chunks at the ticks' rate over its size");
+    for (let t = b.tick0; t < b.tick0 + b.n * per; t++) {
       if (ranAt[t] === undefined) continue;
-      assert.equal(b.rate, ranAt[t], `tick ${t} ran at ${ranAt[t]} tps but was sent as ${b.rate}`);
+      assert.equal(label, ranAt[t], `tick ${t} ran at ${ranAt[t]} tps but was sent as ${label}`);
       checked++;
     }
   }

@@ -35,6 +35,7 @@
 
 import { Sim, Clock } from "./sim.js";
 import { FastSim } from "./fastsim.js";
+import { ChunkTap } from "./chunktap.js";
 import { Board } from "./board.js";
 import { isCut } from "./mblur.js";
 import { InputCursor, applyInput } from "./script.js";
@@ -143,7 +144,7 @@ class AudioTap {
 }
 
 // The buffers an audio batch (a tap's take(), or Recorder.flush()) can carry.
-export const audioBuffers = (a) => [a.bits, a.f0, a.f1, a.f0F, a.f1F, a.to, a.tf, a.ke].filter(Boolean).map(x => x.buffer);
+export const audioBuffers = (a) => [a.bits, a.f0, a.f1, a.f0F, a.f1F, a.to, a.tf, a.ke, a.di, a.dv, a.doff, a.s0, a.s1, a.s0F, a.s1F].filter(Boolean).map(x => x.buffer);
 
 // --- the dynamic state, as messages -------------------------------------------
 
@@ -393,12 +394,13 @@ export class SimHost {
         // and the next tick starts with everything awake.
         this.epoch = m.epoch;
         this.fast = null;            // its state is the one being replaced
+        if (this.tap instanceof ChunkTap) this.tap = null;   // ...and its tap's chunks with it
         if (this.sim) { applyFull(this.sim, m); this.sim.wakeAll(); this.tr?.clear(); this.tap?.take(); this.refresh(); }
         // A script being followed carries on from the new state's tick.
         this.script = this.scriptInputs && this.sim ? new InputCursor(this.scriptInputs, this.sim.tick) : null;
         this.chunks = [];
         return;
-      case "play": this.clock.setRate(m.rate); this.clock.frac = m.frac ?? this.clock.frac; this.clock.paused = false; this.playing = true; this.last = null; this.pulled = this.now(); return;
+      case "play": this.clock.setRate(m.rate); this.tapRate(); this.clock.frac = m.frac ?? this.clock.frac; this.clock.paused = false; this.playing = true; this.last = null; this.pulled = this.now(); return;
       case "pause":
         this.playing = false; this.clock.paused = true; this.reply();
         // The synth's last ticks, then its stop, down the same line, so
@@ -412,6 +414,7 @@ export class SimHost {
         // a loud or quiet blip of the ticks just before it.
         if (m.rate !== this.clock.rate) this.sendAudio();
         this.clock.setRate(m.rate);
+        this.tapRate();
         return;
       case "pull": this.pulled = this.now(); this.reply(); return;
       case "pixels": this.pixelsOn = m.on; this.wire(); return;
@@ -419,7 +422,7 @@ export class SimHost {
       case "truth": this.truthOn = m.on; if (this.sim) this.sim.truthOn = m.on; if (this.fast) this.fast.truthOn = m.on; return;
       case "fast": this.settle(); this.fastWanted = !!m.on; this.refresh(); return;
       case "audio": this.tapCfg = m.cfg; this.wire(); return;
-      case "audioport": this.audioPort?.close?.(); this.audioPort = m.port || null; return;
+      case "audioport": this.audioPort?.close?.(); this.audioPort = m.port || null; this.wire(); return;
       case "blur": this.blurG = m.g > 0 ? m.g : 0; return;
       // A key typed on a keyboard (keyboard.js), while this side ticks. Only
       // onto the board it was typed at: one sent just before an edit or a
@@ -510,50 +513,70 @@ export class SimHost {
     this.fast = null;
   }
 
-  // Tick with a FastSim if one can be used now, else with the Sim.
+  // Tick with a FastSim if one can be used now, else with the Sim; and the
+  // audio tap to match. With audio, the FastSim needs the direct line into
+  // the synth (`audioPort`): its tap sends chunks (chunktap.js), which only
+  // the synth reads -- the main thread's Recorder, which takes the per-tick
+  // tap's ticks when there is no line, does not.
   refresh() {
     const sim = this.sim;
     if (!sim) return;
-    const want = this.fastWanted && this.sleeping && !this.tap && FastSim.supports(sim);
-    if (!want) { this.settle(); return; }
+    const cfg = this.audioCfg;
+    const want = this.fastWanted && this.sleeping && (!cfg || !!this.audioPort) && FastSim.supports(sim);
+    if (!want) {
+      if (this.tap instanceof ChunkTap) { this.sendAudio(); this.tap = null; }
+      this.settle();
+      if (cfg) {
+        AudioTap.config(sim, cfg);
+        if (!this.tap || this.tap.gen !== cfg.gen) {
+          this.tap = new AudioTap(cfg);
+          // As Recorder.configure() does: the wake list hears a sleeping run
+          // still sliding into place only if it was told of it, so a new
+          // recorder starts with everything awake. Without it, runs asleep
+          // when the configuration arrived went unheard while they slid.
+          sim.wakeAll();
+        }
+        sim.audio = this.tap;
+      } else { sim.audio = null; this.tap = null; }
+      return;
+    }
+    if (this.tap instanceof AudioTap) { this.sendAudio(); this.tap = null; }
+    sim.audio = null;
     if (!this.fast) {
-      try { this.fast = new FastSim(sim); } catch (e) { this.fast = null; return; }
+      try { this.fast = new FastSim(sim); } catch (e) { this.fast = null; this.fastWanted = false; this.refresh(); return; }
       // A folded Source compiled with a zone empty refills on the next tick
       // with no event to say so (see fastDelta()): its row goes in the next
       // delta regardless.
       if (this.tr) for (const g of this.fast.srcs) if (this.fast.refilling(g)) this.tr.row(this.fast.gRow[g]);
     }
-    this.fast.tracking = true;
-    this.fast.screen = sim.screen;
-    this.fast.truthOn = sim.truthOn;
+    const fast = this.fast;
+    fast.tracking = true;
+    fast.screen = sim.screen;
+    fast.truthOn = sim.truthOn;
+    if (cfg) {
+      // A new configuration (an edit, a new sound selection) or a new FastSim
+      // is a new tap; new gains alone (the camera moved) are not, or every
+      // pan would restart the chunk.
+      if (!(this.tap instanceof ChunkTap) || this.tap.gen !== cfg.gen || this.tap.fast !== fast) {
+        if (this.tap) this.sendAudio();
+        this.tap = new ChunkTap(cfg, fast, this.clock.rate);
+      } else this.tap.setGains(cfg);
+    } else this.tap = null;
+    fast.audio = this.tap;
   }
 
-  // The tracker, the Pixel log and the audio tap, onto the current Sim (and
-  // its FastSim).
+  // The tracker, the Pixel log and the audio configuration, onto the current
+  // Sim (and its FastSim, refresh()).
   wire() {
     const sim = this.sim;
     if (!sim) return;
-    this.settle();
     if (!this.tr || this.tr.runFlag.length !== sim.order.length || this.tr.rowFlag.length !== sim.board.rows) {
+      this.settle();
       this.tr = new Tracker(sim.board.rows, sim.order.length);
     }
     sim.track = this.tr;
     sim.screen = this.pixelsOn ? new PixelLog(this.tr) : null;
-    if (this.tapCfg && this.tapCfg.runs === sim.order.length && this.tapCfg.gates === sim.gates.length) {
-      AudioTap.config(sim, this.tapCfg);
-      if (!this.tap || this.tap.gen !== this.tapCfg.gen) {
-        this.tap = new AudioTap(this.tapCfg);
-        // As Recorder.configure() does: the wake list hears a sleeping run
-        // still sliding into place only if it was told of it, so a new
-        // recorder starts with everything awake. Without it, runs asleep
-        // when the configuration arrived went unheard while they slid.
-        sim.wakeAll();
-      }
-      sim.audio = this.tap;
-    } else {
-      sim.audio = null;
-      this.tap = null;
-    }
+    this.audioCfg = this.tapCfg && this.tapCfg.runs === sim.order.length && this.tapCfg.gates === sim.gates.length ? this.tapCfg : null;
     this.refresh();
   }
 
@@ -598,7 +621,15 @@ export class SimHost {
     if (!this.audioPort || !this.tap) return;
     const a = this.tap.take();
     if (!a) return;
-    this.audioPort.postMessage({ type: "ticks", ...a, rate: this.clock.rate }, audioBuffers(a));
+    // A chunk tap's batches carry their own rates (chunks a second, and the
+    // ticks' own): a rate change closes its chunk rather than relabelling it.
+    if (Array.isArray(a)) for (const b of a) this.audioPort.postMessage({ type: "ticks", ...b }, audioBuffers(b));
+    else this.audioPort.postMessage({ type: "ticks", ...a, rate: this.clock.rate }, audioBuffers(a));
+  }
+
+  // The chunk tap follows the clock's rate (chunktap.js setRate()).
+  tapRate() {
+    if (this.tap instanceof ChunkTap) this.tap.setRate(this.clock.rate);
   }
 
   // One run of the loop: the ticks the clock says are due, for at most

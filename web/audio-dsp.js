@@ -78,6 +78,22 @@ function hash32(x) {
 }
 const unit = (a, b, c) => hash32(hash32(hash32(a | 0) ^ b) ^ c) / 4294967296;
 
+// A voice's envelope step toward target `tgt`: 1 attacks, 0 releases (as
+// always, to the bit); a fraction f in between is a chunk's run active on f
+// of its ticks (chunktap.js). Switching on and off faster than a sample,
+// the envelope would rise at `atk` a fraction f of the time and fall at
+// `rel` the rest, so on average it heads for atk.f / (atk.f + rel.(1 - f))
+// at rate atk.f + rel.(1 - f) -- which is what it does here, steadily.
+// Returns the coefficient; the target it heads for is left in ET.
+let ET = 0;
+function dutyEnv(tgt, atk, rel) {
+  if (tgt >= 1) { ET = 1; return atk; }
+  if (tgt <= 0) { ET = 0; return rel; }
+  const c = atk * tgt + rel * (1 - tgt);
+  ET = atk * tgt / c;
+  return c;
+}
+
 export class GatesSynth {
   constructor(sampleRate, { offline = false } = {}) {
     this.sr = sampleRate;
@@ -97,7 +113,9 @@ export class GatesSynth {
     // Voices, as parallel arrays; slots 0..nv-1 are live.
     const V = VOICE_LIMIT_MAX;
     this.vSeg = new Int32Array(V);       // candidate, or -1 once orphaned by a reconfig
-    this.vOn = new Uint8Array(V);
+    // A voice's target: 1 on, 0 off -- or, for a chunk of many ticks
+    // (chunktap.js), the fraction of them its run was active (dutyEnv()).
+    this.vOn = new Float32Array(V);
     this.vEnv = new Float64Array(V);
     this.vPhase = new Float64Array(V);
     this.vInc = new Float64Array(V);
@@ -138,7 +156,11 @@ export class GatesSynth {
     this.queue = [];
     this.qi = 0;                         // next tick within queue[0]
     this.queued = 0;                     // ticks waiting
-    this.rate = 1;                       // tick rate of the tick being played
+    this.rate = 1;                       // tick rate of the tick being played (chunks a second, for a chunk)
+    this.tickRate = 1;                   // ...and the sim's own: pitch tracking and steady gates follow it
+    this.per = 1;                        // ticks in the tick being played (a chunk's, chunktap.js)
+    this.cDuty = new Float32Array(0);    // per candidate: its target while on (1, or a chunk's fraction)
+    this.dNow = null; this.dNew = null;  // the duty walk's scratch (dutyWalk())
     this.trackRate = -1;                 // rate the voices' pitches were set for
     this.playing = false;
     this.tickPos = 0;                    // fraction of the current tick elapsed
@@ -183,9 +205,9 @@ export class GatesSynth {
     this.logging = false;                // the walk is logging voice changes
     this.logAt = 0;                      // ...at this offset into the block
     this.lgN = 0;
-    this.lgOff = new Int32Array(1024); this.lgV = new Int32Array(1024); this.lgVal = new Uint8Array(1024);
+    this.lgOff = new Int32Array(1024); this.lgV = new Int32Array(1024); this.lgVal = new Float32Array(1024);
     this.lgNext = new Int32Array(1024);
-    this.vHead = new Int32Array(V); this.vTgt0 = new Uint8Array(V);
+    this.vHead = new Int32Array(V); this.vTgt0 = new Float32Array(V);
     this.segOff = new Int32Array(64); this.segTick = new Float64Array(64); this.segN = 0;
     // Meter, since the last read.
     this.peak = 0; this.clipped = 0; this.ticksPlayed = 0;
@@ -358,6 +380,8 @@ export class GatesSynth {
     this.words = (this.n + 31) >>> 5;
     this.voiceOf = new Int32Array(this.n).fill(-1);
     this.prev = new Uint32Array(this.words);
+    this.cDuty = new Float32Array(this.n);
+    this.dNow = null;
     this.groups = [Number(groups[0]) || 0, Number(groups[1]) || 0];
     this.active = 0; this.refused = 0;
     this.sGain = new Float32Array(this.n).fill(1);
@@ -421,6 +445,7 @@ export class GatesSynth {
     this.nv = 0;
     this.voiceOf?.fill(-1);
     this.prev?.fill(0);
+    this.cDuty?.fill(0);
     this.isRef?.fill(0);
     this.active = 0; this.refused = 0;
   }
@@ -431,6 +456,7 @@ export class GatesSynth {
     this.tickPos = 0;
     for (let v = 0; v < this.nv; v++) { if (this.logging && this.vOn[v]) this.logOn(v, 0); this.vOn[v] = 0; }
     this.prev.fill(0);
+    this.cDuty.fill(0);
     // The flags with the count: left set, a later off() took the count
     // below zero (the meter showed "-1 refused" after an underrun).
     this.isRef.fill(0);
@@ -441,7 +467,7 @@ export class GatesSynth {
 
   pitch(i) {
     const p = this.p;
-    const track = p.beltTrack > 0 ? Math.pow(this.rate / Math.max(p.trackRef, 1e-3), p.beltTrack) : 1;
+    const track = p.beltTrack > 0 ? Math.pow(this.tickRate / Math.max(p.trackRef, 1e-3), p.beltTrack) : 1;
     // The dial is a min-length run's pitch: raising min length transposes
     // everything up, the shortest audible run always at the dial's pitch.
     // The scale (scale.js) decides the rest: maxHz * f(min) / f(length),
@@ -455,7 +481,8 @@ export class GatesSynth {
   on(i) {
     if (this.sGain[i] <= 0) return;
     const v = this.voiceOf[i];
-    if (v >= 0) { if (this.logging && !this.vOn[v]) this.logOn(v, 1); this.vOn[v] = 1; return; }
+    const d = this.cDuty[i];
+    if (v >= 0) { if (this.logging && this.vOn[v] !== d) this.logOn(v, d); this.vOn[v] = d; return; }
     if (this.nv >= Math.min(this.p.voiceLimit, VOICE_LIMIT_MAX)) {
       if (!this.isRef[i]) { this.isRef[i] = 1; this.refused++; }
       return;
@@ -516,13 +543,13 @@ export class GatesSynth {
 
   alloc(i) {
     const v = this.nv++;
-    this.vSeg[v] = i; this.vOn[v] = 1; this.vEnv[v] = 0; this.vPhase[v] = 0;
+    this.vSeg[v] = i; this.vOn[v] = this.cDuty[i]; this.vEnv[v] = 0; this.vPhase[v] = 0;
     this.vInc[v] = this.pitch(i) / this.sr;
     // Allocated mid-block: silent until its offset (target 0, envelope 0),
     // and its phase wound back so it is 0 there, as if it started then.
     if (this.logging) {
       this.vTgt0[v] = 0;
-      this.logOn(v, 1);
+      this.logOn(v, this.cDuty[i]);
       // Under vibrato the pitch moved over those samples: wound back by
       // what they actually advanced.
       let span = this.logAt;
@@ -614,9 +641,11 @@ export class GatesSynth {
     this.curRun = this.runAt(b, k);
     this.curStart = this.abs + (this.logging ? this.logAt : 0);
     this.rate = b.rate;
-    this.curTick = (b.tick0 ?? 0) + k;
-    if (this.rate !== this.trackRate) {
-      this.trackRate = this.rate;
+    this.per = b.per || 1;
+    this.tickRate = b.tickRate || b.rate;
+    this.curTick = (b.tick0 ?? 0) + k * this.per;
+    if (this.tickRate !== this.trackRate) {
+      this.trackRate = this.tickRate;
       for (let v = 0; v < this.nv; v++) if (this.vSeg[v] >= 0) this.vInc[v] = this.pitch(this.vSeg[v]) / this.sr;
     }
     const p = this.p, norm = p.norm;
@@ -634,31 +663,92 @@ export class GatesSynth {
     // adds and a gate's loudness (RMS) grows as the square root of the
     // tick rate. Scaling by sqrt(GATE_REF_RATE / rate) holds it where it
     // is at 30 tps (measured: tests/audio.test.mjs).
-    const st = p.gateSteady ? Math.sqrt(GATE_REF_RATE / Math.max(this.rate, 1e-3)) : 1;
-    this.clicks(0, st * b.f0[k] * p.g0Gain / Math.pow(Math.max(1, this.groups[0]), norm), b.f0[k]);
-    this.clicks(1, st * b.f1[k] * p.g1Gain / Math.pow(Math.max(1, this.groups[1]), norm), b.f1[k]);
+    const st = p.gateSteady ? Math.sqrt(GATE_REF_RATE / Math.max(this.tickRate, 1e-3)) : 1;
+    const n0 = Math.pow(Math.max(1, this.groups[0]), norm), n1 = Math.pow(Math.max(1, this.groups[1]), norm);
+    if (b.B) {
+      // A chunk (chunktap.js): its fires in B bins, each played as the
+      // per-tick renderer played one tick's -- at the bin's place in the
+      // chunk, hashed by the bin's first tick.
+      this.binClicks(b.s0, k, b.B, 0, st * p.g0Gain / n0, 0);
+      this.binClicks(b.s1, k, b.B, 1, st * p.g1Gain / n1, 0);
+      if (p.truthAudio && b.s0F) {
+        this.binClicks(b.s0F, k, b.B, 0, st * p.g0GainF / n0, 1);
+        this.binClicks(b.s1F, k, b.B, 1, st * p.g1GainF / n1, 1);
+      }
+      if (p.truthAudio) this.flips(b, k, k + 1);
+    } else {
+    this.clicks(0, st * b.f0[k] * p.g0Gain / n0, b.f0[k]);
+    this.clicks(1, st * b.f1[k] * p.g1Gain / n1, b.f1[k]);
     if (p.truthAudio && b.f0F) {
-      this.clicks(0, st * b.f0F[k] * p.g0GainF / Math.pow(Math.max(1, this.groups[0]), norm), b.f0F[k], 1);
-      this.clicks(1, st * b.f1F[k] * p.g1GainF / Math.pow(Math.max(1, this.groups[1]), norm), b.f1F[k], 1);
+      this.clicks(0, st * b.f0F[k] * p.g0GainF / n0, b.f0F[k], 1);
+      this.clicks(1, st * b.f1F[k] * p.g1GainF / n1, b.f1F[k], 1);
       this.flips(b, k, k + 1);
     }
-    const W = this.beltsMuted ? 0 : this.words, off = k * this.words, prev = this.prev, bits = b.bits;
-    for (let w = 0; w < W; w++) {
-      const now = bits[off + w];
-      let d = now ^ prev[w];
-      if (!d) continue;
-      prev[w] = now;
-      while (d) {
-        const bit = 31 - Math.clz32(d);
-        d &= ~(1 << bit);
-        const i = (w << 5) | bit;
-        if ((now >>> bit) & 1) { this.active++; this.on(i); } else { this.active--; this.off(i); }
-      }
     }
+    if (b.bits) {
+      const W = this.beltsMuted ? 0 : this.words, off = k * this.words, prev = this.prev, bits = b.bits, cd = this.cDuty;
+      for (let w = 0; w < W; w++) {
+        const now = bits[off + w];
+        let d = now ^ prev[w];
+        if (!d) continue;
+        prev[w] = now;
+        while (d) {
+          const bit = 31 - Math.clz32(d);
+          d &= ~(1 << bit);
+          const i = (w << 5) | bit;
+          if ((now >>> bit) & 1) { this.active++; cd[i] = 1; this.on(i); } else { this.active--; cd[i] = 0; this.off(i); }
+        }
+      }
+    } else if (b.di && !this.beltsMuted) this.dutyWalk(b, k);
     if (++this.qi >= b.n) { this.queue.shift(); this.qi = 0; }
     this.queued--;
     this.ticksPlayed++;
     return true;
+  }
+
+  // A chunk's runs (chunktap.js): each listed one on at its fraction of the
+  // chunk's ticks, every other one off. `prev` keeps the on bits, as the
+  // per-tick walk does, so the two kinds of batch can follow each other --
+  // and the candidates are visited in that walk's order (by word, high bit
+  // first), so at one tick a chunk the voices go to the same runs, freed and
+  // refused alike, and the two render to the bit.
+  dutyWalk(b, k) {
+    const di = b.di, dv = b.dv, per = b.per || 1, prev = this.prev, cd = this.cDuty;
+    if (this.dNow?.length !== this.words) { this.dNow = new Uint32Array(this.words); this.dNew = new Float32Array(this.n); }
+    const now = this.dNow, nd = this.dNew;
+    now.fill(0);
+    for (let e = b.doff[k], end = b.doff[k + 1]; e < end; e++) {
+      const i = di[e];
+      if (i >= this.n) continue;
+      now[i >>> 5] |= 1 << (i & 31);
+      nd[i] = Math.fround(Math.min(1, dv[e] / per));
+    }
+    for (let w = 0; w < this.words; w++) {
+      const nw = now[w], pw = prev[w];
+      let x = nw | pw;
+      if (!x) continue;
+      prev[w] = nw;
+      while (x) {
+        const bit = 31 - Math.clz32(x);
+        x &= ~(1 << bit);
+        const i = (w << 5) | bit, on = (nw >>> bit) & 1, was = (pw >>> bit) & 1;
+        if (on && !was) { this.active++; cd[i] = nd[i]; this.on(i); }
+        else if (!on) { this.active--; cd[i] = 0; this.off(i); }
+        else if (cd[i] !== nd[i]) { cd[i] = nd[i]; this.on(i); }
+      }
+    }
+  }
+
+  // Chunk k's fires for group g in B bins of `s` (chunktap.js), each bin
+  // played by clicks() as a tick's were: at its offset into the chunk, with
+  // the jitter in ticks, and the hash seeded by its first tick, so a chunk
+  // of one tick a bin clicks exactly as those ticks did one by one.
+  binClicks(s, k, B, g, unitAmp, half) {
+    const per = this.per, base = k * B;
+    for (let j = 0; j < B; j++) {
+      const w = s[base + j];
+      if (w > 0) this.clicks(g, unitAmp * w, w, half, j / B, this.curTick + Math.floor(j * per / B));
+    }
   }
 
   // A group's fires in the tick being applied: `amp` in all, from `count`
@@ -672,7 +762,11 @@ export class GatesSynth {
   // times are a hash of (tick, group, fire), so a bake renders the same.
   // Many fires add in power rather than amplitude, so a busy tick is
   // denser but quieter than at 0 -- deliberately.
-  clicks(g, amp, count, half = 0) {
+  //
+  // In a chunk (per > 1) `o0` is where in it these fires' tick (or bin)
+  // starts, as a fraction of the chunk, `seed` that tick, and the jitter is
+  // in the sim's ticks, so per chunk J / per.
+  clicks(g, amp, count, half = 0, o0 = 0, seed = this.curTick) {
     if (!(amp > 0)) return;
     const p = this.p, J = p.clickJitter || 0, spread = ((half ? p.clickDetuneF : p.clickDetune) || 0) > 0;
     // This half's resonators, and its own salt for the hash (the truthy
@@ -681,13 +775,15 @@ export class GatesSynth {
     // In a block walk the tick starts logAt samples into the block, so
     // "now" is an event there rather than the block's first sample.
     const at = this.logging ? this.logAt : 0;
-    if (J <= 0 && !spread) {
+    const per = this.per;
+    if (J <= 0 && !spread && o0 === 0) {
       if (at > 0 && this.evRoom()) { const e = this.evN++; this.evAt[e] = this.abs + at; this.evR[e] = base; this.evA[e] = amp; }
       else this.imp[base] += amp;
       return;
     }
-    const n = Math.max(1, Math.min(MAX_EVENTS, Math.ceil(count - 1e-6))), a = amp / n;
-    const t = this.curTick, sr = this.sr;
+    const n = J <= 0 && !spread ? 1 : Math.max(1, Math.min(MAX_EVENTS, Math.ceil(count - 1e-6))), a = amp / n;
+    const span = J / per;
+    const t = seed, sr = this.sr;
     // Where tick k (the one being applied) starts, and where an offset of
     // o ticks lands: exact sample arithmetic offline, the playback speed
     // realtime (tickPos is how far past the tick's start playback already is).
@@ -700,7 +796,7 @@ export class GatesSynth {
     const tps = this.tps > 0 ? this.tps : rate / sr;
     for (let j = 0; j < n; j++) {
       const r = base + (spread ? Math.min(NR - 1, Math.floor(unit(t, salt + 1, j) * NR)) : 0);
-      const o = J > 0 ? unit(t, salt, j) * J : 0;
+      const o = o0 + (span > 0 ? unit(t, salt, j) * span : 0);
       const d0 = exact ? startOf(k + o) - k0 : Math.round((o - this.tickPos) / tps);
       const d = Math.max(0, d0) + at;
       if (d <= 0) { this.imp[r] += a; continue; }
@@ -918,10 +1014,10 @@ export class GatesSynth {
       const g = amp * this.vGain[v] * (this.spaced ? this.vS[v] : 1), a = this.vLpA[v];
       let y = this.vLpY[v], tgt = this.vTgt0[v], s = 0, k = head[v];
       for (;;) {
-        const e = k >= 0 ? off[k] : n, coef = tgt ? atk : rel;
+        const e = k >= 0 ? off[k] : n, coef = dutyEnv(tgt, atk, rel), et = ET;
         if (a >= 1) {
           for (; s < e; s++) {
-            env += (tgt - env) * coef;
+            env += (et - env) * coef;
             const fi = ph * TABLE, j = fi | 0;
             out[s] += g * env * (T[j] + (T[j + 1] - T[j]) * (fi - j));
             ph += inc;
@@ -929,7 +1025,7 @@ export class GatesSynth {
           }
         } else {
           for (; s < e; s++) {
-            env += (tgt - env) * coef;
+            env += (et - env) * coef;
             const fi = ph * TABLE, j = fi | 0;
             y += a * ((T[j] + (T[j + 1] - T[j]) * (fi - j)) - y);
             out[s] += g * env * y;
@@ -979,13 +1075,13 @@ export class GatesSynth {
     const inc = this.vInc[v], incF = Math.min(inc * this.trF, 0.45);
     // The envelope runs at the pace of the half it is heading for (the two
     // are the same unless advanced audio gives the falsy half its own).
-    const coef = tgt ? (ft ? this.vAtkF[v] : this.vAtk[v]) : (ft ? this.vRelF[v] : this.vRel[v]);
+    const coef = dutyEnv(tgt, ft ? this.vAtkF[v] : this.vAtk[v], ft ? this.vRelF[v] : this.vRel[v]), et = ET;
     const aT = this.vLpA[v], aF = this.vLpAF[v];
     const L = this.lfoOn, lo = this.lfoOff, GT = this.lfGT, PT = this.lfPT, GF = this.lfGF, PF = this.lfPF;
     let env = this.vEnv[v], ph = this.vPhase[v], phF = this.vPhF[v], x = this.vX[v], yT = this.vLpY[v], yF = this.vLpYF[v];
     for (; s < e; s++) {
       if (x !== ft) x = ft > x ? Math.min(ft, x + xs) : Math.max(ft, x - xs);
-      env += (tgt - env) * coef;
+      env += (et - env) * coef;
       let o = 0, gt = gT, gf = gF, iT = inc, iF = incF;
       if (L) { const q = s - lo; gt *= GT[q]; gf *= GF[q]; iT *= PT[q]; iF *= PF[q]; }
       if (x < 1) {
@@ -1012,7 +1108,7 @@ export class GatesSynth {
     if (this.lgN >= this.lgOff.length) {
       const m = this.lgOff.length * 2, grow = (a, T) => { const b = new T(m); b.set(a); return b; };
       this.lgOff = grow(this.lgOff, Int32Array); this.lgV = grow(this.lgV, Int32Array);
-      this.lgVal = grow(this.lgVal, Uint8Array); this.lgNext = new Int32Array(m);
+      this.lgVal = grow(this.lgVal, Float32Array); this.lgNext = new Int32Array(m);
     }
     const k = this.lgN++;
     this.lgOff[k] = this.logAt; this.lgV[k] = v; this.lgVal[k] = on;
@@ -1136,11 +1232,11 @@ export class GatesSynth {
     } else for (let v = 0; v < this.nv; v++) {
       let env = this.vEnv[v], ph = this.vPhase[v];
       if (this.spaced && this.vSeg[v] >= 0) this.vS[v] += (this.sGain[this.vSeg[v]] - this.vS[v]) * glide;
-      const inc = this.vInc[v], tgt = this.vOn[v], coef = tgt ? this.vAtk[v] : this.vRel[v];
+      const inc = this.vInc[v], coef = dutyEnv(this.vOn[v], this.vAtk[v], this.vRel[v]), et = ET;
       const g = amp * this.vGain[v] * (this.spaced ? this.vS[v] : 1), a = this.vLpA[v];
       if (a >= 1) {
         for (let s = at; s < end; s++) {
-          env += (tgt - env) * coef;
+          env += (et - env) * coef;
           const fi = ph * TABLE, j = fi | 0;
           out[s] += g * env * (T[j] + (T[j + 1] - T[j]) * (fi - j));
           ph += inc;
@@ -1151,7 +1247,7 @@ export class GatesSynth {
         // has lost its upper harmonics.
         let y = this.vLpY[v];
         for (let s = at; s < end; s++) {
-          env += (tgt - env) * coef;
+          env += (et - env) * coef;
           const fi = ph * TABLE, j = fi | 0;
           y += a * ((T[j] + (T[j + 1] - T[j]) * (fi - j)) - y);
           out[s] += g * env * y;

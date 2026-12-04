@@ -2016,10 +2016,12 @@ Two things make it fast, and neither changes a tick:
   lane, a desktop-only case) makes the board unsupported
   (`FastSim.supports()`), and the worker ticks Sim.
 
-**When the worker ticks Sim instead**: while audio records (the tap hears
-Sim's ticks -- with sound on, every tick goes through Sim as before), with
-the wake list switched off (a comparison of the full scan), with Debug >
-fast tick off, and on an unsupported board. Each switch goes through
+**When the worker ticks Sim instead**: while audio records with no direct
+line into the synth (the main thread's Recorder takes the per-tick tap's
+ticks then; in the app the line is always there, so sound is heard in
+chunks -- see "Chunked audio" under Audio), with the wake list switched off
+(a comparison of the full scan), with Debug > fast tick off, and on an
+unsupported board. Each switch goes through
 `settle()`, which writes the FastSim's state into the Sim (`writeTo()`) and
 hands its untaken changes to the tracker; switching back compiles a new
 FastSim from the Sim's state as it stands (`restoreFolds()` reads the fold's
@@ -2721,6 +2723,115 @@ for unjittered clicks, a start tick and a click burst were added. The
 direct line is mutation-tested in `tests/worker.test.mjs`: the new tap's
 wake, audio left in the deltas, no send on a request, the stop before the
 last ticks, the synth ignoring the generation.
+
+### Chunked audio
+
+With the worker ticking a FastSim (see "The fast tick"), audio comes from
+[chunktap.js](chunktap.js) in **chunks** of ticks, not ticks: about half a
+millisecond of playback each (`CHUNK_HZ` = 2000 a second, so C = rate / 2000
+ticks, at least 1). The per-tick tap wrote a row of bits a tick, one per
+candidate run -- at 600k tps over a hundred words of mostly zeroes a tick,
+written, shipped and walked, for a synth that plays one sample every ten
+ticks. That was what audio cost: with sound on, BottomFeeder ran at
+**111k tps** in Node (the old Sim and recorder) and now runs at **459k**
+(584k with sound off); in headless Chromium with sound on, 110-150k before
+and **450-530k** now. Per chunk the tap sends:
+
+- **each run's active ticks**: for every candidate active in the chunk, on
+  how many of its ticks (`di`, `dv`, `doff`);
+- **the fires in bins**: per group (and falsy half), the fires' summed gains
+  in B bins through the chunk (`s0`, `s1`, `s0F`, `s1F`) -- one bin a tick
+  while a chunk is at most `BINS` (32) ticks, else 32 of them;
+- the truthiness flips and a script's presses, by chunk.
+
+The synth takes a chunk as one of its ticks at the chunk rate, so its clock,
+latency, queue, skipping and start tick needed nothing new; a batch carries
+`per` (ticks a chunk) and `tickRate` (the sim's own rate, which pitch
+tracking and steady gates follow, where everything about playback follows
+`rate`, the chunks').
+
+**Which ticks a run is active on is worked out from events, exactly.** The
+recorder's rule is "it pushed or popped, or its newest item moved", asked
+every tick. Between events the newest item moves on every step until it
+rests and never after -- both terms of the closed form only grow, and the
+position is their min -- so a run is active on `[t, until)` from an event at
+step t, `until` the first step that leaves it still (`FastSim.restStep()`:
+the later of its entry plus its packed place over the speed, and the last
+pop plus spacing over speed). Its activity is a union of those intervals and
+a chunk's count is their overlap with it: O(1) per push or pop, O(runs
+active) per chunk, one comparison per tick. (`Sim.restTick()`, the
+afterglow's version, is a tick later in its first term; the bits say
+`restStep()`'s.)
+
+**The drone plays a run's fraction of the chunk.** A voice's target is now a
+number: 1 attacks and 0 releases exactly as before, and a fraction f heads
+for atk.f / (atk.f + rel.(1 - f)) at rate atk.f + rel.(1 - f) (`dutyEnv()`):
+what an envelope switched on and off faster than it can follow does on
+average. Measured against the true on/off signal stepped 64 times a sample,
+it is within 0.3% on periodic, bursty and random patterns, with attack
+faster or slower than release. **The per-tick renderer is not**: it samples
+a tick's state at sample boundaries, so a run on one tick in ten read 0.42
+at 20k tps and 0.62 at 400k where the true envelope is 0.47. That aliasing
+is why real boards' drones come out 0.5-2 dB louder in chunks than in
+ticks: the chunks are the faithful ones.
+
+**The clicks keep their timing.** The first version scattered a chunk's fires
+at random through it, and it was wrong two ways at once. Loudness: the
+per-tick renderer played a tick's fires at one sample, where they add in
+amplitude, and how much that adds depends on how the fires bunch from tick to
+tick -- several dB, and different at every rate (-2 dB at 100k, -7 dB at
+400k). Worse, timing: at these rates the clicks *are* the machine's fire
+density at audio rate, so a loop that fires every half millisecond rings as a
+2 kHz tone, and scattering destroyed it. Two corrections from expected-power
+arguments overshot and undershot in turn, because the resonators reject the
+DC that most of the collision power is. Binned, the synth plays each bin
+exactly as it played a tick (`binClicks()` -> `clicks()` at the bin's place,
+its jitter in ticks, its hash seeded by the bin's first tick): **within 0.04
+dB of the per-tick clicks from 10k to 400k tps**, and at a tick a bin the same
+impulses, correlation 1.0000 offline.
+
+Details that are load-bearing:
+
+- **A chunk closes at the end of its last tick's step** (`post()`), not at the
+  start of the next one: otherwise a batch taken between frames lacked the
+  last tick, so at one tick a chunk it ran a tick behind the recorder's.
+- **A rate change closes the open segment**: its whole chunks as one batch,
+  the partial chunk as a batch of its own whose `per` is its own length
+  (`setRate()`), its bins re-laid for that length. A batch plays at one
+  rate. The worker calls it on `rate` and `play`, after sending what ran.
+- **The duty walk visits candidates in the bit walk's order** (`dutyWalk()`:
+  by word, high bit first, on and off interleaved). The first version turned
+  all the chunk's runs on, then the rest off, which under the voice limit gave
+  the voices to different runs.
+- **Chunks need the direct line.** The main thread's Recorder, which takes the
+  per-tick tap's ticks when there is no line (the tests' default), does not
+  read chunks, so without one the worker ticks Sim. New gains alone (the
+  camera moving under camera-aware audio) update the tap in place
+  (`setGains()`): a FastSim compile is ~10 ms, too much for every pan.
+
+`tests/chunk.test.mjs`: **at one tick a chunk the tap's counts are the
+recorder's bits, tick for tick**, and its fires, bins and flips, on five
+saves and two other belt constants; at any chunk size each count is the
+number of that chunk's ticks the recorder set the bit on, and each bin its
+ticks' fires; a tap started mid-run; the partial chunk at a rate change.
+Then the synth: **at one tick a chunk it renders chunks to the bit as it
+renders ticks** (voice limit, detune, jitter 0 and 2, truthiness); the clicks'
+loudness against the ticks' at 10k-400k tps (steady gates and jitter 0
+among them) and their correlation at a tick a bin; the drone against the
+ideal envelope; pitch tracking by the ticks' rate; and the worker choosing
+chunks only with a line. worker.test.mjs's direct-line tests now read chunks
+(at 30 tps, one tick each, still compared bit for bit with the reference)
+and check a chunk batch's two rates agree. **Mutation-tested, 22 ways**,
+every one caught; two passed at first -- a change of fraction never applied
+(no fixture changed a run's fraction while it stayed on) and pitch tracking
+by the chunks' rate (the test's pitch hit the synth's ceiling either way) --
+hence the "90% then 10%" pattern and the gentler tracking. One trap worth
+knowing: the first click test passed **vacuously**, at exactly 0.000 dB --
+the rig dropped the recorder's config message, so neither synth made a
+sound; the tests now assert that something did.
+
+Not chunked: **bakes and video soundtracks** still record on a copy of the
+Sim, per tick and exact, as before.
 
 ### Baking
 
@@ -3743,6 +3854,7 @@ nothing at all -- three checks that could not fail.
 | `simhost.js` | the sim on a worker: the deltas, the board and state messages, the epoch, `SimHost` and its loop's slices, motion blur's grid-tick slices; pure, no DOM |
 | `simworker.js` | the worker itself: a `SimHost` and the loop that runs it |
 | `fastsim.js` | the fast tick: `Sim`'s step compiled into typed arrays, Sources folded exactly; what the worker ticks with (see "The fast tick") |
+| `chunktap.js` | the fast tick's audio: run activity and binned fires per chunk of ticks, for the synth (see "Chunked audio") |
 | `flow.js` | where items are drawn: belt paths, the machines' internal links and wait points, the tick animated from the forecast |
 | `ui.js` | the shell's state and DOM: modes, sim and turn buttons, thumb pads, swatches, long press, picker |
 | `tools.js` | the tool catalog (from `types.json`) and the swatch drawings |

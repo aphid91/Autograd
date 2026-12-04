@@ -100,6 +100,11 @@ export class FastSim {
     // when the changes are taken (`tailSent`), not recorded per push.
     this.tracking = false;
     this.keysChanged = false;
+    // chunktap.js's ChunkTap while audio is heard (simhost.js), else null:
+    // told of every push and pop of a candidate run (with when its newest
+    // item will rest), every fire, every truthiness flip and a script's
+    // presses (`key()`, through script.js applyInput()).
+    this.audio = null;
     this.truthOn = sim.truthOn;
     const st = sim.stats;
     this.stats = { fired: st.fired, pushed: st.pushed, popped: st.popped, direct: st.direct, destroyed: st.destroyed };
@@ -369,6 +374,7 @@ export class FastSim {
 
   step() {
     const t = this.tick;
+    if (this.audio) this.audio.pre(t);
     if (this.beforeStep) this.beforeStep(this);
 
     // Structure: the gates whose channels changed, in row order.
@@ -439,6 +445,7 @@ export class FastSim {
       }
     }
     this.tick = t + 1;
+    if (this.audio) this.audio.post(t + 1);
   }
 
   // One awake run's tick (Sim.tickSegment()), and whether it may sleep
@@ -474,13 +481,24 @@ export class FastSim {
         const slot = this.base[i] + (tl & this.mask[i]);
         this.enter[slot] = t; this.payload[slot] = val;
         this.tail[i] = tl + 1;
-        if (this.truthOn) this.runTruth[i] = val > 0 ? 1 : 0;
+        if (this.truthOn) {
+          const tb = val > 0 ? 1 : 0;
+          if (tb !== this.runTruth[i]) {
+            this.runTruth[i] = tb;
+            const A = this.audio;
+            if (A && A.truth && A.aIdx[i] >= 0) A.flip(A.aIdx[i], tb);
+          }
+        }
         this.stats.pushed++;
         if (f >= 0) this.emptied(f);
         else this.clearOut(this.srcLane[i]);
         this.lastPush[i] = t + 1;
         pushed = true;
       }
+    }
+    if (this.audio && (pushed || h !== h0) && this.audio.aIdx[i] >= 0) {
+      const u = this.restStep(i);
+      this.audio.event(i, t, u > t + 1 ? u : t + 1);
     }
     if (this.tracking && (pushed || h !== h0 || a !== a0) && !this.rSeen[i]) { this.rSeen[i] = 1; this.rTrack[this.rtLen++] = i; }
     if (pushed || h !== h0 || a < L) { this.wake(i); return; }
@@ -589,6 +607,11 @@ export class FastSim {
   }
 
   didFire(g) {
+    const A = this.audio;
+    if (A) {
+      const gr = A.agroup[g];
+      if (gr < 2) A.fires[A.truth && this.truthOn && !this.truth[g] ? gr + 3 : gr] += A.again[g];
+    }
     this.stats.fired++;
     this.fired[g] = this.tick + 1;
     this.mark(g);
@@ -628,6 +651,23 @@ export class FastSim {
       default: throw new Error(`unknown opcode ${op}`);
     }
     this.res[c] = r; this.resHas[c] = ok;
+  }
+
+  // The first step from which run i's newest item stays where it is, if
+  // nothing more is pushed or popped: the step that brings it to its packed
+  // place (entry + P / speed) or the anchor back to the end after the last
+  // pop (that pop's step + 1 + spacing / speed), whichever is later. Every
+  // step before it moves the item (both terms of the closed form grow until
+  // they stop). 0 for an empty run. (Sim.restTick() is the afterglow's
+  // version, in its stamps' units.)
+  restStep(i) {
+    const h = this.head[i], n = this.tail[i] - 1;
+    if (n < h) return 0;
+    const L = this.L[i], v = this.v, d = this.d;
+    const P = Math.max(0, L - (n - h) * d);
+    const a = this.enter[this.base[i] + (n & this.mask[i])] + Math.ceil(P / v);
+    const b = this.lastPop[i] + Math.ceil(Math.min(d, L) / v);
+    return a > b ? a : b;
   }
 
   // --- buttons and keyboards (Sim.press(), Sim.inject()) -----------------------------
