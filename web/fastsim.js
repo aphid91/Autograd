@@ -450,6 +450,9 @@ export class FastSim {
     if (this.audio) this.audio.post(t + 1);
   }
 
+  // `n` steps (WasmSim's in one call).
+  run(n) { for (let i = 0; i < n; i++) this.step(); }
+
   // One awake run's tick (Sim.tickSegment()), and whether it may sleep
   // (Sim.tickAwake()).
   tickRun(i, t) {

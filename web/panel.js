@@ -479,6 +479,9 @@ export class Panel {
     // compare: the same ticks either way, only the cost differs.
     this.wakeState.fast = true;
     dbg.addBinding(this.wakeState, "fast", { label: "fast tick" }).on("change", () => cb.onFast?.(this.wakeState.fast));
+    // ...in WebAssembly (wasmsim.js), on unless switched off here to compare.
+    this.wakeState.wasm = true;
+    dbg.addBinding(this.wakeState, "wasm", { label: "wasm tick" }).on("change", () => cb.onWasm?.(this.wakeState.wasm));
     dbg.addBinding(this.profState, "profile", { label: "profile frames" }).on("change", () => cb.onProfile?.(this.profState));
     dbg.addBinding(this.profState, "gpuSync", { label: "GPU sync" }).on("change", () => cb.onProfile?.(this.profState));
   }

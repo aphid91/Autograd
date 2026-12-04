@@ -18,6 +18,10 @@ import { dirname, join } from "node:path";
 import { Board } from "../board.js";
 import { Sim } from "../sim.js";
 import { FastSim } from "../fastsim.js";
+
+// The engine under test: FastSim, or -- when tests/wasmsim.test.mjs imports
+// this file -- WasmSim, the same tick in WebAssembly.
+const ENG = globalThis.FAST_ENGINE ?? { name: "FastSim", make: (sim, opts) => new FastSim(sim, opts) };
 import { installWebTypes } from "../webtypes.js";
 import { Screen } from "../pixel.js";
 import { KEYBOARD_TYPE } from "../keyboard.js";
@@ -86,7 +90,7 @@ function rng(seed) {
 function run(ref, other, { N = 240, reset = 120, compileAt = 0, fold = true, poke = null, what = "" } = {}) {
   let fast = null, stats = { folded: 0, lanes: 0, consts: 0, consumed: 0 };
   const compile = () => {
-    fast = new FastSim(other, { fold });
+    fast = ENG.make(other, { fold });
     fast.screen = other.screen;
     // Gates are asked in row order within a tick (Sim's rule: Pixels fired
     // in one tick paint in it). Only the screen can see the order, and only
@@ -121,7 +125,7 @@ function run(ref, other, { N = 240, reset = 120, compileAt = 0, fold = true, pok
 
 for (const name of SAVES) {
   const path = join(root, name);
-  test(`FastSim ticks exactly as Sim: ${name}`, { skip: !existsSync(path) }, async () => {
+  test(`${ENG.name} ticks exactly as Sim: ${name}`, { skip: !existsSync(path) }, async () => {
     const [ref, other] = await pair(path);
     const buttons = ref.gates.filter(g => g.sim.button).map(g => g.row);
     const r = rng(7);
@@ -137,7 +141,7 @@ for (const name of SAVES) {
   });
 }
 
-test("FastSim without folding ticks exactly as Sim too", async () => {
+test(`${ENG.name} without folding ticks exactly as Sim too`, async () => {
   for (const name of ["cpu.npz", "web/presentations/BottomFeeder.npz"]) {
     const [ref, other] = await pair(join(root, name));
     const st = run(ref, other, { N: 150, reset: 80, fold: false, what: `${name} unfolded` });
@@ -145,9 +149,9 @@ test("FastSim without folding ticks exactly as Sim too", async () => {
   }
 });
 
-test("both ways a Source folds occur, and fold most Sources on BottomFeeder", async () => {
+test(`${ENG.name}: both ways a Source folds occur, and fold most Sources on BottomFeeder`, async () => {
   const [, other] = await pair(join(root, "web/presentations/BottomFeeder.npz"));
-  const f = new FastSim(other);
+  const f = ENG.make(other);
   const gens = other.gates.filter(g => g.sim.n_in === 0 && g.drains.length).length;
   assert.ok(f.foldDirect.length / 2 > 1000, `held lanes: ${f.foldDirect.length / 2}`);
   assert.ok([...f.srcFold].filter(x => x >= 0).length > 100, "constant-fed runs");
@@ -157,7 +161,7 @@ test("both ways a Source folds occur, and fold most Sources on BottomFeeder", as
 // Belt constants other than the shipped ones reach the room-opens wake and
 // the anchor's way back, which spacing == speed cannot (see sleep.test.mjs).
 for (const [name, v, d] of [["cpu.npz", 1, 2], ["cpu.npz", 2, 3], ["Ram2.npz", 3, 1], ["web/presentations/BottomFeeder.npz", 1, 3]]) {
-  test(`FastSim ticks exactly as Sim at spacing ${d}, speed ${v}: ${name}`, async () => {
+  test(`${ENG.name} ticks exactly as Sim at spacing ${d}, speed ${v}: ${name}`, async () => {
     const types = withBelts(v, d);
     const [ref, other] = await pair(join(root, name), types);
     run(ref, other, { N: 200, reset: 100, what: `${name} (${v}, ${d})` });
@@ -166,7 +170,7 @@ for (const [name, v, d] of [["cpu.npz", 1, 2], ["cpu.npz", 2, 3], ["Ram2.npz", 3
 
 // Compiled from a state under way: the fold's bookkeeping is read back
 // from the zones and stamps (restoreFolds()), not started fresh.
-test("a FastSim compiled mid-run carries on exactly", async () => {
+test(`a ${ENG.name} compiled mid-run carries on exactly`, async () => {
   for (const [name, at] of [["cpu.npz", 37], ["web/presentations/BottomFeeder.npz", 91], ["web/presentations/BottomFeeder.npz", 1]]) {
     const [ref, other] = await pair(join(root, name));
     const st = run(ref, other, { N: 200, reset: 10 ** 9, compileAt: at, what: `${name} from ${at}` });
@@ -176,7 +180,7 @@ test("a FastSim compiled mid-run carries on exactly", async () => {
 
 // A keyboard polled by a Source (a folded, held lane) feeding a dangling
 // run, with keys typed mid-run -- wait on, and a polled one with wait off.
-test("FastSim types keys exactly as Sim, through a folded poll", async () => {
+test(`${ENG.name} types keys exactly as Sim, through a folded poll`, async () => {
   for (const wait of [true, false]) {
     let row = 0;
     const edit = (board) => {
@@ -199,7 +203,7 @@ test("FastSim types keys exactly as Sim, through a folded poll", async () => {
   }
 });
 
-test("a board with two feeders on one lane is not supported", async () => {
+test(`${ENG.name}: a board with two feeders on one lane is not supported`, async () => {
   const sim = simOf(await boardOf(join(root, "cpu.npz")));
   assert.ok(FastSim.supports(sim));
   // Two hand-offs into one lane: only a desktop Sink (two faces per
@@ -208,11 +212,12 @@ test("a board with two feeders on one lane is not supported", async () => {
   sim.edges.push([e[0], e[1], e[2], e[3]]);
   assert.ok(!FastSim.supports(sim));
   assert.throws(() => new FastSim(sim));
+  assert.throws(() => ENG.make(sim));
 });
 
 // A button polled through a constant-fed run, in each mode, waiting or not,
 // with fingers landing and leaving mid-run (quick taps within one tick too).
-test("FastSim presses buttons exactly as Sim, every mode, waiting or not", async () => {
+test(`${ENG.name} presses buttons exactly as Sim, every mode, waiting or not`, async () => {
   for (const mode of [BTN_EVENT, BTN_HOLD, BTN_TOGGLE]) {
     for (const wait of [false, true]) {
       let row = 0;
@@ -238,3 +243,30 @@ test("FastSim presses buttons exactly as Sim, every mode, waiting or not", async
     }
   }
 });
+
+// A reciprocal of a float32 so small its reciprocal is finite as a double
+// and infinite as a float32 (1 / 1e-39 is about 1e39; float32 tops out near
+// 3.4e38): the clamp must ask the float32 question, as Sim's clampValue()
+// does, and store VALUE_LIMIT rather than an infinity. And of -0, which
+// clamps to -VALUE_LIMIT by the zero's sign. No save reaches either.
+for (const [emit, want] of [[1e-39, T.sim.VALUE_LIMIT], [-0, -T.sim.VALUE_LIMIT]]) {
+  test(`${ENG.name} clamps a reciprocal: 1 / ${Object.is(emit, -0) ? "-0" : emit}`, async () => {
+    const RECIP = Number(Object.keys(T.types).find(k => T.types[k].name === "recip"));
+    let row = 0;
+    // A Source turned half round (its outputs face south) on a Reciprocal's
+    // north input, and a run south from its output.
+    const [ref, other] = await pair(join(root, "cpu.npz"), T, (board) => {
+      const x = 440, y = 440;
+      board.spawnStructure(SOURCE, [x, y + 2], 2, false, { emit, derive: false });
+      row = board.spawnStructure(RECIP, [x, y], 0, false, { derive: false });
+      for (let i = 1; i <= 4; i++) board.spawnBelt(x, y - i, 3);
+      board.derive();
+    });
+    run(ref, other, { N: 30, reset: 10 ** 9, what: `a reciprocal of ${emit}` });
+    assert.ok(ref.fired[row] > 0, "the reciprocal fired");
+    const seg = ref.order.find(s => s.cells.some(([cx, cy]) => cx === 440 && cy === 439));
+    const items = [];
+    for (let k = seg.head; k < seg.tail; k++) items.push(seg.payload[k % seg.cap]);
+    assert.ok(items.length && items.every(v => v === want), `the run carries the clamp: ${items}`);
+  });
+}

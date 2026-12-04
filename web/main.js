@@ -56,6 +56,7 @@ import { noteAt, gripAt, isText, newRect, MIN_W, MIN_H } from "./notes.js";
 import { Claims, followChain, offsets, layCopies, isZero, rotateVec, flipVec, moreCount, lessCount } from "./vector.js";
 import { deleteSave, getSave, listSaves, openSaves, putSave, storageInfo } from "./saves.js";
 import { bakeKey, audioRecord, eligibleRuns, BAKE_DEFAULT_SECONDS, BAKE_MAX_SECONDS } from "./audio-params.js";
+import { loadWasm } from "./wasmsim.js";
 
 const DEFAULT_SAVE = "Default.npz";
 
@@ -187,6 +188,7 @@ const debug = window.gates = {
   get glBoard() { return glScreen; },
   setWorker: (on) => { workerWanted = on; redraw(); },
   setFast: (on) => { fastWanted = on; redraw(); },
+  setWasm: (on) => { wasmWanted = on; redraw(); },
   get mblur() { return MB; },
   videoBlur: () => videoBlur(),
   drawVideoFrame: (...a) => drawVideoFrame(...a),
@@ -1733,7 +1735,7 @@ const W = {
   pulling: false,    // a delta asked for and not yet back
   delta: null,       // the latest delta, applied at the top of the next paint
   ahead: false,      // the mirror moved on without the worker: send it the state before it runs
-  rate: 0, pixels: null, sleeping: null, fast: null, audioGen: null, gainGen: null,
+  rate: 0, pixels: null, sleeping: null, fast: null, wasm: null, audioGen: null, gainGen: null,
   audioLink: null,   // the audio engine whose synth the worker sends ticks to directly
   blurG: 0,          // motion blur's grid spacing as last sent (0: off)
   queue: null,       // this frame's deltas, held for motion blur to step through
@@ -1743,6 +1745,11 @@ let workerWanted = true;   // Debug > sim worker
 // (see simhost.js refresh()), the same ticks as Sim's at several times the
 // speed. Off, it ticks Sim, for comparing.
 let fastWanted = true;
+// Debug > wasm tick: that FastSim in WebAssembly (wasmsim.js), when the
+// module loaded; off, in JS, for comparing. The module is compiled once, at
+// start, here (bakes and videos) and in the worker.
+let wasmWanted = true;
+loadWasm();
 function startWorker() {
   if (W.worker || W.failed || typeof Worker === "undefined") return;
   try {
@@ -1779,7 +1786,7 @@ function workerBoard(fresh, alloc = sim.lastAlloc) {
   wpost({ ...boardMessage(sim, alloc, fresh), epoch: ++W.epoch });
   if (fresh) wpost({ ...exportFull(sim), epoch: W.epoch });
   W.delta = null; W.pulling = false; W.ahead = false;
-  if (fresh) { W.pixels = W.sleeping = W.fast = W.truth = W.audioGen = W.gainGen = null; W.blurG = 0; }
+  if (fresh) { W.pixels = W.sleeping = W.fast = W.wasm = W.truth = W.audioGen = W.gainGen = null; W.blurG = 0; }
 }
 // The main thread changed the sim's state itself (stepped it, restored a
 // bake's state): anything the worker sends from before is stale, and it
@@ -1805,6 +1812,7 @@ function workerSettings() {
   if (W.pixels !== px) { wpost({ type: "pixels", on: px }); W.pixels = px; }
   if (W.sleeping !== wakeList) { wpost({ type: "sleeping", on: wakeList }); W.sleeping = wakeList; }
   if (W.fast !== fastWanted) { wpost({ type: "fast", on: fastWanted }); W.fast = fastWanted; }
+  if (W.wasm !== wasmWanted) { wpost({ type: "wasm", on: wasmWanted }); W.wasm = wasmWanted; }
   if (W.truth !== sim.truthOn) { wpost({ type: "truth", on: sim.truthOn }); W.truth = sim.truthOn; }
   // A line from the worker straight into the synth (audio.js tickPort()),
   // so ticks reach it every few ms rather than once a frame through here.
@@ -5012,6 +5020,7 @@ async function init() {
     onWakeList: (on) => { wakeList = on; sim?.setSleeping(on); redraw(); },
     onWorker: (on) => { workerWanted = on; redraw(); },
     onFast: (on) => { fastWanted = on; redraw(); },
+    onWasm: (on) => { wasmWanted = on; redraw(); },
     onView: (v) => { view = v; syncScreen(); layersChanged(false); },
     onColours: (c) => { statusColours = c; redraw(); },
     onAudioEnable: (on) => setAudio(on),

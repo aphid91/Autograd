@@ -35,6 +35,7 @@
 
 import { Sim, Clock } from "./sim.js";
 import { FastSim } from "./fastsim.js";
+import { WasmSim, wasmModule } from "./wasmsim.js";
 import { ChunkTap } from "./chunktap.js";
 import { Board } from "./board.js";
 import { isCut } from "./mblur.js";
@@ -363,6 +364,7 @@ export class SimHost {
     // two feeders on one lane (FastSim.supports()).
     this.fast = null;
     this.fastWanted = true;
+    this.wasmWanted = true;      // Debug > wasm tick: the FastSim in WebAssembly, when it is loaded
     this.tr = null;
     this.clock = new Clock(30);
     this.applied = [];           // presses and keys applied, [tick, kind, row, value], for the next delta
@@ -421,6 +423,7 @@ export class SimHost {
       case "sleeping": this.settle(); this.sleeping = m.on; this.sim?.setSleeping(m.on); this.refresh(); return;
       case "truth": this.truthOn = m.on; if (this.sim) this.sim.truthOn = m.on; if (this.fast) this.fast.truthOn = m.on; return;
       case "fast": this.settle(); this.fastWanted = !!m.on; this.refresh(); return;
+      case "wasm": this.settle(); this.wasmWanted = !!m.on; this.refresh(); return;
       case "audio": this.tapCfg = m.cfg; this.wire(); return;
       case "audioport": this.audioPort?.close?.(); this.audioPort = m.port || null; this.wire(); return;
       case "blur": this.blurG = m.g > 0 ? m.g : 0; return;
@@ -496,6 +499,15 @@ export class SimHost {
   // Whichever is ticking: the FastSim, or the Sim.
   ticker() { return this.fast || this.sim; }
 
+  // A FastSim of `sim`: in WebAssembly (wasmsim.js) when the module is
+  // loaded and Debug > wasm tick is on, else in JS. The same tick either way.
+  compile(sim) {
+    if (this.wasmWanted && wasmModule()) {
+      try { return WasmSim.createSync(sim); } catch (e) { console.warn?.("WasmSim refused:", e?.message || e); }
+    }
+    return new FastSim(sim);
+  }
+
   // The Sim, holding the current state: written from the FastSim when one
   // is ticking (which carries on ticking). For reading it, as a test does.
   current() {
@@ -543,7 +555,7 @@ export class SimHost {
     if (this.tap instanceof AudioTap) { this.sendAudio(); this.tap = null; }
     sim.audio = null;
     if (!this.fast) {
-      try { this.fast = new FastSim(sim); } catch (e) { this.fast = null; this.fastWanted = false; this.refresh(); return; }
+      try { this.fast = this.compile(sim); } catch (e) { this.fast = null; this.fastWanted = false; this.refresh(); return; }
       // A folded Source compiled with a zone empty refills on the next tick
       // with no event to say so (see fastDelta()): its row goes in the next
       // delta regardless.
@@ -646,12 +658,25 @@ export class SimHost {
     const t0 = this.now(), s = this.ticker();
     // The clock is read every CHECK_EVERY ticks, not every tick: at a
     // microsecond or two a tick, reading it was a real share of the slice.
-    for (let i = 0; i < n; i++) {
-      if (i > 0 && (i & CHECK_MASK) === 0 && this.now() - t0 > SLICE_MS) { this.clock.dropped += n - i; break; }
-      if (this.script) this.scriptDue();
-      s.step();
-      if (this.blurG > 0 && this.chunks.length < MAX_CHUNKS && isCut(s.tick, this.blurG)) {
-        this.chunks.push(this.delta());
+    // With nothing to do between ticks (no script, no blur slices), a run
+    // of them at a time: one call into the WebAssembly step rather than one
+    // a tick (WasmSim.run(); a FastSim or a Sim just steps).
+    const batch = !this.script && !(this.blurG > 0) && s.run;
+    for (let i = 0; i < n;) {
+      if (i > 0 && this.now() - t0 > SLICE_MS) { this.clock.dropped += n - i; break; }
+      if (batch) {
+        const k = Math.min(CHECK_MASK + 1, n - i);
+        s.run(k);
+        i += k;
+        continue;
+      }
+      const end = Math.min(n, i + CHECK_MASK + 1);
+      for (; i < end; i++) {
+        if (this.script) this.scriptDue();
+        s.step();
+        if (this.blurG > 0 && this.chunks.length < MAX_CHUNKS && isCut(s.tick, this.blurG)) {
+          this.chunks.push(this.delta());
+        }
       }
     }
     if (this.audioPort && this.now() - this.audioSent >= AUDIO_POST_MS) this.sendAudio();

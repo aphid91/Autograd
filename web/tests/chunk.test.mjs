@@ -42,7 +42,7 @@ async function rig(name, rate, { types = T, truth = false, cutoff = 512, warm = 
                            { ...AUDIO_DEFAULTS, beltCutoff: cutoff, truthAudio: truth });
   rec.attach(ref);
   rec.ensure(ref);
-  const fast = new FastSim(other);
+  const fast = (globalThis.FAST_ENGINE?.make ?? ((x) => new FastSim(x)))(other);
   fast.truthOn = truth;
   fast.audio = new ChunkTap(rec.tapConfig(ref), fast, rate);
   return { ref, rec, log, fast };

@@ -11,6 +11,7 @@
 import { GatesSynth } from "./audio-dsp.js";
 import { Recorder } from "./audio.js";
 import { FastSim } from "./fastsim.js";
+import { WasmSim, wasmModule } from "./wasmsim.js";
 import { ChunkTap } from "./chunktap.js";
 import { spaceKey } from "./space.js";
 
@@ -41,7 +42,7 @@ export async function bakeAudio(opts) {
           space = null, spaceAt = null, timeline = null, prepare = null } = opts;
   const sim = start.clone();
   prepare?.(sim);
-  const fast = new FastSim(sim);
+  const fast = await fastOf(sim);
   fast.beforeStep = sim.beforeStep;
   const t0 = from0 ?? Math.max(params.startTick, sim.tick);
   const end = timeline ? t0 + Math.max(1, Math.ceil(timeline.tickAt(seconds)))
@@ -69,6 +70,15 @@ export async function bakeAudio(opts) {
     }
   }
   return bake.finish(seconds);
+}
+
+// The fast tick for a bake or a video: in WebAssembly when the module is
+// loaded (async: this is the main thread), else in JS.
+export async function fastOf(sim) {
+  if (wasmModule()) {
+    try { return await WasmSim.create(sim); } catch (e) { console.warn?.("WasmSim refused:", e?.message || e); }
+  }
+  return new FastSim(sim);
 }
 
 // A bake in progress on the fast tick, stepped by its owner: the audio bake

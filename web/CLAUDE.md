@@ -2061,6 +2061,112 @@ ahead unseen, a takeover, a late start, the fast tick switched off and on,
 presses sent while it ticks. **Mutation-tested, 13 ways**, every one
 caught.
 
+### The WebAssembly tick
+
+[wasmsim.js](wasmsim.js)'s `WasmSim` is a `FastSim` whose `step()` runs in
+WebAssembly: [wasm/fastsim.c](wasm/fastsim.c), a line-for-line port of the
+JS step, built by [tools/build_wasm.sh](../tools/build_wasm.sh) (clang's
+`wasm32` target and `wasm-ld`, freestanding: no libc, no Emscripten) into
+**`fastsim.wasm`, which is committed** -- the site and its Pages build need no
+compiler, and `tests/wasmsim.test.mjs` rebuilds it where clang is present and
+fails if the committed binary is stale. The worker ticks with it whenever the
+module loaded (`SimHost.compile()`), and bakes and videos too
+(`audio-bake.js fastOf()`); **Debug > wasm tick** switches it off, for
+comparing; a browser without WebAssembly gets the JS FastSim.
+
+| board | FastSim (JS) | WasmSim | |
+|---|---|---|---|
+| `BottomFeeder` | 1.52 µs | **0.91 µs** -- 1.1M tps | 1.7x |
+| `cpu.npz` | 1.35 µs | **0.66 µs** -- 1.5M tps | 2x |
+| `GameOfLife_SLOW` | 47 µs | **32 µs** | 1.5x |
+
+(Node, `step()` alone: `node web/tests/bench_fastsim.mjs SAVE`.) In headless
+Chromium at a rate of a million, BottomFeeder's worker reached **860-965k
+tps** with it against 366-380k with the JS tick in the same run, and with
+sound on **635-700k** against 270k.
+
+**Why only 1.5-2x, and what bought the second half.** The step is a few
+dozen visits a tick -- a gate asked, a run ticked -- each a handful of
+branches and loads, which V8 already compiles well; what costs is memory.
+A gate's fields lived in some fifteen separate arrays (FastSim's layout,
+which the JS views need), so one visit touched as many cache lines, on a
+board too big for the cache to hold: the first build was barely faster
+than JS on BottomFeeder (1.42 against 1.49 µs) while 2x on the smaller
+`cpu.npz`. The C now packs each gate's and each run's **read-only** fields
+into one record (`GS`, `RS`, filled by init(); nothing but an edit, which
+is a new WasmSim, changes them), so a visit reads one line of them: 25%
+off BottomFeeder, nothing off `cpu.npz`, which already fit. The fields
+that change stay in FastSim's arrays, where the JS reads them.
+
+**The JS wrapper was the other 0.4 µs.** The header's accessors were first
+installed per instance with `defineProperty`, which drops the object into
+V8's slow dictionary mode -- every property read on it, in every method,
+slower -- and one `step()` cost 0.4 µs more than a tick inside `run()`.
+They are on the prototype now (`headerField()`): FastSim's constructor
+assigns the fields through the inherited setters, which keep them as plain
+`_` fields until `attach()` moves them into the header.
+
+**A WasmSim IS a FastSim**, and that is what kept the port to the step. It
+compiles the same way, in JS, and then moves every array the step touches
+into the module's memory (`attach()`), keeping each as a typed-array view
+there. Everything off the hot path -- `writeTo()`, the worker's deltas and
+`takeChanges()`, the fold's reconstruction, presses and keys, a ChunkTap's
+start -- reads and writes those views and is FastSim's own JS, unported. The
+counters both sides touch (the wake list's lengths, the tick, the stats, the
+tracking and truthiness flags) live in a small header in the same memory,
+behind accessors installed over the fields FastSim's constructor made.
+
+- **What stays in JS, called back through imports**: a gate that is a
+  button, a keyboard or a Pixel (`ask_js`: queues in Maps, a Screen), and
+  the audio tap's events -- a push or pop of a candidate run (with its rest
+  step, worked out in C), a fire, a truthiness flip. A script's presses and
+  the tap's `pre()`/`post()` stay around the call, as in `FastSim.step()`.
+- **`run(n)`** runs n ticks in one call when nothing needs a word between
+  them (no script, no audio); the worker's slice uses it, 32 ticks a call.
+- **Memory is sized once**, at attach: the module's own stack and statics
+  first (`__heap_base`), then every array, the init block that tells C the
+  layout, and a pool for the timed-wake wheel -- the one structure C owns
+  (bucket lists through a pool, first in first out like the JS wheel's
+  arrays; a full pool wakes the run at once, which is always safe). Nothing
+  grows afterwards, so no view is ever detached.
+- **The arithmetic is the JS step's**: doubles throughout, rounded to float32
+  only where a Float32Array store rounds, and a clamp asks whether the
+  float32 rounding is infinite (`Math.fround`), as `clampValue()` does.
+- **The opcodes are checked** against `types.json` at construction: a build
+  that numbered them otherwise is refused, and the JS tick runs.
+- **Main-thread instantiation is async** (`WasmSim.create()`, a browser
+  refuses large synchronous ones there); the worker and Node use
+  `createSync()`. The module is compiled once at start (`loadWasm()`), on
+  each thread.
+
+**The same tick, tick for tick.** `tests/wasmsim.test.mjs` runs every check
+in `fastsim.test.mjs` with the WebAssembly step (seven saves, four other
+belt constants, presses and keys, a Reset, mid-run compiles), and
+`chunk.test.mjs`, `fastworker.test.mjs` and `bake.test.mjs` again with it --
+the audio hooks, the worker's deltas, and bakes at one tick a chunk to the
+bit. And it asserts the worker and a bake really pick WasmSim when the
+module is loaded, and the JS one with Debug > wasm tick off. One thing it
+caught that state comparisons could not: the first wheel prepended, so the
+runs a bucket wakes ticked in reverse order -- the same state (runs touch
+only their own lanes), but the audio tap's flips came in another order.
+**Mutation-tested on the C source, 18 ways**, each rebuilt into the module
+and run against `wasmsim.test.mjs`: the wheel back to LIFO, no timed wakes at
+all, a lane set or cleared without its mark or its run's wake, the fold's
+fire bookkeeping dropped, MAC's operands transposed, the clamp asked of the
+double instead of its float32 rounding, the big wake lists left unsorted, the
+first fill untracked, the audio interval a tick short, a rest a tick late, an
+anchor move untracked, a fire stamp a tick early, edge marks never cleared,
+Merge eating both lanes, a packed record losing its constant, a reciprocal
+of -0 coming out positive. 17 are caught. Two of them only after the
+reciprocal fixtures were added to `fastsim.test.mjs` (`1 / 1e-39` and
+`1 / -0`): none of the saves divides by a number that small or that signed.
+
+The 18th, the age limit one tick longer, is **equivalent**, not a gap. The
+limit is `L/v + 1`, already past the end, and exists only so `age` cannot
+grow without bound. Past `L/v`, `unblocked >= L >= anchor >= packed`, so the
+`min` picks `packed` whether it clamps there or a tick later. Moved the other
+way, to `L/v - 1`, it fails 38 tests, so the bound itself is checked.
+
 ### How items draw
 
 As the desktop's discs -- a dark disc with a ring, **green above zero, red
@@ -3892,6 +3998,8 @@ nothing at all -- three checks that could not fail.
 | `simhost.js` | the sim on a worker: the deltas, the board and state messages, the epoch, `SimHost` and its loop's slices, motion blur's grid-tick slices; pure, no DOM |
 | `simworker.js` | the worker itself: a `SimHost` and the loop that runs it |
 | `fastsim.js` | the fast tick: `Sim`'s step compiled into typed arrays, Sources folded exactly; what the worker ticks with (see "The fast tick") |
+| `wasmsim.js` | the fast tick in WebAssembly: a FastSim whose arrays live in the module's memory and whose step is `fastsim.wasm` (see "The WebAssembly tick") |
+| `wasm/fastsim.c`, `fastsim.wasm` | the step in C, and its build (committed; `tools/build_wasm.sh`) |
 | `chunktap.js` | the fast tick's audio: run activity and binned fires per chunk of ticks, for the synth (see "Chunked audio") |
 | `flow.js` | where items are drawn: belt paths, the machines' internal links and wait points, the tick animated from the forecast |
 | `ui.js` | the shell's state and DOM: modes, sim and turn buttons, thumb pads, swatches, long press, picker |

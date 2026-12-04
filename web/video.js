@@ -58,7 +58,7 @@ export async function recordVideo({ sim, settings, startCam, endCam, draw, blur 
   const frames = frameCount(settings), tps = settings.tps, t0 = sim.tick;
   const yieldNow = () => new Promise(r => setTimeout(r, 0));
 
-  const fast = FastSim.supports(sim) ? new FastSim(sim) : null;
+  const fast = FastSim.supports(sim) ? await (await import("./audio-bake.js")).fastOf(sim) : null;
   let bake = null;
   if (fast) {
     fast.beforeStep = sim.beforeStep;
