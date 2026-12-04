@@ -163,7 +163,7 @@ test("keys sent to the worker reach the mirror as typed into a reference", async
       k += 2;
     }
     const n = 1 + (f % 3);
-    for (let i = 0; i < n; i++) { host.sim.step(); ref.step(); }
+    for (let i = 0; i < n; i++) { host.ticker().step(); ref.step(); }
     frame();
     assert.equal(stateLine(mirror), stateLine(ref), `frame ${f}`);
     assert.equal(mirror.keysWaiting(a.row), ref.keysWaiting(r.row), `the mirror's queue, frame ${f}`);
@@ -171,11 +171,11 @@ test("keys sent to the worker reach the mirror as typed into a reference", async
   assert.deepEqual(itemsOf(mirror, runOf(mirror, a.x + 2, a.y + 3)), text);
   // A key for an older board is dropped: typed, then an edit, then delivered.
   send({ type: "key", row: a.row, code: 90, revision: a.board.revision - 1 });
-  assert.equal(host.sim.keysWaiting(a.row), 0, "a stale key is dropped");
+  assert.equal(host.ticker().keysWaiting(a.row), 0, "a stale key is dropped");
   // The main thread takes over with keys waiting: its full state carries them.
   mirror.inject(a.row, 33); mirror.inject(a.row, 34);
   send({ ...exportFull(mirror), epoch: ++epoch });
-  assert.equal(host.sim.keysWaiting(a.row), 2, "a full state carries the queue to the worker");
+  assert.equal(host.ticker().keysWaiting(a.row), 2, "a full state carries the queue to the worker");
 });
 
 // The ASCII flag (board.js F_ASCII, slot 24): cosmetic, as on a Source --

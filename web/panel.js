@@ -475,6 +475,10 @@ export class Panel {
     // to compare: off, the main thread ticks within its frame budget.
     this.wakeState.worker = true;
     dbg.addBinding(this.wakeState, "worker", { label: "sim worker" }).on("change", () => cb.onWorker?.(this.wakeState.worker));
+    // The worker's fast tick (fastsim.js), on unless switched off here to
+    // compare: the same ticks either way, only the cost differs.
+    this.wakeState.fast = true;
+    dbg.addBinding(this.wakeState, "fast", { label: "fast tick" }).on("change", () => cb.onFast?.(this.wakeState.fast));
     dbg.addBinding(this.profState, "profile", { label: "profile frames" }).on("change", () => cb.onProfile?.(this.profState));
     dbg.addBinding(this.profState, "gpuSync", { label: "GPU sync" }).on("change", () => cb.onProfile?.(this.profState));
   }

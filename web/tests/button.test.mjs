@@ -200,18 +200,18 @@ test("presses sent to the worker reach the mirror as pressed into a reference", 
       ref.press(r.row, delta);
     }
     const n = 1 + (f % 3);
-    for (let i = 0; i < n; i++) { host.sim.step(); ref.step(); }
+    for (let i = 0; i < n; i++) { host.ticker().step(); ref.step(); }
     frame();
     assert.equal(stateLine(mirror), stateLine(ref), `frame ${f}`);
     assert.deepEqual(mirror.buttons.get(a.row) ?? null, ref.buttons.get(r.row) ?? null, `the mirror's button, frame ${f}`);
   }
   assert.ok(count(out(mirror, a), V) >= 7, "the presses came out");
   send({ type: "press", row: a.row, delta: 1, revision: a.board.revision - 1 });
-  assert.equal(host.sim.buttons.get(a.row)?.ev ?? 0, 0, "a stale press is dropped");
+  assert.equal(host.ticker().buttons.get(a.row)?.ev ?? 0, 0, "a stale press is dropped");
   // The main thread takes over with an event waiting: its full state carries it.
   mirror.press(a.row, 1);
   send({ ...exportFull(mirror), epoch: ++epoch });
-  assert.equal(host.sim.buttons.get(a.row).ev, 1, "a full state carries the button");
+  assert.equal(host.ticker().buttons.get(a.row).ev, 1, "a full state carries the button");
 });
 
 // Wait (button.js WAIT_BIT, beside the mode in slot 26): a poll is not
@@ -310,7 +310,7 @@ test("a recorded press's tick, replayed as a script on a worker, lands where it 
   for (let f = 0; f < 60; f++) {
     if (f % 7 === 2) A.send({ type: "press", row: rec.row, delta: 1, revision: rec.board.revision });
     if (f % 7 === 3) A.send({ type: "press", row: rec.row, delta: -1, revision: rec.board.revision });
-    for (let i = 0; i < 1 + (f % 4); i++) A.h.sim.step();
+    for (let i = 0; i < 1 + (f % 4); i++) A.h.ticker().step();
     A.send({ type: "pull" });
     for (const d of A.inbox.splice(0)) if (d.inputs) got.push(...d.inputs);
   }
@@ -318,10 +318,10 @@ test("a recorded press's tick, replayed as a script on a worker, lands where it 
   assert.ok(got.every(([t, k]) => k === 0 && t > 0));
   // Replay: the same presses as a script, the worker stepping on its own.
   B.send({ type: "script", inputs: got, revision: rep.board.revision });
-  const end = A.h.sim.tick;
-  while (B.h.sim.tick < end) { if (B.h.script) B.h.scriptDue(); B.h.sim.step(); }
-  assert.equal(stateLine(B.h.sim), stateLine(A.h.sim), "the replay is the recording");
-  assert.ok(count(out(B.h.sim, rep), V) >= 7, "and the presses came out");
+  const end = A.h.ticker().tick;
+  while (B.h.ticker().tick < end) { if (B.h.script) B.h.scriptDue(); B.h.ticker().step(); }
+  assert.equal(stateLine(B.h.current()), stateLine(A.h.current()), "the replay is the recording");
+  assert.ok(count(out(B.h.current(), rep), V) >= 7, "and the presses came out");
   // An edit drops the script.
   B.send({ type: "script", inputs: got, revision: rep.board.revision });
   B.send({ ...boardMessage(b, b.lastAlloc, false), epoch: 2 });
@@ -381,8 +381,8 @@ test("a script's presses on a worker reach the main thread's recorder and click"
   // do live: realtime playback skips a backlog it is handed all at once.
   const ke = [], N = 40 * SPT, out = new Float32Array(N), a = new Float32Array(N), b = new Float32Array(N);
   let at = 0;
-  while (h.sim.tick < 30) {
-    for (let i = 0; i < 4; i++) { if (h.script) h.scriptDue(); h.sim.step(); }
+  while (h.ticker().tick < 30) {
+    for (let i = 0; i < 4; i++) { if (h.script) h.scriptDue(); h.ticker().step(); }
     send({ type: "pull" });
     for (const d of inbox.splice(0)) if (d.audio) {
       if (d.audio.ke) for (let q = 0; q < d.audio.ke.length; q += 2) ke.push(d.audio.tick0 + d.audio.ke[q], d.audio.ke[q + 1]);

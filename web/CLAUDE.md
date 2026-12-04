@@ -1960,6 +1960,105 @@ rather than starving frames into a growing backlog; the fps counter's tps is
 the rate actually reached. **Rendering loops only while playing**; paused,
 the board is still redrawn on demand.
 
+### The fast tick
+
+[fastsim.js](fastsim.js) is `Sim`'s step compiled into flat typed arrays,
+**the same tick**: `tests/fastsim.test.mjs` holds it to `Sim` on every save,
+every tick. The worker ticks with it whenever it can (`SimHost.refresh()`);
+**Debug > fast tick** switches it off, for comparing. `Sim` stays the
+authority on everything derived from the board (the segment index, the gate
+table, the edges, run ids): a `FastSim` is compiled from a synced `Sim` and
+only ticks it, so it is built afresh after every rebuild.
+
+| board | Sim (wake list) | FastSim | |
+|---|---|---|---|
+| `BottomFeeder` (4.7k machines, 3.8k runs) | 10.7 µs | **1.5 µs** -- 655k tps | 7x |
+| `cpu.npz` | 6.5 µs | **1.8 µs** | 3.6x |
+| `GameOfLife_SLOW` | 492 µs | **46 µs** | 10.6x |
+
+(Node, `step()` alone: `node web/tests/bench_fastsim.mjs SAVE`.) In headless
+Chromium at a rate of a million, with the board on screen, BottomFeeder's
+worker reached **550-590k tps** against Sim's 80-100k. Measure it inside the
+first ~1.8M ticks: past that BottomFeeder falls nearly idle (about 0.3 fires
+a tick) and both engines run at the rate cap.
+
+Two things make it fast, and neither changes a tick:
+
+- **The layout.** Every run's counters in typed arrays indexed by its place
+  in `sim.order`, every ring in one arena, every gate's channels in four
+  typed arrays indexed `gate * 4 + channel` (a gate is its index in
+  `sim.gates`, so row order), the wake list's sets as flag arrays and
+  stacks, timed wakes in a wheel rather than a Map, the opcodes in an
+  `Int32Array`. Nothing is allocated per tick but a Pixel's fire. The wake
+  rules are `Sim`'s, rule for rule (see "The wake list").
+- **Sources are folded, exactly.** A Source fills each connected output on
+  its own, so each output channel is a constant stream of its own. One
+  feeding a gate's input lane is exactly "that lane is held from the end of
+  tick 0, for ever": on tick 0 the Source fires and the hand-off at the end
+  of the tick fills the lane; after that, a lane consumed in tick t is
+  refilled by tick t's hand-off, because the Source's zone refilled in the
+  same structure phase. One feeding a belt is a producer that offers on
+  every belt phase from tick 0. So a folded Source is never asked, never
+  fires and owns no edge -- on BottomFeeder that is 2008 of 4722 gates, 37%
+  of the fires and 68% of the hand-offs. **The desktop's fold holds the
+  lane from tick 0**, which is why its timeline runs a tick ahead of the
+  unfolded one for ever; holding it from the end of tick 0 is what makes
+  this one the same tick (mutation-tested: the desktop's version fails).
+
+  A folded Source's own state is still the tick's output (its zones and
+  fire stamp draw), so it is **reconstructed**: a zone is empty after tick
+  t exactly when its consumer took from it in tick t (`emp`), and the
+  Source fires on the tick after any zone empties (`fireAt`, with the fire
+  before it in `prevFire` while that one is still to come). Only
+  `stats.fired` and `stats.direct` differ from Sim's: the folded Sources'
+  fires and hand-offs are not counted. A Source folds only if every lane it
+  feeds has no other feeder; a lane with two (two hand-offs into one Sink
+  lane, a desktop-only case) makes the board unsupported
+  (`FastSim.supports()`), and the worker ticks Sim.
+
+**When the worker ticks Sim instead**: while audio records (the tap hears
+Sim's ticks -- with sound on, every tick goes through Sim as before), with
+the wake list switched off (a comparison of the full scan), with Debug >
+fast tick off, and on an unsupported board. Each switch goes through
+`settle()`, which writes the FastSim's state into the Sim (`writeTo()`) and
+hands its untaken changes to the tracker; switching back compiles a new
+FastSim from the Sim's state as it stands (`restoreFolds()` reads the fold's
+bookkeeping back out of the zones and stamps). A `state` message or a board
+drops the FastSim without writing it back: its state is the one replaced.
+Nothing on the main thread changed: the mirror is still a `Sim`, and the
+deltas are the same message.
+
+**The deltas.** A FastSim records what changed since the last delta in flag
+arrays and stacks of its own (`tracking`, `takeChanges()`), not through
+calls into the Tracker on every event, which measured a third of the tick:
+a run only when its counters or anchor moved, and the ring slots pushed
+into worked out from its tail at the delta (`tailSent`) rather than
+recorded per push. Two things in `fastDelta()` exist because a folded
+Source changes with no event: its row is sent when a zone empties, and
+**carried into the next delta** while one is empty, since its refill on the
+next tick makes no event; and every folded Source's row goes in after the
+first step from tick 0 and after a FastSim is compiled with a zone empty.
+The worker's slice also reads the clock every 32 ticks instead of every
+tick.
+
+`tests/fastsim.test.mjs` compares a Sim and a FastSim (written back into a
+second Sim every tick) on seven saves and under four other belt constants:
+every ring, counter and anchor, every channel (the folded Sources'
+reconstructed zones included), the stamps and truthiness bits, the Pixel
+screen in paint order, the buttons and keyboards -- with presses in every
+button mode, waiting or not, keys typed into a keyboard polled through a
+folded lane, a Reset, and a FastSim compiled mid-run. It also asserts that
+gates are asked in row order, which only the Pixel screen can otherwise
+see and only when two Pixels fire in one tick. **Mutation-tested, 22
+ways**, every one caught; three passed at first (Event and waiting buttons,
+which no save presses, and the small-list sort), hence the button rig and
+the order check. `tests/fastworker.test.mjs` holds the mirror to a
+reference through a fast worker with no audio (worker.test.mjs configures
+audio, which hands ticking back to Sim): edits and a Reset with the worker
+ahead unseen, a takeover, a late start, the fast tick switched off and on,
+presses sent while it ticks. **Mutation-tested, 13 ways**, every one
+caught.
+
 ### How items draw
 
 As the desktop's discs -- a dark disc with a ring, **green above zero, red
@@ -3643,6 +3742,7 @@ nothing at all -- three checks that could not fail.
 | `rate.js` | `RATE_MIN`/`RATE_MAX`, the tick-rate bounds: the one place the cap is stated. The clock, the speed box, video ticks/s and audio's reference rate all read it; import-free so the AudioWorklet can load it |
 | `simhost.js` | the sim on a worker: the deltas, the board and state messages, the epoch, `SimHost` and its loop's slices, motion blur's grid-tick slices; pure, no DOM |
 | `simworker.js` | the worker itself: a `SimHost` and the loop that runs it |
+| `fastsim.js` | the fast tick: `Sim`'s step compiled into typed arrays, Sources folded exactly; what the worker ticks with (see "The fast tick") |
 | `flow.js` | where items are drawn: belt paths, the machines' internal links and wait points, the tick animated from the forecast |
 | `ui.js` | the shell's state and DOM: modes, sim and turn buttons, thumb pads, swatches, long press, picker |
 | `tools.js` | the tool catalog (from `types.json`) and the swatch drawings |
@@ -3722,7 +3822,8 @@ node --test web/tests/*.test.mjs
 Pure-JS tests (the planner, the placer, the stamp transforms, the run
 tracer, the closed form against the naive oracle, the opcodes, the clock,
 the `.npz` writer, audio settings in a save, the wake list against the
-full tick, and the worker's mirror against a reference) run in Node, with no npm and no browser. The whole tick against the
+full tick, the fast tick against Sim, and the worker's mirror against a
+reference) run in Node, with no npm and no browser. The whole tick against the
 desktop's is a separate, slower check (about 25 s for every save):
 
 ```bash

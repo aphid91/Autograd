@@ -117,7 +117,7 @@ function reference(board) {
 function same(pair, ref, at) {
   const a = stateLine(pair.mirror), b = stateLine(ref.sim);
   if (a !== b) {
-    const pa = a.split(" s"), pb = b.split(" s");
+    const pa = a.split(" ; "), pb = b.split(" ; ");
     const i = pa.findIndex((x, j) => x !== pb[j]);
     assert.fail(`${at}: the mirror differs, first at ${pa[i]?.slice(0, 140)} vs ${pb[i]?.slice(0, 140)}`);
   }
@@ -133,7 +133,7 @@ for (const name of SAVES) {
     const ref = reference(await loadBoard(path));
     const chunks = [1, 7, 60, 3, 25, 1, 40];
     let t = 0, frames = 0;
-    const run = (n) => { for (let i = 0; i < n; i++) { pair.host.sim.step(); ref.sim.step(); } t += n; };
+    const run = (n) => { for (let i = 0; i < n; i++) { pair.host.ticker().step(); ref.sim.step(); } t += n; };
     const frame = (label) => { pair.frame(); ref.sim.sync(); same(pair, ref, `${label}, tick ${t}`); frames++; };
 
     for (let i = 0; i < 14; i++) { run(chunks[i % chunks.length]); frame("running"); }
@@ -141,7 +141,7 @@ for (const name of SAVES) {
     // The worker ticks on past the last delta, unseen -- Pixels firing among
     // it -- and then an edit lands: those ticks are the old board's, and
     // nothing of them (a Pixel fire included) may reach the mirror.
-    for (let i = 0; i < 9; i++) pair.host.sim.step();
+    for (let i = 0; i < 9; i++) pair.host.ticker().step();
     // An edit on both boards: a Source's value (a rebuild on each side).
     const src = pair.mirror.gates.find(g => g.td.name === "source");
     pair.mirror.board.setEmit(src.row, 3.5);
@@ -150,14 +150,14 @@ for (const name of SAVES) {
     for (let i = 0; i < 6; i++) { run(chunks[i]); frame("after an edit"); }
 
     // A Reset on both (tick 0, a rebuild), with the worker ahead again.
-    for (let i = 0; i < 9; i++) pair.host.sim.step();
+    for (let i = 0; i < 9; i++) pair.host.ticker().step();
     pair.mirror.reset(); ref.sim.reset(); t = 0;
     frame("after a Reset");
     for (let i = 0; i < 6; i++) { run(chunks[i + 1]); frame("after a Reset"); }
 
     // The main thread takes over with a delta in flight: the worker ticks
     // on unseen, then the mirror steps itself and sends its state back.
-    for (let i = 0; i < 9; i++) pair.host.sim.step();
+    for (let i = 0; i < 9; i++) pair.host.ticker().step();
     pair.send({ type: "pull" });                  // a reply the takeover makes stale
     pair.takeOver(12);
     for (let i = 0; i < 12; i++) ref.sim.step();
@@ -203,7 +203,7 @@ test("a worker started late, after edits, lines up with the mirror", { skip: !ex
   same({ mirror }, ref, "before the worker");
   const pair = new Pair(null, mirror);
   for (let f = 0; f < 10; f++) {
-    for (let i = 0; i < 11; i++) { pair.host.sim.step(); ref.sim.step(); }
+    for (let i = 0; i < 11; i++) { pair.host.ticker().step(); ref.sim.step(); }
     pair.frame();
     same(pair, ref, `frame ${f}`);
   }
@@ -222,7 +222,7 @@ test("the worker's loop ticks at its rate and stops when paused", { skip: !exist
   host.message({ type: "play", rate: 600, frac: 0 });
   host.slice();                                  // the first look only starts the clock
   for (let f = 0; f < 60; f++) { now += 1000 / 60; host.message({ type: "pull" }); host.slice(); }
-  const ticked = host.sim.tick;
+  const ticked = host.ticker().tick;
   assert.ok(ticked >= 599 && ticked <= 600, `one second at 600 tps is 600 ticks, give or take float residue: ${ticked}`);
   host.message({ type: "pause" });
   const d = posted.at(-1);
@@ -231,22 +231,22 @@ test("the worker's loop ticks at its rate and stops when paused", { skip: !exist
   assert.equal(d.playing, false);
   now += 1000;
   assert.equal(host.slice(), null);
-  assert.equal(host.sim.tick, ticked, "nothing ticks while paused");
+  assert.equal(host.ticker().tick, ticked, "nothing ticks while paused");
 
   // Playing, but nobody asking: a background tab. It idles after IDLE_MS
   // and the next request starts it again without catching up.
   host.message({ type: "play", rate: 600, frac: 0 });
   host.slice();
   for (let f = 0; f < 120; f++) { now += 1000 / 60; host.slice(); }
-  const idle = host.sim.tick - ticked;
+  const idle = host.ticker().tick - ticked;
   assert.ok(idle > 0 && idle <= 600 * IDLE_MS / 1000 + 1, `ticked ${idle} unasked, then stopped`);
   assert.equal(host.slice(), null, "idle: the loop stops");
   host.message({ type: "pull" });
   host.slice();
   now += 1000 / 60;
   host.slice();
-  assert.ok(host.sim.tick - ticked - idle <= 11, "a pull restarts it without catching up");
-  assert.ok(host.sim.tick - ticked - idle >= 9, "...and it ticks again");
+  assert.ok(host.ticker().tick - ticked - idle <= 11, "a pull restarts it without catching up");
+  assert.ok(host.ticker().tick - ticked - idle >= 9, "...and it ticks again");
 });
 
 // The recorder reconfigures without a rebuild when the sound selection
@@ -254,11 +254,11 @@ test("the worker's loop ticks at its rate and stops when paused", { skip: !exist
 // candidates under the same epoch: its generation is what drops them.
 test("audio recorded under an old configuration is dropped", { skip: !existsSync(join(root, "cpu.npz")) }, async () => {
   const pair = new Pair(await loadBoard(join(root, "cpu.npz")));
-  for (let f = 0; f < 4; f++) { for (let i = 0; i < 10; i++) pair.host.sim.step(); pair.frame(); }
+  for (let f = 0; f < 4; f++) { for (let i = 0; i < 10; i++) pair.host.ticker().step(); pair.frame(); }
   const heardBefore = heard(pair.log).bits.length;
   assert.ok(heardBefore >= 30, `heard ${heardBefore} ticks before the change`);
   // Ticks the worker records under the current configuration, in flight...
-  for (let i = 0; i < 10; i++) pair.host.sim.step();
+  for (let i = 0; i < 10; i++) pair.host.ticker().step();
   pair.host.message({ type: "pull" });
   // ...when the selection changes: half the board.
   const W = pair.mirror.board.width, sel = new Set();
@@ -270,7 +270,7 @@ test("audio recorded under an old configuration is dropped", { skip: !existsSync
   // The next frame sends the new configuration -- what the worker ticked
   // before it arrived is under the old one, and dropped too -- and
   // recording carries on.
-  for (let f = 0; f < 3; f++) { for (let i = 0; i < 10; i++) pair.host.sim.step(); pair.frame(); }
+  for (let f = 0; f < 3; f++) { for (let i = 0; i < 10; i++) pair.host.ticker().step(); pair.frame(); }
   assert.equal(heard(pair.log).bits.length, before + 20, "recording resumes under the new configuration");
 });
 
@@ -283,7 +283,7 @@ test("audio straight from the worker: the reference's ticks, and a pause ends wi
   const path = join(root, "cpu.npz");
   const pair = new Pair(await loadBoard(path), null, true), ref = reference(await loadBoard(path));
   for (let f = 0; f < 12; f++) {
-    for (let i = 0; i < 25; i++) { pair.host.sim.step(); ref.sim.step(); }
+    for (let i = 0; i < 25; i++) { pair.host.ticker().step(); ref.sim.step(); }
     pair.frame();
     same(pair, ref, `frame ${f}`);
   }
@@ -295,7 +295,7 @@ test("audio straight from the worker: the reference's ticks, and a pause ends wi
   assert.deepEqual(a.f1.slice(-250), b.f1.slice(-250), "group 1 clicks");
   assert.ok(pair.log.every(m => m.type !== "ticks" || m.gen === pair.rec.cfgGen), "every batch carries the recorder's generation");
   // Ticks the worker runs between requests, then a pause.
-  for (let i = 0; i < 7; i++) pair.host.sim.step();
+  for (let i = 0; i < 7; i++) pair.host.ticker().step();
   const before = heard(pair.log).bits.length;
   pair.host.message({ type: "pause" });
   assert.equal(pair.log.at(-1).type, "stop", "the stop comes last");
@@ -313,7 +313,7 @@ test("a rate change does not relabel the ticks already run", { skip: !existsSync
   const pair = new Pair(await loadBoard(join(root, "cpu.npz")), null, true);
   pair.frame();
   const ranAt = [];   // the rate each tick ran at, by tick number
-  const run = (n) => { for (let i = 0; i < n; i++) { ranAt[pair.host.sim.tick] = pair.host.clock.rate; pair.host.sim.step(); } };
+  const run = (n) => { for (let i = 0; i < n; i++) { ranAt[pair.host.ticker().tick] = pair.host.clock.rate; pair.host.ticker().step(); } };
   pair.host.message({ type: "rate", rate: 30 });
   run(5);
   pair.host.message({ type: "rate", rate: 10000 });
