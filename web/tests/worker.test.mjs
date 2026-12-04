@@ -262,6 +262,56 @@ test("the worker's loop ticks at its rate and stops when paused", { skip: !exist
   assert.ok(host.ticker().tick - ticked - idle >= 9, "...and it ticks again");
 });
 
+// A slice runs past SLICE_MS whenever something else had the thread for a
+// while -- building a delta, a late timer, a garbage collection, a phone's
+// scheduler moving the thread -- and the ticks it did not reach are owed,
+// not surplus. The loop once dropped them at every overrun, which loses
+// ticks on a board that keeps up on average. Each tick here costs 4 µs of
+// the fake clock (a 250k board), every frame's delta 2 ms, and every 100 ms
+// the thread stalls for 20: at 150k it is 92% busy and must reach the rate;
+// at 500k it is overloaded, runs at what it can, and its backlog stays
+// bounded.
+test("near capacity the loop keeps its rate; past it the backlog stays bounded", { skip: !existsSync(join(root, "cpu.npz")) }, async () => {
+  let now = 0;
+  const host = new SimHost(T, () => {}, () => now);
+  const board = await loadBoard(join(root, "cpu.npz"));
+  const mirror = new Sim(T, board);
+  host.message(structuredClone({ ...boardMessage(mirror, { free: [], next: 1, tick: 0 }, true), transfer: undefined, epoch: 1 }));
+  const COST = 0.004, DELTA_MS = 2, GAP = 0.01, FRAME = 1000 / 60, STALL_MS = 20, STALL_EVERY = 100;
+  const slow = new WeakSet();
+  const ticker = host.ticker.bind(host);
+  host.ticker = () => {
+    const s = ticker();
+    if (s && !slow.has(s)) {
+      slow.add(s);
+      // Every tick is charged once, in step(): a batch is run as steps.
+      const step = s.step.bind(s);
+      s.step = () => { step(); now += COST; };
+      s.run = (n) => { for (let i = 0; i < n; i++) s.step(); };
+    }
+    return s;
+  };
+  const play = (rate, ms) => {
+    host.message({ type: "play", rate, frac: 0 });
+    const t0 = host.ticker().tick, end = now + ms;
+    let frame = now + FRAME, stall = now + STALL_EVERY, most = 0;
+    while (now < end) {
+      const w = host.slice();
+      now += (w > 0 ? w : 0) + GAP;
+      most = Math.max(most, host.clock.frac);
+      if (now >= frame) { host.message({ type: "pull" }); now += DELTA_MS; frame += FRAME; }
+      if (now >= stall) { now += STALL_MS; stall += STALL_EVERY; }
+    }
+    host.message({ type: "pause" });
+    return { tps: (host.ticker().tick - t0) * 1000 / ms, most };
+  };
+  const below = play(150000, 600);
+  assert.ok(below.tps > 0.98 * 150000, `150k on a 250k board with stalls reached ${Math.round(below.tps)} tps`);
+  const over = play(500000, 300);
+  assert.ok(over.tps > 0.6 * 250000 && over.tps < 250000, `500k on a 250k board ran at ${Math.round(over.tps)} tps`);
+  assert.ok(over.most <= 500000 * 0.05 + 1, `overloaded, the backlog stays bounded: ${Math.round(over.most)} ticks`);
+});
+
 // The recorder reconfigures without a rebuild when the sound selection
 // changes, so a delta already in flight carries bits numbered for the old
 // candidates under the same epoch: its generation is what drops them.

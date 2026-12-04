@@ -149,7 +149,8 @@ held inside a machine still draw: View > items hides those), sources
 colours** (both on by default), a **status
 colours** folder of pickers for both, and an **fps counter** -- frames and
 ticks per second actually reached, over half-second windows, top-left of
-the board under the sound button), Dev, Debug, and
+the board under the sound button, plus ticks dropped per second while any
+are), Dev, Debug, and
 the Status folder. **The rarely changed View and Audio controls live in
 Dev** -- grid lines (off by default), ports, source values, pan momentum,
 stalled but moving: green and pixel max size under **Dev > View**, and
@@ -1889,7 +1890,20 @@ Smaller parts:
 - **The loop** runs a slice of at most `SLICE_MS` (6 ms) at a time, so a
   request or a pause is never kept waiting, and chains slices through a
   `MessageChannel` post rather than `setTimeout`, which clamps to 4 ms. At a
-  slow rate it sleeps until the next tick is due.
+  slow rate it sleeps until the next tick is due. **A slice that runs out of
+  time owes the ticks it did not reach to the next**, up to `BACKLOG_MS`
+  (50 ms) of them at the rate; only past that are they dropped, which is
+  what overload looks like. It used to drop them at every overrun, and an
+  overrun is usually not overload: anything that takes the thread for a
+  while -- building a delta, a late timer, a garbage collection, a phone
+  moving the thread between cores -- makes the next slice owe more than
+  6 ms whenever the rate is near capacity. Those ticks were lost on a board
+  that keeps up on average; a 20 ms stall every 100 ms cost 10% of a 150k
+  rate on a 250k board ("near capacity the loop keeps its rate" in
+  worker.test.mjs, which also pins the bound). The fps counter shows
+  **dropped/s** beside the tps whenever ticks are dropped (the worker's
+  running total rides every delta; this thread's step budget adds its own),
+  so a rate that falls short says whether the tick could not keep up.
 - **Debug > sim worker** switches it off, for comparing; off, `paint()`
   steps the mirror within `STEP_BUDGET_MS` as before. If the worker fails to
   start (or posts an error), it stays off for the session and the main

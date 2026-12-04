@@ -1536,18 +1536,25 @@ const STEP_BUDGET_MS = 12;
 
 // View > fps counter: frames and ticks counted over a half-second window.
 const fpsEl = document.getElementById("fps");
-const fpsWin = { t0: null, frames: 0, ticks: 0 };
+// Ticks due but dropped -- by the worker's loop (its clock's running total,
+// in every delta) or this thread's step budget -- shown beside the tps
+// while there are any, so a rate falling short says whether it was the
+// tick that could not keep up.
+const fpsWin = { t0: null, frames: 0, ticks: 0, dropped: 0 };
+let frameDropped = 0;
 function countFrame(now, ticks) {
   if (!view.fps) { fpsEl.hidden = true; fpsWin.t0 = null; return; }
   fpsEl.hidden = false;
   // Paused, frames are drawn only on demand, so a rate would mean nothing.
   if (!sim || clock.paused) { fpsEl.textContent = "paused"; fpsWin.t0 = null; return; }
-  if (fpsWin.t0 === null) { Object.assign(fpsWin, { t0: now, frames: 0, ticks: 0 }); return; }
-  fpsWin.frames++; fpsWin.ticks += ticks;
+  if (fpsWin.t0 === null) { Object.assign(fpsWin, { t0: now, frames: 0, ticks: 0, dropped: 0 }); return; }
+  fpsWin.frames++; fpsWin.ticks += ticks; fpsWin.dropped += frameDropped;
   const dt = now - fpsWin.t0;
   if (dt >= 500) {
-    fpsEl.textContent = `${Math.round(fpsWin.frames * 1000 / dt)} fps · ${Math.round(fpsWin.ticks * 1000 / dt)} tps`;
-    Object.assign(fpsWin, { t0: now, frames: 0, ticks: 0 });
+    const dropped = Math.round(fpsWin.dropped * 1000 / dt);
+    fpsEl.textContent = `${Math.round(fpsWin.frames * 1000 / dt)} fps · ${Math.round(fpsWin.ticks * 1000 / dt)} tps` +
+      (dropped > 0 ? ` · ${dropped} dropped/s` : "");
+    Object.assign(fpsWin, { t0: now, frames: 0, ticks: 0, dropped: 0 });
   }
 }
 // View > look > bloom (bloom.js): imported the first time the intensity is
@@ -1738,6 +1745,7 @@ const W = {
   rate: 0, pixels: null, sleeping: null, fast: null, wasm: null, audioGen: null, gainGen: null,
   audioLink: null,   // the audio engine whose synth the worker sends ticks to directly
   blurG: 0,          // motion blur's grid spacing as last sent (0: off)
+  dropped: null,     // the worker's dropped-tick total in its last delta (the fps counter's dropped/s)
   queue: null,       // this frame's deltas, held for motion blur to step through
 };
 let workerWanted = true;   // Debug > sim worker
@@ -1863,6 +1871,8 @@ function workerFrame(hold = false, k = 1) {
     if (audio && !bakedPlay) audio.rec.ingest(d.audio);
     ran = Math.max(0, d.tick - t0);
     W.at = d.at; W.frac = d.frac;
+    if (W.dropped !== null && d.dropped >= W.dropped) frameDropped += d.dropped - W.dropped;
+    W.dropped = d.dropped ?? null;
   }
   if (!clock.paused) {
     if (!W.running) {
@@ -1897,6 +1907,7 @@ function paint(now) {
   P.frameStart(now);
   P.begin("paint");
   let ran = 0;
+  frameDropped = 0;
   // The frame interval, smoothed (motion blur's grid follows it).
   if (MB.lastFrame !== null) {
     const dt = Math.min(0.1, Math.max(1 / 240, (now - MB.lastFrame) / 1000));
@@ -1965,7 +1976,7 @@ function paint(now) {
       if (k > 1) MB.drawn = blurFrame(k, last + clock.frac, stepTo, () => stepTo(last));
       else stepTo(last);
       ran = sim.tick - tick0;
-      if (ran < n) clock.dropped += n - ran;
+      if (ran < n) { clock.dropped += n - ran; frameDropped += n - ran; }
       if (ran) mirrorMoved();
     } else if (k > 1) {
       // Paused: still a blur while the camera moves.

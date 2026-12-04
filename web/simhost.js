@@ -349,6 +349,12 @@ export const AUDIO_POST_MS = 5;
 export const MAX_CHUNKS = 256;
 // How often a slice reads the clock, in ticks (a power of two, less one).
 const CHECK_MASK = 31;
+// The most a slice that runs out of time carries over to the next, in ms of
+// ticks at the rate; past it they are dropped. A slice that overruns near
+// capacity is usually not overload -- a delta was built, a timer came late --
+// and dropping its unrun ticks every time held a board that keeps up on
+// average far below its rate (see slice()).
+export const BACKLOG_MS = 50;
 
 export class SimHost {
   // `post(message, transfer)` sends to the main thread; `now()` is the clock.
@@ -645,9 +651,15 @@ export class SimHost {
   }
 
   // One run of the loop: the ticks the clock says are due, for at most
-  // SLICE_MS; a backlog past that is dropped, as the main thread's frame
-  // budget drops it, so a rate the board cannot keep up slows rather than
-  // falling ever further behind. Returns how long until it should run again.
+  // SLICE_MS. What it does not reach is owed to the next slice, up to
+  // BACKLOG_MS of ticks; past that they are dropped, so a rate the board
+  // cannot keep up slows rather than falling ever further behind. Dropping
+  // at every overrun, as this once did, lost ticks below capacity too: near
+  // it, anything else taking the thread for a moment (building a delta, a
+  // late timer) made a slice overrun, its loss made the next one as long,
+  // and the loop settled at a steady fraction of the rate -- on a phone,
+  // 150k reached at 250k and 210k at 300k, on a board that manages 275k.
+  // Returns how long until it should run again.
   slice() {
     if (!this.playing || !this.sim) return null;
     const now = this.now();
@@ -663,7 +675,12 @@ export class SimHost {
     // a tick (WasmSim.run(); a FastSim or a Sim just steps).
     const batch = !this.script && !(this.blurG > 0) && s.run;
     for (let i = 0; i < n;) {
-      if (i > 0 && this.now() - t0 > SLICE_MS) { this.clock.dropped += n - i; break; }
+      if (i > 0 && this.now() - t0 > SLICE_MS) {
+        const left = n - i, keep = Math.min(left, Math.ceil(this.clock.rate * BACKLOG_MS / 1000));
+        this.clock.frac += keep;
+        this.clock.dropped += left - keep;
+        break;
+      }
       if (batch) {
         const k = Math.min(CHECK_MASK + 1, n - i);
         s.run(k);
