@@ -20,6 +20,7 @@ import { VIDEO_FPS, frameCount, frameBox, cropBox } from "./video-params.js";
 const boxCam = (b) => ({ cx: b.cx, cy: b.cy, zoom: 1, w: 2 * b.hw, h: 2 * b.hh });
 import { Camera } from "./camera.js";
 import { frameSampleTimes } from "./mblur.js";
+import { FastSim } from "./fastsim.js";
 
 const CODECS = ["avc", "vp9", "av1"];        // best-supported first (Fluoddity's order)
 const AUDIO_CODECS = ["aac", "opus"];
@@ -42,15 +43,48 @@ const YIELD_MS = 30;                          // drawing between yields to the p
 // glided -- the camera is script.boxAt(tick) cropped to the video's aspect,
 // and script.onFrame(tick) runs before each frame is drawn (the layers'
 // view). The sim is expected to carry its own beforeStep for the presses.
+//
+// ONE PASS, ON THE FAST TICK. The ticks are run once, by a FastSim compiled
+// from `sim` (fastsim.js), and each frame (each blur sample) writes its
+// state into `sim` for `draw` to read; with sound, the same FastSim is
+// heard in chunks as live play is (audio-bake.js FastBake), stepped tick by
+// tick in lockstep with the frames and rendered as they go. The soundtrack
+// used to be a whole separate run of the ticks, on Sim and the per-tick
+// recorder, before the first frame. A board the fast tick cannot run
+// (FastSim.supports()) still takes that way, as `audio.bake` gives it.
 export async function recordVideo({ sim, settings, startCam, endCam, draw, blur = null, audio, writable,
                                     onProgress, shouldStop, script = null }) {
   const W = settings.width, H = settings.height;
   const frames = frameCount(settings), tps = settings.tps, t0 = sim.tick;
   const yieldNow = () => new Promise(r => setTimeout(r, 0));
 
-  // The soundtrack first: the same ticks, baked with no deadline.
+  const fast = FastSim.supports(sim) ? await (await import("./audio-bake.js")).fastOf(sim) : null;
+  let bake = null;
+  if (fast) {
+    fast.beforeStep = sim.beforeStep;
+    fast.screen = sim.screen;
+    fast.truthOn = sim.truthOn;
+    if (audio) {
+      const { FastBake } = await import("./audio-bake.js");
+      const timeline = audio.timeline ?? null;
+      const end = timeline ? t0 + Math.max(1, Math.ceil(timeline.tickAt(settings.duration)))
+                           : t0 + Math.max(1, Math.round(settings.duration * tps));
+      bake = new FastBake({ fast, sim, params: audio.params, rate: tps, sampleRate: 48000, selection: audio.selection,
+                            space: audio.space ?? null, spaceAt: audio.spaceAt ?? null, timeline, t0, end });
+    }
+  }
+  // Tick `t` reached, and its state where `draw` reads it.
+  let shown = -1;
+  const stepTo = (t) => {
+    if (!fast) { while (sim.tick < t) sim.step(); return; }
+    while (fast.tick < t) { if (bake) bake.step(); else fast.step(); }
+    if (fast.tick !== shown) { fast.writeTo(sim); shown = fast.tick; }
+  };
+  stepTo(t0);
+
+  // The old way's soundtrack: the same ticks, baked first, with no deadline.
   let sound = null;
-  if (audio) {
+  if (audio && !fast) {
     sound = await audio.bake({
       start: sim, params: audio.params, rate: tps, seconds: settings.duration, sampleRate: 48000, t0, selection: audio.selection,
       space: audio.space ?? null, spaceAt: audio.spaceAt ?? null, timeline: audio.timeline ?? null, prepare: audio.prepare ?? null,
@@ -64,7 +98,8 @@ export async function recordVideo({ sim, settings, startCam, endCam, draw, blur 
   for (const c of CODECS) if (await MB.canEncodeVideo(c, { width: W, height: H })) { codec = c; break; }
   if (!codec) throw new Error(`this browser cannot encode ${W}×${H} video; try a smaller size or a Chromium browser`);
   let acodec = null;
-  if (sound) for (const c of AUDIO_CODECS) if (await MB.canEncodeAudio(c, { numberOfChannels: 1, sampleRate: sound.sampleRate })) { acodec = c; break; }
+  const audioRate = sound ? sound.sampleRate : 48000;
+  if (sound || bake) for (const c of AUDIO_CODECS) if (await MB.canEncodeAudio(c, { numberOfChannels: 1, sampleRate: audioRate })) { acodec = c; break; }
 
   // Streaming to a chosen file keeps memory flat (metadata at the end);
   // buffering puts it at the front so the download seeks at once.
@@ -79,22 +114,26 @@ export async function recordVideo({ sim, settings, startCam, endCam, draw, blur 
   const video = new MB.CanvasSource(canvas, { codec, quality, latencyMode: "quality" });
   output.addVideoTrack(video, { frameRate: VIDEO_FPS });
   let track = null;
-  if (sound && acodec) {
+  if ((sound || bake) && acodec) {
     track = new MB.AudioBufferSource({ codec: acodec, quality });
     output.addAudioTrack(track);
   }
   await output.start();
 
   // The soundtrack goes in a second at a time beside the frames, so the
-  // muxer can interleave as it goes rather than hold it all.
+  // muxer can interleave as it goes rather than hold it all: from the bake
+  // in step with the frames as far as it has rendered, or the whole one
+  // baked first.
   let audioDone = 0;
   const feedAudio = async (upToSec) => {
     if (!track) return;
-    const end = Math.min(sound.samples.length, Math.round(upToSec * sound.sampleRate));
+    if (bake && !sound) bake.pump();
+    const src = sound ? sound.samples : bake.ready();
+    const end = Math.min(src.length, Math.round(upToSec * audioRate));
     while (audioDone < end) {
-      const n = Math.min(sound.sampleRate, end - audioDone);
-      const buf = new AudioBuffer({ numberOfChannels: 1, length: n, sampleRate: sound.sampleRate });
-      buf.copyToChannel(sound.samples.subarray(audioDone, audioDone + n), 0);
+      const n = Math.min(audioRate, end - audioDone);
+      const buf = new AudioBuffer({ numberOfChannels: 1, length: n, sampleRate: audioRate });
+      buf.copyToChannel(src.subarray(audioDone, audioDone + n), 0);
       await track.add(buf);
       audioDone += n;
     }
@@ -122,7 +161,7 @@ export async function recordVideo({ sim, settings, startCam, endCam, draw, blur 
         // itself; none before the first frame (the video starts at t0).
         blur.begin(ctx);
         for (const t of frameSampleTimes(at, span, blur.k, t0)) {
-          while (sim.tick < Math.floor(t)) sim.step();
+          stepTo(Math.floor(t));
           script?.onFrame(t - t0);
           aim(t);
           blur.sample(ctx, sim, cam, t - sim.tick);
@@ -131,7 +170,7 @@ export async function recordVideo({ sim, settings, startCam, endCam, draw, blur 
         aim(at);
         blur.finish(ctx, sim, cam, at - sim.tick);
       } else {
-        while (sim.tick < Math.floor(at)) sim.step();
+        stepTo(Math.floor(at));
         script?.onFrame(at - t0);
         aim(at);
         draw(ctx, sim, cam, at - sim.tick);
@@ -148,6 +187,12 @@ export async function recordVideo({ sim, settings, startCam, endCam, draw, blur 
     if (done === 0) {
       await writable?.abort?.().catch(() => {});
       return { kind: "empty" };
+    }
+    // The rest of the soundtrack: its last ticks, after the last frame's.
+    // Not for a recording stopped early, which keeps what it has.
+    if (bake && done === frames) {
+      sound = bake.finish(settings.duration);
+      await feedAudio(settings.duration);
     }
     video.close();
     track?.close();

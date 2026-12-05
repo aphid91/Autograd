@@ -90,7 +90,13 @@ export class Recorder {
     if (key === this.spaceKey) return;
     this.space = space;
     this.spaceKey = key;
-    if (this.sim && this.rebuilds === this.sim.stats.rebuilds) { this.flush(this.lastRate || 1); this.sendSpace(this.sim); }
+    if (this.sim && this.rebuilds === this.sim.stats.rebuilds) {
+      this.flush(this.lastRate || 1);
+      // A bake renders what is fed before the new weights reach the synth,
+      // which applies them the moment they arrive (audio-bake.js).
+      this.beforeSpace?.();
+      this.sendSpace(this.sim);
+    }
   }
 
   // The weights for the current candidates and gates, to the synth.

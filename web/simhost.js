@@ -34,6 +34,9 @@
 // process and holds the mirror to a reference timeline, tick for tick.
 
 import { Sim, Clock } from "./sim.js";
+import { FastSim } from "./fastsim.js";
+import { WasmSim, wasmModule } from "./wasmsim.js";
+import { ChunkTap } from "./chunktap.js";
 import { Board } from "./board.js";
 import { isCut } from "./mblur.js";
 import { InputCursor, applyInput } from "./script.js";
@@ -142,7 +145,7 @@ class AudioTap {
 }
 
 // The buffers an audio batch (a tap's take(), or Recorder.flush()) can carry.
-export const audioBuffers = (a) => [a.bits, a.f0, a.f1, a.f0F, a.f1F, a.to, a.tf, a.ke].filter(Boolean).map(x => x.buffer);
+export const audioBuffers = (a) => [a.bits, a.f0, a.f1, a.f0F, a.f1F, a.to, a.tf, a.ke, a.di, a.dv, a.doff, a.s0, a.s1, a.s0F, a.s1F].filter(Boolean).map(x => x.buffer);
 
 // --- the dynamic state, as messages -------------------------------------------
 
@@ -190,6 +193,51 @@ export function takeDelta(sim, tr, extra = {}) {
   if (sim.truthOn) {
     d.runTruth = Uint8Array.from(runs, oi => sim.order[oi].truth);
     d.rowTruth = Uint8Array.from(rows, r => sim.truth[r]);
+    d.transfer.push(d.runTruth.buffer, d.rowTruth.buffer);
+  }
+  return d;
+}
+
+// takeDelta() for a FastSim (fastsim.js): the same message, read from its
+// arrays. A folded Source's row is in the tracker when a zone of it emptied
+// (FastSim.emptied()); its refill makes no event, so a row sent while a
+// zone was empty is carried into the next delta too, which then shows it
+// full again.
+export function fastDelta(fast, tr, extra = {}) {
+  const T = fast.T, G = gateSlots(T);
+  fast.takeChanges(tr);
+  const runs = Int32Array.from(tr.runs), runVals = new Float64Array(runs.length * RUN_FIELDS);
+  runs.forEach((oi, j) => {
+    const o = j * RUN_FIELDS;
+    runVals[o] = fast.head[oi]; runVals[o + 1] = fast.tail[oi]; runVals[o + 2] = fast.anchor[oi];
+    runVals[o + 3] = fast.lastPush[oi]; runVals[o + 4] = fast.lastPop[oi];
+  });
+  const pushes = Int32Array.from(tr.pushes), n = pushes.length / 2;
+  const enter = new Float64Array(n), payload = new Float32Array(n);
+  for (let j = 0; j < n; j++) {
+    const at = fast.base[pushes[2 * j]] + pushes[2 * j + 1];
+    enter[j] = fast.enter[at]; payload[j] = fast.payload[at];
+  }
+  const rows = Int32Array.from(tr.rows), chans = new Float32Array(rows.length * G), fired = new Int32Array(rows.length);
+  const carry = [];
+  rows.forEach((r, j) => {
+    const g = fast.gateAt(r);
+    fast.rowState(g, chans, j * G);
+    fired[j] = fast.firedAt(g);
+    if (fast.refilling(g)) carry.push(r);
+  });
+  const pixels = Float64Array.from(tr.pixels);
+  const keys = tr.keys ? [...fast.keys].map(([r, q]) => [r, q.slice()]) : null;
+  const buttons = tr.keys ? [...fast.buttons].map(([r, b]) => [r, b.ev, b.on ? 1 : 0, b.held]) : null;
+  tr.clear();
+  for (const r of carry) tr.row(r);
+  const d = { type: "delta", tick: fast.tick, stats: { ...fast.stats }, runs, runVals, pushes, enter, payload,
+              rows, chans, fired, pixels, ...(keys ? { keys, buttons } : {}), ...extra };
+  d.transfer = [runs.buffer, runVals.buffer, pushes.buffer, enter.buffer, payload.buffer,
+                rows.buffer, chans.buffer, fired.buffer, pixels.buffer];
+  if (fast.truthOn) {
+    d.runTruth = Uint8Array.from(runs, oi => fast.runTruth[oi]);
+    d.rowTruth = Uint8Array.from(rows, r => fast.truthAt(fast.gateAt(r)));
     d.transfer.push(d.runTruth.buffer, d.rowTruth.buffer);
   }
   return d;
@@ -299,6 +347,14 @@ export const AUDIO_POST_MS = 5;
 // slice -- merging is safe, dropping a slice would not be (a delta is only
 // what changed since the last one).
 export const MAX_CHUNKS = 256;
+// How often a slice reads the clock, in ticks (a power of two, less one).
+const CHECK_MASK = 31;
+// The most a slice that runs out of time carries over to the next, in ms of
+// ticks at the rate; past it they are dropped. A slice that overruns near
+// capacity is usually not overload -- a delta was built, a timer came late --
+// and dropping its unrun ticks every time held a board that keeps up on
+// average far below its rate (see slice()).
+export const BACKLOG_MS = 50;
 
 export class SimHost {
   // `post(message, transfer)` sends to the main thread; `now()` is the clock.
@@ -307,6 +363,14 @@ export class SimHost {
     this.post = post;
     this.now = now;
     this.sim = null;
+    // The fast tick (fastsim.js), compiled from `sim`, while it can be used:
+    // then IT is the state, and `sim` is stale until settle() writes it back.
+    // Not while audio records (the tap hears Sim's ticks) or the wake list
+    // is switched off (a comparison of the full scan), nor on a board with
+    // two feeders on one lane (FastSim.supports()).
+    this.fast = null;
+    this.fastWanted = true;
+    this.wasmWanted = true;      // Debug > wasm tick: the FastSim in WebAssembly, when it is loaded
     this.tr = null;
     this.clock = new Clock(30);
     this.applied = [];           // presses and keys applied, [tick, kind, row, value], for the next delta
@@ -337,12 +401,14 @@ export class SimHost {
         // The main thread's state wins: anything ticked here since is dropped,
         // and the next tick starts with everything awake.
         this.epoch = m.epoch;
-        if (this.sim) { applyFull(this.sim, m); this.sim.wakeAll(); this.tr?.clear(); this.tap?.take(); }
+        this.fast = null;            // its state is the one being replaced
+        if (this.tap instanceof ChunkTap) this.tap = null;   // ...and its tap's chunks with it
+        if (this.sim) { applyFull(this.sim, m); this.sim.wakeAll(); this.tr?.clear(); this.tap?.take(); this.refresh(); }
         // A script being followed carries on from the new state's tick.
         this.script = this.scriptInputs && this.sim ? new InputCursor(this.scriptInputs, this.sim.tick) : null;
         this.chunks = [];
         return;
-      case "play": this.clock.setRate(m.rate); this.clock.frac = m.frac ?? this.clock.frac; this.clock.paused = false; this.playing = true; this.last = null; this.pulled = this.now(); return;
+      case "play": this.clock.setRate(m.rate); this.tapRate(); this.clock.frac = m.frac ?? this.clock.frac; this.clock.paused = false; this.playing = true; this.last = null; this.pulled = this.now(); return;
       case "pause":
         this.playing = false; this.clock.paused = true; this.reply();
         // The synth's last ticks, then its stop, down the same line, so
@@ -356,13 +422,16 @@ export class SimHost {
         // a loud or quiet blip of the ticks just before it.
         if (m.rate !== this.clock.rate) this.sendAudio();
         this.clock.setRate(m.rate);
+        this.tapRate();
         return;
       case "pull": this.pulled = this.now(); this.reply(); return;
       case "pixels": this.pixelsOn = m.on; this.wire(); return;
-      case "sleeping": this.sleeping = m.on; this.sim?.setSleeping(m.on); return;
-      case "truth": this.truthOn = m.on; if (this.sim) this.sim.truthOn = m.on; return;
+      case "sleeping": this.settle(); this.sleeping = m.on; this.sim?.setSleeping(m.on); this.refresh(); return;
+      case "truth": this.truthOn = m.on; if (this.sim) this.sim.truthOn = m.on; if (this.fast) this.fast.truthOn = m.on; return;
+      case "fast": this.settle(); this.fastWanted = !!m.on; this.refresh(); return;
+      case "wasm": this.settle(); this.wasmWanted = !!m.on; this.refresh(); return;
       case "audio": this.tapCfg = m.cfg; this.wire(); return;
-      case "audioport": this.audioPort?.close?.(); this.audioPort = m.port || null; return;
+      case "audioport": this.audioPort?.close?.(); this.audioPort = m.port || null; this.wire(); return;
       case "blur": this.blurG = m.g > 0 ? m.g : 0; return;
       // A key typed on a keyboard (keyboard.js), while this side ticks. Only
       // onto the board it was typed at: one sent just before an edit or a
@@ -373,16 +442,18 @@ export class SimHost {
       // where it really happened.
       case "key":
         if (this.sim && m.revision === this.sim.board.revision) {
-          this.sim.inject(m.row, m.code);
-          this.applied.push([this.sim.tick, 1, m.row, m.code]);
+          const s = this.ticker();
+          s.inject(m.row, m.code);
+          this.applied.push([s.tick, 1, m.row, m.code]);
         }
         return;
       // A finger arriving on (+1) or leaving (-1) a button (button.js), the
       // same way: only onto the board it was pressed on.
       case "press":
         if (this.sim && m.revision === this.sim.board.revision) {
-          this.sim.press(m.row, m.delta);
-          this.applied.push([this.sim.tick, 0, m.row, m.delta]);
+          const s = this.ticker();
+          s.press(m.row, m.delta);
+          this.applied.push([s.tick, 0, m.row, m.delta]);
         }
         return;
       // A script's presses and keys (script.js inputsOf()), applied each at
@@ -394,7 +465,7 @@ export class SimHost {
       // its own. A new state re-aims it (`state`, above).
       case "script":
         this.scriptInputs = this.sim && m.revision === this.sim.board.revision && m.inputs?.length ? m.inputs : null;
-        this.script = this.scriptInputs ? new InputCursor(this.scriptInputs, m.from ?? this.sim.tick) : null;
+        this.script = this.scriptInputs ? new InputCursor(this.scriptInputs, m.from ?? this.ticker().tick) : null;
         return;
     }
   }
@@ -409,6 +480,7 @@ export class SimHost {
     this.tr?.clear();
     this.chunks = [];
     this.tap = null;
+    this.fast = null;            // compiled from the old board: dropped, never written back
     if (this.sim) { this.sim.track = null; this.sim.audio = null; this.sim.screen = null; }
     // A new board gets a new Sim; an edit keeps this one. Either way it then
     // rebuilds exactly as the mirror's last rebuild did: from the allocator
@@ -430,43 +502,114 @@ export class SimHost {
     this.wire();
   }
 
-  // The tracker, the Pixel log and the audio tap, onto the current Sim.
+  // Whichever is ticking: the FastSim, or the Sim.
+  ticker() { return this.fast || this.sim; }
+
+  // A FastSim of `sim`: in WebAssembly (wasmsim.js) when the module is
+  // loaded and Debug > wasm tick is on, else in JS. The same tick either way.
+  compile(sim) {
+    if (this.wasmWanted && wasmModule()) {
+      try { return WasmSim.createSync(sim); } catch (e) { console.warn?.("WasmSim refused:", e?.message || e); }
+    }
+    return new FastSim(sim);
+  }
+
+  // The Sim, holding the current state: written from the FastSim when one
+  // is ticking (which carries on ticking). For reading it, as a test does.
+  current() {
+    if (this.fast) this.fast.writeTo(this.sim);
+    return this.sim;
+  }
+
+  // The FastSim's state back into the Sim, and the Sim ticking again.
+  settle() {
+    if (!this.fast) return;
+    // What it changed since the last delta goes to the tracker, which the
+    // Sim's own changes then join.
+    if (this.tr) this.fast.takeChanges(this.tr);
+    this.fast.writeTo(this.sim);
+    this.fast = null;
+  }
+
+  // Tick with a FastSim if one can be used now, else with the Sim; and the
+  // audio tap to match. With audio, the FastSim needs the direct line into
+  // the synth (`audioPort`): its tap sends chunks (chunktap.js), which only
+  // the synth reads -- the main thread's Recorder, which takes the per-tick
+  // tap's ticks when there is no line, does not.
+  refresh() {
+    const sim = this.sim;
+    if (!sim) return;
+    const cfg = this.audioCfg;
+    const want = this.fastWanted && this.sleeping && (!cfg || !!this.audioPort) && FastSim.supports(sim);
+    if (!want) {
+      if (this.tap instanceof ChunkTap) { this.sendAudio(); this.tap = null; }
+      this.settle();
+      if (cfg) {
+        AudioTap.config(sim, cfg);
+        if (!this.tap || this.tap.gen !== cfg.gen) {
+          this.tap = new AudioTap(cfg);
+          // As Recorder.configure() does: the wake list hears a sleeping run
+          // still sliding into place only if it was told of it, so a new
+          // recorder starts with everything awake. Without it, runs asleep
+          // when the configuration arrived went unheard while they slid.
+          sim.wakeAll();
+        }
+        sim.audio = this.tap;
+      } else { sim.audio = null; this.tap = null; }
+      return;
+    }
+    if (this.tap instanceof AudioTap) { this.sendAudio(); this.tap = null; }
+    sim.audio = null;
+    if (!this.fast) {
+      try { this.fast = this.compile(sim); } catch (e) { this.fast = null; this.fastWanted = false; this.refresh(); return; }
+      // A folded Source compiled with a zone empty refills on the next tick
+      // with no event to say so (see fastDelta()): its row goes in the next
+      // delta regardless.
+      if (this.tr) for (const g of this.fast.srcs) if (this.fast.refilling(g)) this.tr.row(this.fast.gRow[g]);
+    }
+    const fast = this.fast;
+    fast.tracking = true;
+    fast.screen = sim.screen;
+    fast.truthOn = sim.truthOn;
+    if (cfg) {
+      // A new configuration (an edit, a new sound selection) or a new FastSim
+      // is a new tap; new gains alone (the camera moved) are not, or every
+      // pan would restart the chunk.
+      if (!(this.tap instanceof ChunkTap) || this.tap.gen !== cfg.gen || this.tap.fast !== fast) {
+        if (this.tap) this.sendAudio();
+        this.tap = new ChunkTap(cfg, fast, this.clock.rate);
+      } else this.tap.setGains(cfg);
+    } else this.tap = null;
+    fast.audio = this.tap;
+  }
+
+  // The tracker, the Pixel log and the audio configuration, onto the current
+  // Sim (and its FastSim, refresh()).
   wire() {
     const sim = this.sim;
     if (!sim) return;
     if (!this.tr || this.tr.runFlag.length !== sim.order.length || this.tr.rowFlag.length !== sim.board.rows) {
+      this.settle();
       this.tr = new Tracker(sim.board.rows, sim.order.length);
     }
     sim.track = this.tr;
     sim.screen = this.pixelsOn ? new PixelLog(this.tr) : null;
-    if (this.tapCfg && this.tapCfg.runs === sim.order.length && this.tapCfg.gates === sim.gates.length) {
-      AudioTap.config(sim, this.tapCfg);
-      if (!this.tap || this.tap.gen !== this.tapCfg.gen) {
-        this.tap = new AudioTap(this.tapCfg);
-        // As Recorder.configure() does: the wake list hears a sleeping run
-        // still sliding into place only if it was told of it, so a new
-        // recorder starts with everything awake. Without it, runs asleep
-        // when the configuration arrived went unheard while they slid.
-        sim.wakeAll();
-      }
-      sim.audio = this.tap;
-    } else {
-      sim.audio = null;
-      this.tap = null;
-    }
+    this.audioCfg = this.tapCfg && this.tapCfg.runs === sim.order.length && this.tapCfg.gates === sim.gates.length ? this.tapCfg : null;
+    this.refresh();
   }
 
   // The script's inputs due at the current tick, onto the sim.
   scriptDue() {
     const sim = this.sim;
-    this.script.due(sim.tick, (kind, row, v) => applyInput(sim, kind, row, v));
+    const s = this.ticker();
+    this.script.due(s.tick, (kind, row, v) => applyInput(s, kind, row, v));
 
   }
 
   reply() {
     if (!this.sim) return;
     const inputs = this.applied.length ? this.applied.splice(0) : null;
-    const d = takeDelta(this.sim, this.tr, { inputs,
+    const d = this.delta({ inputs,
       epoch: this.epoch, frac: this.clock.frac, at: performance.timeOrigin + this.now(),
       dropped: this.clock.dropped, playing: this.playing, audio: this.audioPort ? null : this.tap?.take() ?? null,
     });
@@ -484,6 +627,11 @@ export class SimHost {
     this.post(d, transfer);
   }
 
+  // What changed since the last delta, from whichever is ticking.
+  delta(extra = {}) {
+    return this.fast ? fastDelta(this.fast, this.tr, extra) : takeDelta(this.sim, this.tr, extra);
+  }
+
   // The audio tap's ticks so far, straight to the synth: the message the
   // main thread's Recorder.flush() would post, at the worker's own rate.
   sendAudio() {
@@ -491,13 +639,27 @@ export class SimHost {
     if (!this.audioPort || !this.tap) return;
     const a = this.tap.take();
     if (!a) return;
-    this.audioPort.postMessage({ type: "ticks", ...a, rate: this.clock.rate }, audioBuffers(a));
+    // A chunk tap's batches carry their own rates (chunks a second, and the
+    // ticks' own): a rate change closes its chunk rather than relabelling it.
+    if (Array.isArray(a)) for (const b of a) this.audioPort.postMessage({ type: "ticks", ...b }, audioBuffers(b));
+    else this.audioPort.postMessage({ type: "ticks", ...a, rate: this.clock.rate }, audioBuffers(a));
+  }
+
+  // The chunk tap follows the clock's rate (chunktap.js setRate()).
+  tapRate() {
+    if (this.tap instanceof ChunkTap) this.tap.setRate(this.clock.rate);
   }
 
   // One run of the loop: the ticks the clock says are due, for at most
-  // SLICE_MS; a backlog past that is dropped, as the main thread's frame
-  // budget drops it, so a rate the board cannot keep up slows rather than
-  // falling ever further behind. Returns how long until it should run again.
+  // SLICE_MS. What it does not reach is owed to the next slice, up to
+  // BACKLOG_MS of ticks; past that they are dropped, so a rate the board
+  // cannot keep up slows rather than falling ever further behind. Dropping
+  // at every overrun, as this once did, lost ticks below capacity too: near
+  // it, anything else taking the thread for a moment (building a delta, a
+  // late timer) made a slice overrun, its loss made the next one as long,
+  // and the loop settled at a steady fraction of the rate -- on a phone,
+  // 150k reached at 250k and 210k at 300k, on a board that manages 275k.
+  // Returns how long until it should run again.
   slice() {
     if (!this.playing || !this.sim) return null;
     const now = this.now();
@@ -505,13 +667,33 @@ export class SimHost {
     const dt = this.last === null ? 0 : Math.min(0.25, (now - this.last) / 1000);
     this.last = now;
     const n = this.clock.advance(dt);
-    const t0 = this.now();
-    for (let i = 0; i < n; i++) {
-      if (i > 0 && this.now() - t0 > SLICE_MS) { this.clock.dropped += n - i; break; }
-      if (this.script) this.scriptDue();
-      this.sim.step();
-      if (this.blurG > 0 && this.chunks.length < MAX_CHUNKS && isCut(this.sim.tick, this.blurG)) {
-        this.chunks.push(takeDelta(this.sim, this.tr));
+    const t0 = this.now(), s = this.ticker();
+    // The clock is read every CHECK_EVERY ticks, not every tick: at a
+    // microsecond or two a tick, reading it was a real share of the slice.
+    // With nothing to do between ticks (no script, no blur slices), a run
+    // of them at a time: one call into the WebAssembly step rather than one
+    // a tick (WasmSim.run(); a FastSim or a Sim just steps).
+    const batch = !this.script && !(this.blurG > 0) && s.run;
+    for (let i = 0; i < n;) {
+      if (i > 0 && this.now() - t0 > SLICE_MS) {
+        const left = n - i, keep = Math.min(left, Math.ceil(this.clock.rate * BACKLOG_MS / 1000));
+        this.clock.frac += keep;
+        this.clock.dropped += left - keep;
+        break;
+      }
+      if (batch) {
+        const k = Math.min(CHECK_MASK + 1, n - i);
+        s.run(k);
+        i += k;
+        continue;
+      }
+      const end = Math.min(n, i + CHECK_MASK + 1);
+      for (; i < end; i++) {
+        if (this.script) this.scriptDue();
+        s.step();
+        if (this.blurG > 0 && this.chunks.length < MAX_CHUNKS && isCut(s.tick, this.blurG)) {
+          this.chunks.push(this.delta());
+        }
       }
     }
     if (this.audioPort && this.now() - this.audioSent >= AUDIO_POST_MS) this.sendAudio();

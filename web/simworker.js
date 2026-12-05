@@ -11,6 +11,7 @@
 
 import { installWebTypes } from "./webtypes.js";
 import { SimHost } from "./simhost.js";
+import { loadWasm } from "./wasmsim.js";
 
 let host = null;
 const early = [];             // messages that arrived before the types did
@@ -46,8 +47,10 @@ function handle(m) {
 
 self.onmessage = (e) => (host ? handle(e.data) : early.push(e.data));
 
-fetch("types.json")
-  .then(r => r.json())
+// The WebAssembly tick (wasmsim.js) is waited for with the types, so the
+// first board already gets it; if it fails to load, the JS tick runs.
+Promise.all([fetch("types.json").then(r => r.json()), loadWasm()])
+  .then(([t]) => t)
   .then(t => {
     host = new SimHost(installWebTypes(t), (m, transfer) => self.postMessage(m, transfer || []));
     for (const m of early.splice(0)) handle(m);

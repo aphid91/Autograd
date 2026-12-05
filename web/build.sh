@@ -10,7 +10,7 @@ OUT="${1:-$ROOT/_site}"
 
 rm -rf "$OUT"
 mkdir -p "$OUT/saves"
-cp "$ROOT"/web/index.html "$ROOT"/web/style.css "$ROOT"/web/*.js "$ROOT"/web/types.json "$OUT"/
+cp "$ROOT"/web/index.html "$ROOT"/web/style.css "$ROOT"/web/*.js "$ROOT"/web/types.json "$ROOT"/web/fastsim.wasm "$OUT"/
 cp "$ROOT"/web/manifest.webmanifest "$OUT"/
 cp -r "$ROOT"/web/vendor "$ROOT"/web/icons "$OUT"/
 cp "$ROOT"/web/saves/*.npz "$OUT/saves/"

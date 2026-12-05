@@ -149,7 +149,8 @@ held inside a machine still draw: View > items hides those), sources
 colours** (both on by default), a **status
 colours** folder of pickers for both, and an **fps counter** -- frames and
 ticks per second actually reached, over half-second windows, top-left of
-the board under the sound button), Dev, Debug, and
+the board under the sound button, plus ticks dropped per second while any
+are), Dev, Debug, and
 the Status folder. **The rarely changed View and Audio controls live in
 Dev** -- grid lines (off by default), ports, source values, pan momentum,
 stalled but moving: green and pixel max size under **Dev > View**, and
@@ -1907,7 +1908,20 @@ Smaller parts:
 - **The loop** runs a slice of at most `SLICE_MS` (6 ms) at a time, so a
   request or a pause is never kept waiting, and chains slices through a
   `MessageChannel` post rather than `setTimeout`, which clamps to 4 ms. At a
-  slow rate it sleeps until the next tick is due.
+  slow rate it sleeps until the next tick is due. **A slice that runs out of
+  time owes the ticks it did not reach to the next**, up to `BACKLOG_MS`
+  (50 ms) of them at the rate; only past that are they dropped, which is
+  what overload looks like. It used to drop them at every overrun, and an
+  overrun is usually not overload: anything that takes the thread for a
+  while -- building a delta, a late timer, a garbage collection, a phone
+  moving the thread between cores -- makes the next slice owe more than
+  6 ms whenever the rate is near capacity. Those ticks were lost on a board
+  that keeps up on average; a 20 ms stall every 100 ms cost 10% of a 150k
+  rate on a 250k board ("near capacity the loop keeps its rate" in
+  worker.test.mjs, which also pins the bound). The fps counter shows
+  **dropped/s** beside the tps whenever ticks are dropped (the worker's
+  running total rides every delta; this thread's step budget adds its own),
+  so a rate that falls short says whether the tick could not keep up.
 - **Debug > sim worker** switches it off, for comparing; off, `paint()`
   steps the mirror within `STEP_BUDGET_MS` as before. If the worker fails to
   start (or posts an error), it stays off for the session and the main
@@ -1977,6 +1991,213 @@ drops the rest, so a rate the board cannot sustain runs as fast as it can
 rather than starving frames into a growing backlog; the fps counter's tps is
 the rate actually reached. **Rendering loops only while playing**; paused,
 the board is still redrawn on demand.
+
+### The fast tick
+
+[fastsim.js](fastsim.js) is `Sim`'s step compiled into flat typed arrays,
+**the same tick**: `tests/fastsim.test.mjs` holds it to `Sim` on every save,
+every tick. The worker ticks with it whenever it can (`SimHost.refresh()`);
+**Debug > fast tick** switches it off, for comparing. `Sim` stays the
+authority on everything derived from the board (the segment index, the gate
+table, the edges, run ids): a `FastSim` is compiled from a synced `Sim` and
+only ticks it, so it is built afresh after every rebuild.
+
+| board | Sim (wake list) | FastSim | |
+|---|---|---|---|
+| `BottomFeeder` (4.7k machines, 3.8k runs) | 10.7 µs | **1.5 µs** -- 655k tps | 7x |
+| `cpu.npz` | 6.5 µs | **1.8 µs** | 3.6x |
+| `GameOfLife_SLOW` | 492 µs | **46 µs** | 10.6x |
+
+(Node, `step()` alone: `node web/tests/bench_fastsim.mjs SAVE`.) In headless
+Chromium at a rate of a million, with the board on screen, BottomFeeder's
+worker reached **550-590k tps** against Sim's 80-100k. Measure it inside the
+first ~1.8M ticks: past that BottomFeeder falls nearly idle (about 0.3 fires
+a tick) and both engines run at the rate cap.
+
+Two things make it fast, and neither changes a tick:
+
+- **The layout.** Every run's counters in typed arrays indexed by its place
+  in `sim.order`, every ring in one arena, every gate's channels in four
+  typed arrays indexed `gate * 4 + channel` (a gate is its index in
+  `sim.gates`, so row order), the wake list's sets as flag arrays and
+  stacks, timed wakes in a wheel rather than a Map, the opcodes in an
+  `Int32Array`. Nothing is allocated per tick but a Pixel's fire. The wake
+  rules are `Sim`'s, rule for rule (see "The wake list").
+- **Sources are folded, exactly.** A Source fills each connected output on
+  its own, so each output channel is a constant stream of its own. One
+  feeding a gate's input lane is exactly "that lane is held from the end of
+  tick 0, for ever": on tick 0 the Source fires and the hand-off at the end
+  of the tick fills the lane; after that, a lane consumed in tick t is
+  refilled by tick t's hand-off, because the Source's zone refilled in the
+  same structure phase. One feeding a belt is a producer that offers on
+  every belt phase from tick 0. So a folded Source is never asked, never
+  fires and owns no edge -- on BottomFeeder that is 2008 of 4722 gates, 37%
+  of the fires and 68% of the hand-offs. **The desktop's fold holds the
+  lane from tick 0**, which is why its timeline runs a tick ahead of the
+  unfolded one for ever; holding it from the end of tick 0 is what makes
+  this one the same tick (mutation-tested: the desktop's version fails).
+
+  A folded Source's own state is still the tick's output (its zones and
+  fire stamp draw), so it is **reconstructed**: a zone is empty after tick
+  t exactly when its consumer took from it in tick t (`emp`), and the
+  Source fires on the tick after any zone empties (`fireAt`, with the fire
+  before it in `prevFire` while that one is still to come). Only
+  `stats.fired` and `stats.direct` differ from Sim's: the folded Sources'
+  fires and hand-offs are not counted. A Source folds only if every lane it
+  feeds has no other feeder; a lane with two (two hand-offs into one Sink
+  lane, a desktop-only case) makes the board unsupported
+  (`FastSim.supports()`), and the worker ticks Sim.
+
+**When the worker ticks Sim instead**: while audio records with no direct
+line into the synth (the main thread's Recorder takes the per-tick tap's
+ticks then; in the app the line is always there, so sound is heard in
+chunks -- see "Chunked audio" under Audio), with the wake list switched off
+(a comparison of the full scan), with Debug > fast tick off, and on an
+unsupported board. Each switch goes through
+`settle()`, which writes the FastSim's state into the Sim (`writeTo()`) and
+hands its untaken changes to the tracker; switching back compiles a new
+FastSim from the Sim's state as it stands (`restoreFolds()` reads the fold's
+bookkeeping back out of the zones and stamps). A `state` message or a board
+drops the FastSim without writing it back: its state is the one replaced.
+Nothing on the main thread changed: the mirror is still a `Sim`, and the
+deltas are the same message.
+
+**The deltas.** A FastSim records what changed since the last delta in flag
+arrays and stacks of its own (`tracking`, `takeChanges()`), not through
+calls into the Tracker on every event, which measured a third of the tick:
+a run only when its counters or anchor moved, and the ring slots pushed
+into worked out from its tail at the delta (`tailSent`) rather than
+recorded per push. Two things in `fastDelta()` exist because a folded
+Source changes with no event: its row is sent when a zone empties, and
+**carried into the next delta** while one is empty, since its refill on the
+next tick makes no event; and every folded Source's row goes in after the
+first step from tick 0 and after a FastSim is compiled with a zone empty.
+The worker's slice also reads the clock every 32 ticks instead of every
+tick.
+
+`tests/fastsim.test.mjs` compares a Sim and a FastSim (written back into a
+second Sim every tick) on seven saves and under four other belt constants:
+every ring, counter and anchor, every channel (the folded Sources'
+reconstructed zones included), the stamps and truthiness bits, the Pixel
+screen in paint order, the buttons and keyboards -- with presses in every
+button mode, waiting or not, keys typed into a keyboard polled through a
+folded lane, a Reset, and a FastSim compiled mid-run. It also asserts that
+gates are asked in row order, which only the Pixel screen can otherwise
+see and only when two Pixels fire in one tick. **Mutation-tested, 22
+ways**, every one caught; three passed at first (Event and waiting buttons,
+which no save presses, and the small-list sort), hence the button rig and
+the order check. `tests/fastworker.test.mjs` holds the mirror to a
+reference through a fast worker with no audio (worker.test.mjs configures
+audio, which hands ticking back to Sim): edits and a Reset with the worker
+ahead unseen, a takeover, a late start, the fast tick switched off and on,
+presses sent while it ticks. **Mutation-tested, 13 ways**, every one
+caught.
+
+### The WebAssembly tick
+
+[wasmsim.js](wasmsim.js)'s `WasmSim` is a `FastSim` whose `step()` runs in
+WebAssembly: [wasm/fastsim.c](wasm/fastsim.c), a line-for-line port of the
+JS step, built by [tools/build_wasm.sh](../tools/build_wasm.sh) (clang's
+`wasm32` target and `wasm-ld`, freestanding: no libc, no Emscripten) into
+**`fastsim.wasm`, which is committed** -- the site and its Pages build need no
+compiler, and `tests/wasmsim.test.mjs` rebuilds it where clang is present and
+fails if the committed binary is stale. The worker ticks with it whenever the
+module loaded (`SimHost.compile()`), and bakes and videos too
+(`audio-bake.js fastOf()`); **Debug > wasm tick** switches it off, for
+comparing; a browser without WebAssembly gets the JS FastSim.
+
+| board | FastSim (JS) | WasmSim | |
+|---|---|---|---|
+| `BottomFeeder` | 1.52 µs | **0.91 µs** -- 1.1M tps | 1.7x |
+| `cpu.npz` | 1.35 µs | **0.66 µs** -- 1.5M tps | 2x |
+| `GameOfLife_SLOW` | 47 µs | **32 µs** | 1.5x |
+
+(Node, `step()` alone: `node web/tests/bench_fastsim.mjs SAVE`.) In headless
+Chromium at a rate of a million, BottomFeeder's worker reached **860-965k
+tps** with it against 366-380k with the JS tick in the same run, and with
+sound on **635-700k** against 270k.
+
+**Why only 1.5-2x, and what bought the second half.** The step is a few
+dozen visits a tick -- a gate asked, a run ticked -- each a handful of
+branches and loads, which V8 already compiles well; what costs is memory.
+A gate's fields lived in some fifteen separate arrays (FastSim's layout,
+which the JS views need), so one visit touched as many cache lines, on a
+board too big for the cache to hold: the first build was barely faster
+than JS on BottomFeeder (1.42 against 1.49 µs) while 2x on the smaller
+`cpu.npz`. The C now packs each gate's and each run's **read-only** fields
+into one record (`GS`, `RS`, filled by init(); nothing but an edit, which
+is a new WasmSim, changes them), so a visit reads one line of them: 25%
+off BottomFeeder, nothing off `cpu.npz`, which already fit. The fields
+that change stay in FastSim's arrays, where the JS reads them.
+
+**The JS wrapper was the other 0.4 µs.** The header's accessors were first
+installed per instance with `defineProperty`, which drops the object into
+V8's slow dictionary mode -- every property read on it, in every method,
+slower -- and one `step()` cost 0.4 µs more than a tick inside `run()`.
+They are on the prototype now (`headerField()`): FastSim's constructor
+assigns the fields through the inherited setters, which keep them as plain
+`_` fields until `attach()` moves them into the header.
+
+**A WasmSim IS a FastSim**, and that is what kept the port to the step. It
+compiles the same way, in JS, and then moves every array the step touches
+into the module's memory (`attach()`), keeping each as a typed-array view
+there. Everything off the hot path -- `writeTo()`, the worker's deltas and
+`takeChanges()`, the fold's reconstruction, presses and keys, a ChunkTap's
+start -- reads and writes those views and is FastSim's own JS, unported. The
+counters both sides touch (the wake list's lengths, the tick, the stats, the
+tracking and truthiness flags) live in a small header in the same memory,
+behind accessors installed over the fields FastSim's constructor made.
+
+- **What stays in JS, called back through imports**: a gate that is a
+  button, a keyboard or a Pixel (`ask_js`: queues in Maps, a Screen), and
+  the audio tap's events -- a push or pop of a candidate run (with its rest
+  step, worked out in C), a fire, a truthiness flip. A script's presses and
+  the tap's `pre()`/`post()` stay around the call, as in `FastSim.step()`.
+- **`run(n)`** runs n ticks in one call when nothing needs a word between
+  them (no script, no audio); the worker's slice uses it, 32 ticks a call.
+- **Memory is sized once**, at attach: the module's own stack and statics
+  first (`__heap_base`), then every array, the init block that tells C the
+  layout, and a pool for the timed-wake wheel -- the one structure C owns
+  (bucket lists through a pool, first in first out like the JS wheel's
+  arrays; a full pool wakes the run at once, which is always safe). Nothing
+  grows afterwards, so no view is ever detached.
+- **The arithmetic is the JS step's**: doubles throughout, rounded to float32
+  only where a Float32Array store rounds, and a clamp asks whether the
+  float32 rounding is infinite (`Math.fround`), as `clampValue()` does.
+- **The opcodes are checked** against `types.json` at construction: a build
+  that numbered them otherwise is refused, and the JS tick runs.
+- **Main-thread instantiation is async** (`WasmSim.create()`, a browser
+  refuses large synchronous ones there); the worker and Node use
+  `createSync()`. The module is compiled once at start (`loadWasm()`), on
+  each thread.
+
+**The same tick, tick for tick.** `tests/wasmsim.test.mjs` runs every check
+in `fastsim.test.mjs` with the WebAssembly step (seven saves, four other
+belt constants, presses and keys, a Reset, mid-run compiles), and
+`chunk.test.mjs`, `fastworker.test.mjs` and `bake.test.mjs` again with it --
+the audio hooks, the worker's deltas, and bakes at one tick a chunk to the
+bit. And it asserts the worker and a bake really pick WasmSim when the
+module is loaded, and the JS one with Debug > wasm tick off. One thing it
+caught that state comparisons could not: the first wheel prepended, so the
+runs a bucket wakes ticked in reverse order -- the same state (runs touch
+only their own lanes), but the audio tap's flips came in another order.
+**Mutation-tested on the C source, 18 ways**, each rebuilt into the module
+and run against `wasmsim.test.mjs`: the wheel back to LIFO, no timed wakes at
+all, a lane set or cleared without its mark or its run's wake, the fold's
+fire bookkeeping dropped, MAC's operands transposed, the clamp asked of the
+double instead of its float32 rounding, the big wake lists left unsorted, the
+first fill untracked, the audio interval a tick short, a rest a tick late, an
+anchor move untracked, a fire stamp a tick early, edge marks never cleared,
+Merge eating both lanes, a packed record losing its constant, a reciprocal
+of -0 coming out positive. 17 are caught. Two of them only after the
+reciprocal fixtures were added to `fastsim.test.mjs` (`1 / 1e-39` and
+`1 / -0`): none of the saves divides by a number that small or that signed.
+
+The 18th, the age limit one tick longer, is **equivalent**, not a gap. The
+limit is `L/v + 1`, already past the end, and exists only so `age` cannot
+grow without bound. Past `L/v`, `unblocked >= L >= anchor >= packed`, so the
+`min` picks `packed` whether it clamps there or a tick later. Moved the other
+way, to `L/v - 1`, it fails 38 tests, so the bound itself is checked.
 
 ### How items draw
 
@@ -2641,6 +2862,115 @@ direct line is mutation-tested in `tests/worker.test.mjs`: the new tap's
 wake, audio left in the deltas, no send on a request, the stop before the
 last ticks, the synth ignoring the generation.
 
+### Chunked audio
+
+With the worker ticking a FastSim (see "The fast tick"), audio comes from
+[chunktap.js](chunktap.js) in **chunks** of ticks, not ticks: about half a
+millisecond of playback each (`CHUNK_HZ` = 2000 a second, so C = rate / 2000
+ticks, at least 1). The per-tick tap wrote a row of bits a tick, one per
+candidate run -- at 600k tps over a hundred words of mostly zeroes a tick,
+written, shipped and walked, for a synth that plays one sample every ten
+ticks. That was what audio cost: with sound on, BottomFeeder ran at
+**111k tps** in Node (the old Sim and recorder) and now runs at **459k**
+(584k with sound off); in headless Chromium with sound on, 110-150k before
+and **450-530k** now. Per chunk the tap sends:
+
+- **each run's active ticks**: for every candidate active in the chunk, on
+  how many of its ticks (`di`, `dv`, `doff`);
+- **the fires in bins**: per group (and falsy half), the fires' summed gains
+  in B bins through the chunk (`s0`, `s1`, `s0F`, `s1F`) -- one bin a tick
+  while a chunk is at most `BINS` (32) ticks, else 32 of them;
+- the truthiness flips and a script's presses, by chunk.
+
+The synth takes a chunk as one of its ticks at the chunk rate, so its clock,
+latency, queue, skipping and start tick needed nothing new; a batch carries
+`per` (ticks a chunk) and `tickRate` (the sim's own rate, which pitch
+tracking and steady gates follow, where everything about playback follows
+`rate`, the chunks').
+
+**Which ticks a run is active on is worked out from events, exactly.** The
+recorder's rule is "it pushed or popped, or its newest item moved", asked
+every tick. Between events the newest item moves on every step until it
+rests and never after -- both terms of the closed form only grow, and the
+position is their min -- so a run is active on `[t, until)` from an event at
+step t, `until` the first step that leaves it still (`FastSim.restStep()`:
+the later of its entry plus its packed place over the speed, and the last
+pop plus spacing over speed). Its activity is a union of those intervals and
+a chunk's count is their overlap with it: O(1) per push or pop, O(runs
+active) per chunk, one comparison per tick. (`Sim.restTick()`, the
+afterglow's version, is a tick later in its first term; the bits say
+`restStep()`'s.)
+
+**The drone plays a run's fraction of the chunk.** A voice's target is now a
+number: 1 attacks and 0 releases exactly as before, and a fraction f heads
+for atk.f / (atk.f + rel.(1 - f)) at rate atk.f + rel.(1 - f) (`dutyEnv()`):
+what an envelope switched on and off faster than it can follow does on
+average. Measured against the true on/off signal stepped 64 times a sample,
+it is within 0.3% on periodic, bursty and random patterns, with attack
+faster or slower than release. **The per-tick renderer is not**: it samples
+a tick's state at sample boundaries, so a run on one tick in ten read 0.42
+at 20k tps and 0.62 at 400k where the true envelope is 0.47. That aliasing
+is why real boards' drones come out 0.5-2 dB louder in chunks than in
+ticks: the chunks are the faithful ones.
+
+**The clicks keep their timing.** The first version scattered a chunk's fires
+at random through it, and it was wrong two ways at once. Loudness: the
+per-tick renderer played a tick's fires at one sample, where they add in
+amplitude, and how much that adds depends on how the fires bunch from tick to
+tick -- several dB, and different at every rate (-2 dB at 100k, -7 dB at
+400k). Worse, timing: at these rates the clicks *are* the machine's fire
+density at audio rate, so a loop that fires every half millisecond rings as a
+2 kHz tone, and scattering destroyed it. Two corrections from expected-power
+arguments overshot and undershot in turn, because the resonators reject the
+DC that most of the collision power is. Binned, the synth plays each bin
+exactly as it played a tick (`binClicks()` -> `clicks()` at the bin's place,
+its jitter in ticks, its hash seeded by the bin's first tick): **within 0.04
+dB of the per-tick clicks from 10k to 400k tps**, and at a tick a bin the same
+impulses, correlation 1.0000 offline.
+
+Details that are load-bearing:
+
+- **A chunk closes at the end of its last tick's step** (`post()`), not at the
+  start of the next one: otherwise a batch taken between frames lacked the
+  last tick, so at one tick a chunk it ran a tick behind the recorder's.
+- **A rate change closes the open segment**: its whole chunks as one batch,
+  the partial chunk as a batch of its own whose `per` is its own length
+  (`setRate()`), its bins re-laid for that length. A batch plays at one
+  rate. The worker calls it on `rate` and `play`, after sending what ran.
+- **The duty walk visits candidates in the bit walk's order** (`dutyWalk()`:
+  by word, high bit first, on and off interleaved). The first version turned
+  all the chunk's runs on, then the rest off, which under the voice limit gave
+  the voices to different runs.
+- **Chunks need the direct line.** The main thread's Recorder, which takes the
+  per-tick tap's ticks when there is no line (the tests' default), does not
+  read chunks, so without one the worker ticks Sim. New gains alone (the
+  camera moving under camera-aware audio) update the tap in place
+  (`setGains()`): a FastSim compile is ~10 ms, too much for every pan.
+
+`tests/chunk.test.mjs`: **at one tick a chunk the tap's counts are the
+recorder's bits, tick for tick**, and its fires, bins and flips, on five
+saves and two other belt constants; at any chunk size each count is the
+number of that chunk's ticks the recorder set the bit on, and each bin its
+ticks' fires; a tap started mid-run; the partial chunk at a rate change.
+Then the synth: **at one tick a chunk it renders chunks to the bit as it
+renders ticks** (voice limit, detune, jitter 0 and 2, truthiness); the clicks'
+loudness against the ticks' at 10k-400k tps (steady gates and jitter 0
+among them) and their correlation at a tick a bin; the drone against the
+ideal envelope; pitch tracking by the ticks' rate; and the worker choosing
+chunks only with a line. worker.test.mjs's direct-line tests now read chunks
+(at 30 tps, one tick each, still compared bit for bit with the reference)
+and check a chunk batch's two rates agree. **Mutation-tested, 22 ways**,
+every one caught; two passed at first -- a change of fraction never applied
+(no fixture changed a run's fraction while it stayed on) and pitch tracking
+by the chunks' rate (the test's pitch hit the synth's ceiling either way) --
+hence the "90% then 10%" pattern and the gentler tracking. One trap worth
+knowing: the first click test passed **vacuously**, at exactly 0.000 dB --
+the rig dropped the recorder's config message, so neither synth made a
+sound; the tests now assert that something did.
+
+**Bakes and video soundtracks are chunked too** -- they run this same path,
+the FastSim and its tap, offline (see "Baking" and "Video").
+
 ### Baking
 
 **Bake audio…** (Audio folder) opens a sheet: seconds (default 30, at most
@@ -2679,6 +3009,36 @@ ticks, so 10000 tps is far slower to bake than 240.
   Leaving the stretch, pausing, or the bake going stale hands back to
   realtime (a small skip, accepted). The meter's last line says which bake
   exists and why it is stale.
+- **It runs the live path** (`FastBake`): a FastSim compiled from the clone,
+  heard by a chunk tap, its chunks fed to the offline synth -- so a bake
+  sounds as live play does, and costs what the fast tick costs. The per-tick
+  bake (Sim and the recorder) is kept as `bakeAudioSim()`, `engine: "sim"`:
+  the reference, and the path for a board the fast tick cannot run.
+  Measured in Node: 0.5 s of `cpu.npz` at 100k tps 1.43 s -> **0.24 s**;
+  0.5 s of BottomFeeder at 300k 3.93 s -> **0.47 s**. Offline the synth
+  places chunk x at `x * C * sr / rate` (the per-tick bake's own sum at one
+  tick a chunk), and under a timeline through each chunk's first tick
+  (`cStart`), since a rate change closes a chunk early.
+  `tests/bake.test.mjs`: **at one tick a chunk the fast bake is the per-tick
+  bake to the bit** (truthiness, detune, a start tick and fade, a voice
+  limit, a moving spatial weighting); above it the clicks within 0.3 dB and
+  the mix within 3 (measured 0.01); under a gliding timeline the right
+  length and as loud, window by window; and at least twice as fast.
+  Mutation-tested 9 ways, 7 caught; the two that pass are below the
+  float32 output's last bit (the gates' gains as float32, the order of a
+  bin's amplitude product) and are documented as not load-bearing.
+- **New spatial weights are rendered up to, then sent.** The synth applies a
+  `space` message the moment it arrives, but a bake rendered only every
+  25 ms of work, so a soundtrack under a moving camera took each new
+  weighting early by however far the bake had got -- the result depended on
+  the machine's speed. Both paths now render what is fed before sending
+  new weights (`Recorder.beforeSpace`, `FastBake.step()`).
+- **And the per-tick bake labelled them 1 tps.** New weights flush what the
+  recorder holds at `lastRate || 1`, and a bake set `lastRate` only at its
+  first periodic flush, 25 ms of work in: a camera-aware soundtrack's first
+  ticks went to the synth as one tick a second each, and played that way.
+  Found by holding the fast bake to it; `rec.lastRate` is now the bake's
+  rate from the start.
 - **A bake is the same to the bit however it is chunked**, which took three
   fixes in the synth, all inaudible but each a real dependence on where a
   render call ended: offline, tick k starts at sample `round(k * sr /
@@ -2989,11 +3349,19 @@ the camera arithmetic, loaded always and tested in node;
   grid, table and lists (an edit stops the recording), so that view is
   exact for every frame. Changing a layer's visibility or sliders mid-render
   does not reach the video.
-- **Sound**: with Audio's switch on, the same ticks are baked
-  (`bakeAudio(..., t0)`: a bake may now start mid-run, at the video's own
-  first tick, so the soundtrack starts and ends with the picture; the start
-  tick still silences what comes before it) and fed to an audio track a
-  second at a time beside the frames. AAC, or Opus where AAC cannot be
+- **One pass, on the fast tick.** The frames and the soundtrack come from
+  one FastSim compiled from the copy: each frame (each motion-blur sample)
+  steps it to its tick and writes its state into the copy (`writeTo()`,
+  which no longer builds the copy a wake list it never uses) for the
+  renderer to read, and with sound the same FastSim is heard by a
+  `FastBake` in lockstep, its samples fed to the audio track as they are
+  rendered and its last ticks after the last frame. The soundtrack used to
+  be a whole separate run of the ticks on Sim, before the first frame. In
+  headless Chromium, 1 s of BottomFeeder at 300k tps with sound, 480x480:
+  **11.7 s -> 2.5 s**. A board the fast tick cannot run takes the old way.
+- **Sound**: with Audio's switch on, the soundtrack starts at the video's own
+  first tick (the start tick still silences what comes before it), and is
+  fed to an audio track a second at a time beside the frames. AAC, or Opus where AAC cannot be
   encoded (Linux Chromium); H.264, then VP9, then AV1 for the picture, each
   asked of the browser rather than assumed.
 - **The camera**: the frame is the largest box of the video's aspect that
@@ -3661,6 +4029,10 @@ nothing at all -- three checks that could not fail.
 | `rate.js` | `RATE_MIN`/`RATE_MAX`, the tick-rate bounds: the one place the cap is stated. The clock, the speed box, video ticks/s and audio's reference rate all read it; import-free so the AudioWorklet can load it |
 | `simhost.js` | the sim on a worker: the deltas, the board and state messages, the epoch, `SimHost` and its loop's slices, motion blur's grid-tick slices; pure, no DOM |
 | `simworker.js` | the worker itself: a `SimHost` and the loop that runs it |
+| `fastsim.js` | the fast tick: `Sim`'s step compiled into typed arrays, Sources folded exactly; what the worker ticks with (see "The fast tick") |
+| `wasmsim.js` | the fast tick in WebAssembly: a FastSim whose arrays live in the module's memory and whose step is `fastsim.wasm` (see "The WebAssembly tick") |
+| `wasm/fastsim.c`, `fastsim.wasm` | the step in C, and its build (committed; `tools/build_wasm.sh`) |
+| `chunktap.js` | the fast tick's audio: run activity and binned fires per chunk of ticks, for the synth (see "Chunked audio") |
 | `flow.js` | where items are drawn: belt paths, the machines' internal links and wait points, the tick animated from the forecast |
 | `ui.js` | the shell's state and DOM: modes, sim and turn buttons, thumb pads, swatches, long press, picker |
 | `tools.js` | the tool catalog (from `types.json`) and the swatch drawings |
@@ -3740,7 +4112,8 @@ node --test web/tests/*.test.mjs
 Pure-JS tests (the planner, the placer, the stamp transforms, the run
 tracer, the closed form against the naive oracle, the opcodes, the clock,
 the `.npz` writer, audio settings in a save, the wake list against the
-full tick, and the worker's mirror against a reference) run in Node, with no npm and no browser. The whole tick against the
+full tick, the fast tick against Sim, and the worker's mirror against a
+reference) run in Node, with no npm and no browser. The whole tick against the
 desktop's is a separate, slower check (about 25 s for every save):
 
 ```bash
