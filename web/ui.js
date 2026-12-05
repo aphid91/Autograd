@@ -971,6 +971,9 @@ export class Shell {
     btn("place-cw", "", icon("rotCw"), "Right", () => this.turn(CW));
     row.append(this.forceButton(this.state.planning.force));
     const tool = this.heldTool;
+    // The underground: which end the next tap lays. Each placement switches
+    // it; a tap here switches it by hand (the thumb pads' Flip does too).
+    if (tool?.kind === "under") row.append(this.polarityButton(!!tool.flip, () => this.flip()));
     const flipWait = () => { tool.wait = !toolWait(tool); this.changed(); };
     // A keyboard has no number to pick: only its Wait box.
     if (hasWaitTool(tool) && tool.type === "keyboard") row.append(this.waitButton(toolWait(tool), flipWait, "keyboard"));
@@ -1000,6 +1003,20 @@ export class Shell {
     b.innerHTML = `${icon(force ? "force" : "block")}<span>${force ? "Force" : "Block"}</span>`;
     b.title = force ? "Force: delete what is in the way (tap for Block)" : "Block: build only what fits (tap for Force)";
     b.addEventListener("click", () => this.cb.onForceToggle?.());
+    return b;
+  }
+
+  // The underground tool's polarity: it names the end the next tap lays,
+  // an arrow going down or coming up, and a tap switches to the other.
+  polarityButton(exit, fn) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "b planbtn compact underpol";
+    b.id = "place-polarity";
+    b.innerHTML = `<span class="conv-art">${exit ? "↑" : "↓"}</span><span>${exit ? "From under" : "To under"}</span>`;
+    b.title = exit ? "Exit: the next tap lays the end that comes up (tap for an entrance)"
+                   : "Entrance: the next tap lays the end that goes down (tap for an exit)";
+    b.addEventListener("click", fn);
     return b;
   }
 

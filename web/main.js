@@ -3745,7 +3745,7 @@ function clearCells(cells) {
 // tap elsewhere leaves placing even when nothing was placed.
 
 function placeable(tool) {
-  return !!tool && (tool.kind === "structure" || tool.kind === "rawbelt" || tool.kind === "stamp");
+  return !!tool && (tool.kind === "structure" || tool.kind === "rawbelt" || tool.kind === "under" || tool.kind === "stamp");
 }
 
 // What a tap would place: the held Build tool, or the stamp Select is
@@ -3766,8 +3766,9 @@ function typeIdOf(name) {
 function currentPlacement() {
   const tool = placer();
   if (!place || !board || !tool) return null;
-  const w = tool.kind === "stamp" ? tool.stamp.w : tool.kind === "rawbelt" ? 1 : orientOf(tool).w;
-  const h = tool.kind === "stamp" ? tool.stamp.h : tool.kind === "rawbelt" ? 1 : orientOf(tool).h;
+  const one = tool.kind === "rawbelt" || tool.kind === "under";
+  const w = tool.kind === "stamp" ? tool.stamp.w : one ? 1 : orientOf(tool).w;
+  const h = tool.kind === "stamp" ? tool.stamp.h : one ? 1 : orientOf(tool).h;
   return placementAt(tool, originFor(w, h, place.px, place.py));
 }
 
@@ -3824,6 +3825,13 @@ function placementAt(tool, origin) {
     return { tool, kind: "rawbelt", origin, dir, w: 1, h: 1, value: toolValue(tool),
              blocked: free ? [] : [{ x: origin[0], y: origin[1] }] };
   }
+  if (tool.kind === "under") {
+    // One end: an entrance, or (flip set) an exit -- the tool's polarity,
+    // which each placement toggles so the next tap lays the other half.
+    const free = board.isFree(origin[0], origin[1]);
+    return { tool, kind: "under", origin, dir, exit: flip, w: 1, h: 1,
+             blocked: free ? [] : [{ x: origin[0], y: origin[1] }] };
+  }
   const type = typeIdOf(tool.type);
   const o = orientFor(T.types[type], dir, flip);
   const { blocked } = board.footprint(type, origin, dir, flip);
@@ -3840,6 +3848,12 @@ function placeGhost(pl) {
     const seed = pl.value === null ? 0 : pl.value > 0 ? 1 : -1;
     return { belts: [{ x, y, dir: pl.dir, inDir: board.incoming(x, y, pl.dir), seed }],
              blocked: pl.blocked, box };
+  }
+  if (pl.kind === "under") {
+    // The span to the end it would pair with, as the placed pair draws it.
+    const mate = pl.blocked.length ? -1 : board.findUnderPartner(x, y, pl.dir, pl.exit);
+    const span = mate > 0 ? [board.field(mate, T.entity.F_ORIGIN_X) | 0, board.field(mate, T.entity.F_ORIGIN_Y) | 0] : null;
+    return { unders: [{ x, y, dir: pl.dir, exit: pl.exit, span }], blocked: pl.blocked, box };
   }
   const isButton = T.types[pl.type].name === "button";
   const emit = T.types[pl.type].name === "source" || isButton ? pl.value : null;
@@ -3875,6 +3889,10 @@ function placeOnce() {
     clearCells(hit);
   }
   pls.forEach((pl, k) => { if (placeOne(pl, k === 0)) any = true; });
+  // An underground end placed: the tool's polarity switches, so the next
+  // tap lays the other half of the pair (entrance, exit, entrance, ...).
+  const held = pls[0]?.tool;
+  if (any && held?.kind === "under" && !held.pasting) { held.flip = !held.flip; shell.changed(); }
   // Only the cut's first placement is the move; pasting it again copies.
   if (any && place) place.keepLayers = false;
   if (pasteLayers.created) layersChanged(true);
@@ -3925,6 +3943,13 @@ function placeOne(pl, original) {
   if (placementCells(pl).some(([x, y]) => !board.isFree(x, y))) return false;
   const [x, y] = pl.origin;
   if (pl.kind === "rawbelt") board.spawnBelt(x, y, pl.dir, pl.value);
+  else if (pl.kind === "under") {
+    // Pairs with the nearest unpaired end of the other role facing the same
+    // way (Engine.find_under_partner), so an entrance then an exit joins.
+    const row = board.spawn1(T.cell.TYPE_UNDER, x, y, pl.dir, { isExit: pl.exit });
+    const mate = board.findUnderPartner(x, y, pl.dir, pl.exit);
+    if (mate > 0) board.pairUnder(row, mate);
+  }
   else board.spawnStructure(pl.type, pl.origin, pl.dir, pl.flip, { emit: pl.value, ascii: pl.ascii, mode: pl.mode, wait: pl.wait, derive: false });
   return true;
 }

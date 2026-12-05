@@ -1292,3 +1292,4 @@ button.ly-swatch::after { content: ""; position: absolute; inset: -6px; }
 /* One unlabelled binding: no label column, the colour control full width. */
 .ly-picker .tp-lblv_l { display: none; }
 .ly-picker .tp-lblv_v { width: 100%; }
+.underpol .conv-art { font-weight: 700; font-size: calc(18 * var(--u)); color: #bdc2d1; line-height: 1; }

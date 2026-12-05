@@ -17,8 +17,8 @@ a Source's emit value or a belt's seed, selects, moves, turns, deletes,
 copies and pastes groups of entities, and ticks the board -- items on belts,
 gates firing -- at a chosen rate.
 Boards save to the browser and export as `.npz` files the desktop loads
-(see "Saving" below). Underground has no tool flow of its own (the planner
-covers it).
+(see "Saving" below). The planner tunnels on its own (see
+"Auto-undergrounds"), and the Underground tool places one end at a time.
 
 ## Run it
 
@@ -1602,6 +1602,24 @@ capture, `Engine.erase()` and the paste commit. Checked by box-selecting
 back: the desktop's `SegmentIndex` found the same entities, the same 703
 segment lengths and the same 334 paired underground ends, with a clean
 audit; turned 180° and put back, still a clean audit.
+
+### The Underground tool
+
+Placed like a raw belt -- tap for a ghost, tap the ghost to build, drag it,
+tap elsewhere to build and stop -- one 1x1 end per tap. The tool's `flip`
+is its **polarity**: unset lays an entrance ("To under"), set an exit
+("From under"). Every placement that builds something switches it, so the
+taps alternate entrance, exit, entrance and lay pairs; with the vector on,
+every copy of one tap has the same polarity and the switch happens once.
+The placing bar carries a button naming the end the next tap lays (an arrow
+down or up); a tap on it, or the thumb pads' Flip, switches it by hand.
+
+A new end pairs with `findUnderPartner()` -- the nearest unpaired end of the
+other role with the same facing, upstream of an exit or downstream of an
+entrance, within `MAX_SPAN` -- as a paste's leftover ends do. The ghost asks
+the same question and draws the span's dots to that end, so whether a tap
+will pair is visible before it is made. The tool's flip persists with the
+bar, so the polarity is where it was left after a reload.
 
 ### Auto-undergrounds
 
