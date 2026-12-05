@@ -34,7 +34,7 @@
       <div id="swatches"></div>
       <button type="button" class="swarrow" id="sw-right" aria-label="Scroll tools right"></button>
     </div>
-    <div id="bar-hint">Tap a machine or belt to inspect it</div>
+    <div id="bar-hint"><span>Tap a machine or belt to inspect it</span><button type="button" class="b planbtn compact helpbtn" id="hand-help" title="How to play" aria-label="Help"><span class="conv-art">?</span><span>Help</span></button></div>
   </footer>
 </div>
 
@@ -90,6 +90,56 @@
       <div id="scale-hist-info" class="scale-hist-info"></div>
     </div>
     <details class="scale-help"><summary>Formula help</summary><div id="scale-help"></div></details>
+  </div>
+</div>
+
+<div id="helpsheet" class="sheetwrap" data-open="false" role="dialog" aria-modal="true" aria-labelledby="help-title">
+  <div class="sheet">
+    <div class="sheet-head">
+      <span id="help-title">How to play</span>
+      <button type="button" class="b sheet-btn" id="help-close">Got it</button>
+    </div>
+    <div class="help-body">
+      <h3>Building</h3>
+      <ul>
+        <li><b>Belt</b>: tap to start a run, drag to move its end, tap the end to turn it, tap anywhere else to build. Runs tunnel under things in the way.</li>
+        <li><b>Machines</b>: tap for a ghost, drag it, tap it to build. Tap elsewhere to build and stop.</li>
+        <li>The corner buttons rotate and flip what you hold. <b>Long press a tool</b> to swap it for another; <b>+</b> adds one.</li>
+      </ul>
+      <h3>Selecting</h3>
+      <ul>
+        <li>Tap a placed thing to select it; drag to move it; tap empty board to put it down.</li>
+        <li><b>Long press a belt</b>: select its whole run.</li>
+        <li><b>Long press elsewhere, then drag</b>: box select.</li>
+      </ul>
+      <h3>Hand</h3>
+      <ul>
+        <li>Tap a <b>Source</b> to set its number, or a <b>belt</b> to seed it with one item.</li>
+        <li>Tap a <b>Button</b> or <b>Keyboard</b> to use it.</li>
+      </ul>
+      <h3>Running</h3>
+      <ul>
+        <li>Play runs it. <b>Long press Play</b> for the tick rate. Any edit restarts the run.</li>
+      </ul>
+      <h3>Values</h3>
+      <ul>
+        <li>Everything carries numbers. A <b class="help-pos">green</b> puck is above 0 (true); <b class="help-neg">red</b> is 0 or less (false). Swap, Route and Merge read their control this way.</li>
+        <li>A machine fires when its inputs are in and its outputs are clear. An output with nothing attached throws its result away.</li>
+        <li>Blue arrows are inputs, red are outputs. A faint belt across a machine passes through unchanged.</li>
+      </ul>
+      <h3>Machines</h3>
+      <dl>
+        <dt>Source</dt><dd>emits its number, forever</dd>
+        <dt>Shear</dt><dd>x, y → x, x+y</dd>
+        <dt>Mac</dt><dd>x, y, z → x, y, z + x·y</dd>
+        <dt>Max</dt><dd>a, b → the larger, on both outputs</dd>
+        <dt>Swap</dt><dd>x passes; y and z swap lanes if x is true</dd>
+        <dt>Route</dt><dd>sends a out one side or the other, by b</dd>
+        <dt>Merge</dt><dd>passes a if c is true, else b; the other waits</dd>
+        <dt>Floor, Recip.</dt><dd>⌊a⌋, 1/a</dd>
+        <dt>Pixel</dt><dd>paints a square: hue, saturation, value, size</dd>
+      </dl>
+    </div>
   </div>
 </div>
 

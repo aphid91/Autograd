@@ -16,6 +16,7 @@ import { assemble, asciiCodes } from "./hack.js";
 import { listPrograms, getProgram } from "./hackstore.js";
 import { PALETTE, SIZE_NAMES, css as noteCss } from "./notes.js";
 import { persistEnabled } from "./persist.js";
+import { toast } from "./toast.js";
 import { loadRecent, saveRecent, pushRecent, parseValue, valueText, nameOf } from "./ascii.js";
 import { BUTTON_MODE_NAMES, modeOf, nextMode } from "./button.js";
 
@@ -32,11 +33,20 @@ const COMMAND_ICON = { delete: "trash", cut: "cut", copy: "copy" };
 const COMMAND_LABEL = { delete: "Delete", cut: "Cut", copy: "Copy" };
 
 const DEFAULT_SLOTS = [
-  { kind: "belt" }, { kind: "under" },
+  { kind: "belt" },
   { kind: "structure", type: "shear" }, { kind: "structure", type: "source" },
   { kind: "structure", type: "swap" }, { kind: "structure", type: "merge" },
-  { kind: "structure", type: "route" },
+  { kind: "structure", type: "route" }, { kind: "structure", type: "mac" },
+  { kind: "structure", type: "max" }, { kind: "label" },
 ].map(s => ({ dir: 0, flip: false, ...s }));
+
+// Earlier defaults, by kind and type. A stored bar that is still exactly
+// one of these was never arranged by the player, so it takes the current
+// default; one they changed in any way is theirs and is kept.
+const OLD_DEFAULTS = [
+  "belt,under,structure:shear,structure:source,structure:swap,structure:merge,structure:route",
+];
+const slotKey = (slots) => slots.map(s => (!s ? "" : s.kind === "structure" ? `structure:${s.type}${s.ascii ? "+ascii" : ""}` : s.kind)).join(",");
 
 // A Source tool starts every session at 0 (Source.EMIT_VALUE). Its number
 // carries from one placement to the next within a session, which is what
@@ -88,7 +98,8 @@ export class Shell {
     const saved = loadStored() || {};
     // A bad entry costs one slot, never the bar; an unreadable file costs
     // nothing but the defaults.
-    const slots = Array.isArray(saved.slots)
+    const fresh = !Array.isArray(saved.slots) || OLD_DEFAULTS.includes(slotKey(saved.slots));
+    const slots = !fresh
       ? saved.slots.map(s => (isKnown(T, s) ? freshValue({ dir: s.dir | 0, flip: !!s.flip, ...s }) : null))
       : DEFAULT_SLOTS.map(s => ({ ...s }));
     this.state = {
@@ -107,6 +118,9 @@ export class Shell {
       simPanel: typeof saved.simPanel === "boolean" ? saved.simPanel : true,
       // Whether the "long press" hint has been shown (on the first close).
       simHinted: saved.simHinted === true,
+      // Whether the help sheet has been seen (main.js opens it on a first
+      // visit to the editor, never in a presentation).
+      helpSeen: saved.helpSeen === true,
       customOpen: false,   // the Custom entry row is showing
       // With a custom rate, the slider on the board's right edge scales it:
       // the clock runs at rate x rateScale (0..1, the custom value its
@@ -140,6 +154,8 @@ export class Shell {
 
     this.buildControls();
     this.buildThumbs();
+    // The Hand bar's ? (index.html, beside its hint): the help sheet again.
+    document.getElementById("hand-help")?.addEventListener("click", () => this.openHelp());
     this.wireScroll();
     this.wirePicker();
     // An ASCII source's number swatches: the six most recent distinct
@@ -159,7 +175,7 @@ export class Shell {
 
   changed() {
     const s = this.state;
-    store({ mode: s.mode, slots: s.slots, selected: s.selected, rate: s.rate, rateScale: s.rateScale, simPanel: s.simPanel, simHinted: s.simHinted });
+    store({ mode: s.mode, slots: s.slots, selected: s.selected, rate: s.rate, rateScale: s.rateScale, simPanel: s.simPanel, simHinted: s.simHinted, helpSeen: s.helpSeen });
     this.render();
     this.cb.onChange?.(s);
   }
@@ -1175,6 +1191,23 @@ export class Shell {
     // A button (button.js): its mode, cycled.
     if (iv.mode !== null && iv.mode !== undefined) row.append(this.modeButton(iv.mode, () => this.cb.onButtonMode?.()));
     if (iv.wait !== null && iv.wait !== undefined) row.append(this.waitButton(iv.wait, () => this.cb.onWait?.()));
+  }
+
+  // The help sheet (index.html #helpsheet). Closing it, by its button or
+  // the backdrop, marks it seen and says where to find it again.
+  openHelp() {
+    const m = document.getElementById("helpsheet");
+    if (!m) return;
+    const close = () => {
+      if (m.dataset.open !== "true") return;
+      m.dataset.open = "false";
+      if (!this.state.helpSeen) { this.state.helpSeen = true; this.changed(); }
+      toast("Press ? in the Hand tool's bar to show this again.", 3500);
+    };
+    m.querySelector("#help-close").onclick = close;
+    closeOnBackdrop(m, close);
+    m.querySelector(".help-body").scrollTop = 0;
+    m.dataset.open = "true";
   }
 
   // A keyboard in the Hand: whether it has the keys, a button to raise the

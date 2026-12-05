@@ -81,6 +81,12 @@ scale 1.15.
   - **Build**: the toolbelt. Tap selects, tapping the held slot again puts it
     down, **long press** (right-click on a mouse) opens the picker for that
     slot, and the `+` swatch appends. Slots persist in localStorage.
+    The default bar is Belt, Shear, Source, Swap, Merge, Route, Mac, Max,
+    Label (`DEFAULT_SLOTS` in ui.js). A stored bar that is **exactly** an
+    earlier default (`OLD_DEFAULTS`, compared by kind and type) was never
+    arranged by the player, so it takes the new one; any change and it is
+    theirs and is kept. Add the outgoing default there whenever this one
+    changes.
     Tapping an existing entity **selects** it, whatever the hand holds, and
     the bar becomes the selection's: Delete, Cut, Copy, then the stamp
     history, most recent first. See "Selecting" below.
@@ -92,6 +98,15 @@ scale 1.15.
     **text box** after the swatches takes any other value, for a Source or
     a belt's seed (see "Placing machines and raw belts"); typing the seed a
     belt already has changes nothing, so it never unseeds.
+    With nothing inspected the bar is a hint and a **?** button, which
+    reopens the help sheet (below).
+- **Help** (`#helpsheet` in index.html, `Shell.openHelp()`): a short sheet
+  of what poking around will not teach -- the long presses, the Hand's
+  numbers, truthiness, a line per machine. It opens by itself on the first
+  visit to the editor (`helpSeen`, persisted with the shell) and **never in
+  a presentation**, whose stores are frozen so it could not be marked seen.
+  Closing it (Got it, or the backdrop) toasts where to find it again. The
+  text is static HTML: keep it short, and keep it true when a gesture moves.
 - **Sim** (right): Reset (the desktop's ctrl+R: tick 0, every item gone,
   seeds back on, the factory untouched) and Play/Pause. Space toggles
   play. It **starts paused**, and loading a save pauses it again. **Long

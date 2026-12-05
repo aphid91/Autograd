@@ -5198,6 +5198,10 @@ async function init() {
   if (editing) await openForEditing(editing).catch(e => { alert(`Could not open “${editing}”: ${e.message}`); });
   else if (resume) await loadLocal(resume.name);
   else if (first) await loadBundled(first).catch(e => alert(e.message));
+  // A first visit to the editor opens the help sheet once (ui.js openHelp()).
+  // Presentations never show it: their stores are frozen, so they could
+  // never record that it was seen.
+  if (!presenting && !shell.state.helpSeen) shell.openHelp();
 
   for (const tier of AUTOSAVES) setInterval(() => autosave(tier), tier.ms);
   document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") exitSave(); });

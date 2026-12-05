@@ -338,7 +338,8 @@ html, body {
   letter-spacing: var(--label-spacing);
   text-transform: uppercase;
 }
-#bar[data-mode="hand"] #bar-hint { display: flex; }
+#bar[data-mode="hand"] #bar-hint { display: flex; gap: calc(14 * var(--u)); }
+#bar-hint .helpbtn { text-transform: none; letter-spacing: normal; flex: 0 0 auto; }
 
 #swatches {
   flex: 1 1 auto;
@@ -1293,3 +1294,15 @@ button.ly-swatch::after { content: ""; position: absolute; inset: -6px; }
 .ly-picker .tp-lblv_l { display: none; }
 .ly-picker .tp-lblv_v { width: 100%; }
 .underpol .conv-art { font-weight: 700; font-size: calc(18 * var(--u)); color: #bdc2d1; line-height: 1; }
+/* The help sheet: scrolls inside the sheet, small and dense. */
+.help-body { overflow-y: auto; min-height: 0; font-size: calc(12 * var(--u)); line-height: 1.4; color: var(--ink); -webkit-user-select: text; user-select: text; }
+.help-body h3 { margin: calc(10 * var(--u)) 0 calc(4 * var(--u)); font-size: calc(10 * var(--u)); letter-spacing: var(--label-spacing); text-transform: uppercase; color: var(--ink-dim); font-weight: 600; }
+.help-body h3:first-child { margin-top: 0; }
+.help-body ul { margin: 0; padding-left: calc(16 * var(--u)); }
+.help-body li { margin: calc(2 * var(--u)) 0; }
+.help-body dl { margin: 0; display: grid; grid-template-columns: max-content 1fr; gap: calc(2 * var(--u)) calc(10 * var(--u)); }
+.help-body dt { font-weight: 700; }
+.help-body dd { margin: 0; color: var(--ink-dim); }
+.help-pos { color: #6fd37a; }
+.help-neg { color: #f0716a; }
+.helpbtn .conv-art { font-weight: 700; font-size: calc(18 * var(--u)); color: #d8c27a; line-height: 1; }
