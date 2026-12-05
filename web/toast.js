@@ -10,6 +10,17 @@ export function toast(text, ms = 3200) {
     el.setAttribute("role", "status");
     document.body.append(el);
   }
+  // Just above the bottom menu (the controls row and the bar) and the rate
+  // panel when it is open over the board, wherever they have ended up; with
+  // no menu showing (a presentation), the stylesheet's place near the bottom.
+  let top = 0;
+  for (const id of ["controls", "simpanel"]) {
+    const e = document.getElementById(id);
+    if (!e || !e.offsetParent) continue;
+    const r = e.getBoundingClientRect();
+    if (r.height > 0) top = top ? Math.min(top, r.top) : r.top;
+  }
+  el.style.bottom = top > 0 ? `${Math.max(0, window.innerHeight - top) + 12}px` : "";
   el.textContent = text;
   el.dataset.show = "true";
   clearTimeout(timer);

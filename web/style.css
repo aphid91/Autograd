@@ -526,6 +526,14 @@ html, body {
 /* The scale sheet, at the top of the screen for room: a short scrolling
    list of presets (and Table…), the formula, the two pitch dials, then the
    notes table or the lengths histogram. */
+/* A sheet in the middle of the screen (the help sheet), rounded all round. */
+.sheet-center { align-items: center; padding: calc(12 * var(--u)); box-sizing: border-box; }
+.sheet-center .sheet {
+  max-height: min(82dvh, 100%);
+  border-bottom: var(--border) solid var(--edge);
+  border-radius: calc(10 * var(--u));
+  padding-bottom: calc(12 * var(--u));
+}
 .sheet-top { align-items: flex-start; }
 .sheet-top .sheet {
   max-height: calc(100dvh - 12px);

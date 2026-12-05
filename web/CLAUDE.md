@@ -107,6 +107,11 @@ scale 1.15.
   a presentation**, whose stores are frozen so it could not be marked seen.
   Closing it (Got it, or the backdrop) toasts where to find it again. The
   text is static HTML: keep it short, and keep it true when a gesture moves.
+  It sits in the **middle** of the screen (`.sheet-center`), rounded all
+  round, where the other sheets rise from the bottom.
+- **Toasts** ([toast.js](toast.js)) sit just above the bottom menu, and
+  above the rate panel while it is open, measured when each one shows; with
+  neither on screen (a presentation) they keep the stylesheet's place.
 - **Sim** (right): Reset (the desktop's ctrl+R: tick 0, every item gone,
   seeds back on, the factory untouched) and Play/Pause. Space toggles
   play. It **starts paused**, and loading a save pauses it again. **Long
