@@ -1314,3 +1314,9 @@ button.ly-swatch::after { content: ""; position: absolute; inset: -6px; }
 .help-pos { color: #6fd37a; }
 .help-neg { color: #f0716a; }
 .helpbtn .conv-art { font-weight: 700; font-size: calc(18 * var(--u)); color: #d8c27a; line-height: 1; }
+/* A <select>'s pop-up list (Tweakpane's drop-downs: the saves, presets...).
+   On a desktop the browser draws it natively: options inherit the panel's
+   light text but get a white background, so the list read white on white.
+   Phones draw their own picker and never showed it. */
+select option, select optgroup { background-color: var(--chrome-2); color: var(--ink); }
+select option:checked { background-color: #2c313b; }
