@@ -31,7 +31,7 @@ bash web/build.sh && python3 -m http.server -d _site 8000
 `.github/workflows/pages.yml` does the same and deploys to GitHub Pages.
 `Default.npz` is loaded at startup if it exists. The bundled boards are
 **CPU experiments** (the root's `cpu.npz`), **RAM experiments** (the root's
-`quicksave.npz`), **GameOfLife_SLOW** and **Default**; the `.npz` files at
+`quicksave.npz`), **GameOfLife_SLOW**, **List processing** and **Default**; the `.npz` files at
 the repo root are not shipped -- they are the desktop's and the tests'
 fixtures (`check_web_sim.py`, the web tests and the desktop's profiling
 tools load them by name), so they stay where they are.
