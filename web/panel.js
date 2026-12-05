@@ -91,6 +91,8 @@ function cleanPresent(p) {
 export class Panel {
   constructor(host, cb) {
     this.cb = cb;
+    // A first visit: nothing stored yet. main.js gives it the Base view.
+    this.fresh = persistEnabled() && (() => { try { return localStorage.getItem(PANE_KEY) === null; } catch { return false; } })();
     this.prefs = { expanded: false, view: {}, ...loadPrefs() };
     this.pane = new Pane({ container: host, title: "Gates", expanded: !!this.prefs.expanded });
     // A folder's fold bubbles up to the pane: only the pane's own counts.
@@ -652,13 +654,19 @@ export class Panel {
     for (const b of this.presetActions) b.disabled = !names.length;
   }
 
-  setViewPresets(names, selected = this.viewPreset.saved) {
+  // `fixed`: the built-in names, whose Delete is disabled.
+  setViewPresets(names, selected = this.viewPreset.saved, fixed = []) {
     if (this.viewPresetBinding) this.viewPresetBinding.dispose();
     this.viewPreset.saved = names.includes(selected) ? selected : (names[0] ?? "");
     const options = names.length ? Object.fromEntries(names.map(n => [n, n])) : { "(none yet)": "" };
     const at = this.viewPresetFolder.children.indexOf(this.viewPresetSaveBtn) + 1;
     this.viewPresetBinding = this.viewPresetFolder.addBinding(this.viewPreset, "saved", { label: "saved", options, index: at });
-    for (const b of this.viewPresetActions) b.disabled = !names.length;
+    const sync = () => {
+      for (const b of this.viewPresetActions) b.disabled = !names.length;
+      this.viewPresetActions[2].disabled ||= fixed.includes(this.viewPreset.saved);
+    };
+    this.viewPresetBinding.on("change", sync);
+    sync();
   }
 
   // Show `info` (from Board.describe) in the Status folder, or hide it.

@@ -3558,6 +3558,18 @@ them: the panel's **Presentation** folder, and **Export presentation
   is structural only (scalars, layer entries with an integer id);
   `applyViewState()` already takes only keys the panel knows, of the right
   type.
+- **Built-in view presets** ([viewpresets-builtin.js](viewpresets-builtin.js)):
+  Base, Sisyphus and Pale, listed first in that order whatever the browser
+  holds (presentations included, which store nothing). Their names are
+  reserved, case ignored: Save refuses them, Delete is disabled on them
+  (`setViewPresets(..., fixed)`), an imported file of that name is kept as
+  "<name> (imported)", and a stored entry of a reserved name is hidden. To
+  change one, export it from the editor and replace its record in that file
+  wholesale.
+- **A first visit opens on Base**: `Panel.fresh` is true when no panel
+  preferences (`gates.web.pane.v1`) are stored, and main.js applies Base once
+  the first board is up (never in a presentation). Applying it stores the
+  preferences, so it happens once and a returning player keeps their own.
 - **Layers in a view are matched by name** (`layerKey()`: case and end
   spaces ignored, as a paste's are), presets and presentation views alike,
   so a view carries to another board: a layer whose name the view does not

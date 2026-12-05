@@ -4,7 +4,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { VIEW_PRESETS_KEY, viewRecord, readViewPresets, viewPresetNames, putViewPreset, deleteViewPreset,
-         viewPresetFile, parseViewPresetFile } from "../viewpresets.js";
+         viewPresetFile, parseViewPresetFile, allViewPresets, allViewPresetNames, isBuiltinViewPreset } from "../viewpresets.js";
+import { BUILTIN_VIEW_PRESETS } from "../viewpresets-builtin.js";
 import { presetFile } from "../audiopresets.js";
 
 function store() {
@@ -61,4 +62,21 @@ test("the file round-trips, and other JSON (an audio preset included) is refused
   assert.throws(() => parseViewPresetFile("{"), /JSON/);
   assert.throws(() => parseViewPresetFile(JSON.stringify(VIEW)), /view preset/);
   assert.throws(() => parseViewPresetFile(presetFile("a", { dials: {}, bake: null })), /view preset/);
+});
+
+test("the built-in presets are listed first, loadable without storage, and cannot be replaced or deleted", () => {
+  assert.deepEqual(Object.keys(BUILTIN_VIEW_PRESETS), ["Base", "Sisyphus", "Pale"]);
+  assert.deepEqual(allViewPresetNames(null), ["Base", "Sisyphus", "Pale"]);
+  for (const [n, r] of Object.entries(BUILTIN_VIEW_PRESETS)) assert.deepEqual(allViewPresets(null)[n], viewRecord(r));
+  const st = store();
+  putViewPreset(st, "Area", VIEW);
+  assert.deepEqual(allViewPresetNames(st), ["Base", "Sisyphus", "Pale", "Area"]);
+  assert.ok(isBuiltinViewPreset(" base "));
+  assert.throws(() => putViewPreset(st, "base", VIEW), /built-in/);
+  deleteViewPreset(st, "Base");
+  assert.ok("Base" in allViewPresets(st));
+  // A stored entry of a reserved name (from before it was reserved) is hidden.
+  st.setItem(VIEW_PRESETS_KEY, JSON.stringify({ Pale: viewRecord(VIEW), Area: viewRecord(VIEW) }));
+  assert.deepEqual(allViewPresetNames(st), ["Base", "Sisyphus", "Pale", "Area"]);
+  assert.deepEqual(allViewPresets(st).Pale, viewRecord(BUILTIN_VIEW_PRESETS.Pale));
 });

@@ -20,6 +20,8 @@
 // Pure apart from the storage, which is passed in (localStorage in the app,
 // a Map-backed stand-in in the tests).
 
+import { BUILTIN_VIEW_PRESETS } from "./viewpresets-builtin.js";
+
 export const VIEW_PRESETS_KEY = "gates.web.viewPresets.v1";
 export const VIEW_PRESET_FORMAT = "gates-view-preset";
 const NAME_MAX = 60;
@@ -68,11 +70,30 @@ export function readViewPresets(store) {
 
 export const viewPresetNames = (store) => Object.keys(readViewPresets(store)).sort((a, b) => a.localeCompare(b));
 
+// The bundled presets (viewpresets-builtin.js): always listed, first and in
+// their own order, whatever the storage holds (or with none at all, as in a
+// presentation). Their names are reserved, case ignored, so a stored preset
+// cannot shadow one and Save / Import / Delete refuse to touch them.
+export const builtinViewPresetNames = () => Object.keys(BUILTIN_VIEW_PRESETS);
+export const isBuiltinViewPreset = (name) => {
+  const n = cleanName(name).toLowerCase();
+  return builtinViewPresetNames().some(b => b.toLowerCase() === n);
+};
+export function allViewPresets(store) {
+  const out = {};
+  for (const [n, r] of Object.entries(BUILTIN_VIEW_PRESETS)) out[n] = viewRecord(r);
+  if (store) for (const [n, r] of Object.entries(readViewPresets(store))) if (!isBuiltinViewPreset(n)) out[n] = r;
+  return out;
+}
+export const allViewPresetNames = (store) =>
+  [...builtinViewPresetNames(), ...(store ? viewPresetNames(store).filter(n => !isBuiltinViewPreset(n)) : [])];
+
 // Store the view state `v` under `name` (replacing one of that name).
 // Throws a readable message when the browser refuses.
 export function putViewPreset(store, name, v) {
   const n = cleanName(name);
   if (!n) throw new Error("a preset needs a name");
+  if (isBuiltinViewPreset(n)) throw new Error(`"${n}" is a built-in preset; pick another name`);
   const all = readViewPresets(store);
   all[n] = viewRecord(v);
   try { store.setItem(VIEW_PRESETS_KEY, JSON.stringify(all)); }
@@ -81,6 +102,7 @@ export function putViewPreset(store, name, v) {
 }
 
 export function deleteViewPreset(store, name) {
+  if (isBuiltinViewPreset(name)) return;
   const all = readViewPresets(store);
   if (!(name in all)) return;
   delete all[name];

@@ -49,7 +49,9 @@ import { Accumulator } from "./blur.js";
 import { gridSpacing, gridSampleTimes, lerpCam, camMoved } from "./mblur.js";
 import { freezePersist, unfreezePersist, persistEnabled } from "./persist.js";
 import { presetNames, readPresets, putPreset, deletePreset, presetFile, parsePresetFile } from "./audiopresets.js";
-import { viewPresetNames, readViewPresets, putViewPreset, deleteViewPreset, viewPresetFile, parseViewPresetFile } from "./viewpresets.js";
+import { readViewPresets, putViewPreset, deleteViewPreset, viewPresetFile, parseViewPresetFile,
+         allViewPresets, allViewPresetNames, builtinViewPresetNames, isBuiltinViewPreset } from "./viewpresets.js";
+import { BUILTIN_VIEW_PRESETS } from "./viewpresets-builtin.js";
 import { writeZip } from "./npz.js";
 import { spaceWeights, spaceKey, fringeOf } from "./space.js";
 import { noteAt, gripAt, isText, newRect, MIN_W, MIN_H } from "./notes.js";
@@ -411,11 +413,12 @@ const presetActions = {
 // panel's View, status colours and Dev dials, each layer's view and the
 // labels' switch -- under a name, in this browser or a .json file. Loading
 // one sets the view in front of the player (applyViewState(), layers matched
-// by id), from where Set standard / detail view captures it.
+// by id), from where Set standard / detail view captures it. The bundled
+// ones (viewpresets-builtin.js: Base, Sisyphus, Pale) are always listed
+// first and cannot be overwritten or deleted.
 const viewPresetStore = () => (persistEnabled() ? localStorage : null);
 function refreshViewPresets(selected) {
-  const st = viewPresetStore();
-  panel.setViewPresets(st ? viewPresetNames(st) : [], selected);
+  panel.setViewPresets(allViewPresetNames(viewPresetStore()), selected, builtinViewPresetNames());
 }
 function applyViewPreset(record) {
   applyViewState(record);
@@ -426,26 +429,26 @@ const viewPresetActions = {
     const st = viewPresetStore();
     if (!st || !board) return;
     if (!name) { alert("Give the preset a name first."); return; }
+    if (isBuiltinViewPreset(name)) { alert(`"${name}" is a built-in preset; save under another name.`); return; }
     if (name in readViewPresets(st) && !confirm(`Replace the view preset "${name}"?`)) return;
     try { refreshViewPresets(putViewPreset(st, name, captureViewState())); toast(`Saved view preset "${name}".`); }
     catch (err) { alert(`Could not save the preset: ${err.message}`); }
   },
   onLoadViewPreset: (name) => {
-    const st = viewPresetStore();
-    const r = st && readViewPresets(st)[name];
+    const r = allViewPresets(viewPresetStore())[name];
     if (!r) { refreshViewPresets(); return; }
     applyViewPreset(r);
     toast(`Loaded view preset "${name}".`);
   },
   onDeleteViewPreset: (name) => {
     const st = viewPresetStore();
+    if (isBuiltinViewPreset(name)) { toast(`"${name}" is built in and can't be deleted.`); return; }
     if (!st || !confirm(`Delete the view preset "${name}"?`)) return;
     deleteViewPreset(st, name);
     refreshViewPresets();
   },
   onExportViewPreset: (name) => {
-    const st = viewPresetStore();
-    const r = st && readViewPresets(st)[name];
+    const r = allViewPresets(viewPresetStore())[name];
     if (!r) return;
     const a = document.createElement("a");
     a.href = URL.createObjectURL(new Blob([viewPresetFile(name, r)], { type: "application/json" }));
@@ -466,6 +469,8 @@ const viewPresetActions = {
       try { got = parseViewPresetFile(await f.text(), f.name.replace(/(\.view)?\.json$/i, "")); }
       catch (err) { alert(`Could not import "${f.name}": ${err.message}`); return; }
       applyViewPreset(got.record);
+      // A file named like a built-in is kept beside it, never over it.
+      if (isBuiltinViewPreset(got.name)) got.name = `${got.name} (imported)`;
       const st = viewPresetStore();
       if (st && (!(got.name in readViewPresets(st)) || confirm(`Replace the view preset "${got.name}" with the imported one?`))) {
         try { putViewPreset(st, got.name, got.record); } catch (err) { alert(`Could not keep the preset: ${err.message}`); }
@@ -5202,6 +5207,10 @@ async function init() {
   // Presentations never show it: their stores are frozen, so they could
   // never record that it was seen.
   if (!presenting && !shell.state.helpSeen) shell.openHelp();
+  // ...and starts from the Base view preset rather than the panel's shipped
+  // dials (panel.fresh: no panel preferences stored yet). Applying it stores
+  // them, so it happens once; a returning player keeps their own.
+  if (!presenting && panel.fresh) applyViewPreset(BUILTIN_VIEW_PRESETS.Base);
 
   for (const tier of AUTOSAVES) setInterval(() => autosave(tier), tier.ms);
   document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") exitSave(); });
