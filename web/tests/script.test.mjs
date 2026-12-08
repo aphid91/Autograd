@@ -29,14 +29,46 @@ test("timeline: a constant rate is a straight line; a jump changes the slope at 
   for (const t of [0, 7, 49.5, 51, 120, 149]) near(j.tickAt(j.secAt(t)), t, 1e-6, "round trip");
 });
 
-test("timeline: a glide eases the rate in log space, monotone, and settles within the glide", () => {
+test("timeline: a glide eases the rate in log space, monotone, and arrives within the glide", () => {
   const tl = new Timeline(mk([{ t: 10, k: "rate", rate: 1000 }], 10, 5000), 2);
   const s0 = tl.secAt(10);
   let prev = 0;
   for (let s = s0; s < s0 + 3; s += 0.05) { const r = tl.rateAt(tl.tickAt(s)); assert.ok(r >= prev - 1e-9); prev = r; }
   assert.ok(tl.rateAt(tl.tickAt(s0 + 0.5)) < 900, "not there at once");
-  const r = tl.rateAt(tl.tickAt(s0 + 2));
-  assert.ok(Math.log(r / 10) / Math.log(100) > 0.94, `~95% of the octaves after the glide (${r})`);
+  near(tl.rateAt(tl.tickAt(s0 + 2.01)), 1000, 1e-6, "all the way there after the glide");
+});
+
+test("timeline: an increase begins at its tick; the ticks before keep the slow rate", () => {
+  const tl = new Timeline(mk([{ t: 100, k: "rate", rate: 1000 }], 10, 5000), 3);
+  near(tl.rateAt(99), 10, 1e-9, "still slow just before");
+  near(tl.secAt(100), 10, 0.01, "100 ticks at 10 tps");
+  assert.ok(tl.rateAt(105) > 10, "rising after it");
+});
+
+test("timeline: a decrease ends at its tick; the ticks after it play slowly", () => {
+  const G = 3;
+  const tl = new Timeline(mk([{ t: 5000, k: "rate", rate: 10 }], 1000, 6000), G);
+  near(tl.rateAt(5000.5), 10, 0.05, "slow by its tick");
+  near(tl.secAt(5100) - tl.secAt(5000), 10, 0.05, "100 ticks after it take 10 s");
+  assert.ok(tl.rateAt(4900) < 1000 && tl.rateAt(4900) > 10, "already slowing before it");
+  near(tl.rateAt(4000), 1000, 1e-9, "full speed well before");
+  // The ease lasts the glide: from leaving 1000 to reaching 10 is G seconds.
+  let a = 0; while (tl.rate[a] >= 1000 - 1e-9) a++;
+  let b = a; while (tl.rate[b] > 10 + 1e-9) b++;
+  near(tl.sec[b] - tl.sec[a - 1], G, 0.02, "eases over the whole glide");
+  // Jumps without a glide: at the tick, both ways.
+  const j = new Timeline(mk([{ t: 50, k: "rate", rate: 1 }], 10, 60));
+  near(j.rateAt(49.9), 10, 1e-9); near(j.secAt(60) - j.secAt(50), 10, 0.05, "to within a 240 Hz step");
+});
+
+test("timeline: a decrease too close to the change before it starts there, and still ends at its tick", () => {
+  const tl = new Timeline(mk([{ t: 100, k: "rate", rate: 1000 }, { t: 150, k: "rate", rate: 10 }], 10, 400), 3);
+  near(tl.rateAt(99), 10, 1e-9, "nothing moves before the first change");
+  near(tl.rateAt(150.5), 10, 0.05, "slow again by the second change's tick");
+  near(tl.secAt(400) - tl.secAt(150), 25, 0.1, "250 ticks at 10 tps after it");
+  // Several rate events on one tick: the last wins.
+  const same = new Timeline(mk([{ t: 20, k: "rate", rate: 50 }, { t: 20, k: "rate", rate: 5 }], 10, 40), 0);
+  near(same.rateAt(30), 5, 1e-9);
 });
 
 test("camera: joined straight between samples, a paused jump a step, and smoothing keeps the path's ends", () => {

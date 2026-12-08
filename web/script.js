@@ -81,25 +81,86 @@ export function cleanScript(s) {
   };
 }
 
-// The rate a script plays at, as a function of script time. Rate events
-// set a target from their tick on; the rate follows it in log space with a
-// time constant of glide / 3 (so it is ~95% of the way there, in octaves,
-// after `glide` seconds),
-// or jumps with glide 0. Integrated once at STEP_S: secAt(tick),
+// The rate a script plays at, as a function of script time. Each rate
+// event is a change the scripter made at tick t, and with glide G > 0 the
+// rate eases there over G seconds (smoothstep in log space, so octaves
+// move slowly, then quickly, then slowly), always in the slower of the
+// two rates' stretch of the script:
+//
+//   - an INCREASE begins at its tick: the scripter sat through every tick
+//     before it at the old, slower rate, so those ticks keep it;
+//   - a DECREASE ends at its tick: it begins early enough to be done by
+//     then, so the ticks the scripter watched slowly play slowly. Glided
+//     after its tick instead, a slow-down would rush through the very
+//     ticks the scripter slowed down to watch (and someone recording at
+//     the slow rate waits a long wall-clock time for a few seconds of
+//     script to pass).
+//
+// A decrease starts no earlier than the change before it (it then eases
+// over less than G, still ending at its tick), and one whose ease would
+// begin before that starts at once from wherever the rate is. Glide 0
+// jumps at each tick. Integrated once at STEP_S: secAt(tick),
 // tickAt(sec) and rateAt(tick) are lookups after that.
+const ease = (u) => (u <= 0 ? 0 : u >= 1 ? 1 : u * u * (3 - 2 * u));
+// Ticks per second of ease, on average: an ease from r0 to r1 over D seconds covers D * easeTicks(r0, r1) ticks.
+export function easeTicks(r0, r1) {
+  const l0 = Math.log(r0), dl = Math.log(r1) - l0, N = 64;
+  let sum = 0;
+  for (let i = 0; i < N; i++) sum += Math.exp(l0 + dl * ease((i + 0.5) / N));
+  return sum / N;
+}
+
+// Rate events as changes: one per tick (the last wins), each a different
+// rate from the one before.
+export function rateChanges(script) {
+  const out = [];
+  let prev = Math.max(RATE_MIN, script.start.rate);
+  for (const e of script.events) {
+    if (e.k !== "rate") continue;
+    const r = Math.max(RATE_MIN, e.rate);
+    if (out.length && out[out.length - 1].t === e.t) out.pop();
+    const before = out.length ? out[out.length - 1].rate : prev;
+    if (r !== before) out.push({ t: e.t, rate: r, up: r > before });
+  }
+  return out;
+}
+
 export class Timeline {
   constructor(script, glideS = 0) {
-    const rates = script.events.filter(e => e.k === "rate");
-    const until = Math.max(script.end, 1);
-    const tau = Math.max(0, glideS) / 3, a = tau > 0 ? 1 - Math.exp(-STEP_S / tau) : 1;
+    const changes = rateChanges(script);
+    const until = Math.max(script.end, 1), G = Math.max(0, glideS);
     const sec = [0], tick = [0], rate = [Math.max(RATE_MIN, script.start.rate)];
-    let r = rate[0], t = 0, i = 0, target = r, n = 0;
-    while (t < until && n++ < MAX_STEPS) {
-      while (i < rates.length && rates[i].t <= t) target = Math.max(RATE_MIN, rates[i++].rate);
-      const r1 = Math.exp(Math.log(r) + (Math.log(target) - Math.log(r)) * a);
+    let r = rate[0], t = 0, s = 0, i = 0, n = 0;
+    let ease0 = null;                 // the running ease: { s0, D, l0, dl }
+    const begin = (to, D) => {
+      if (D <= 0) { r = to; ease0 = null; return; }
+      ease0 = { s0: s, D, l0: Math.log(r), dl: Math.log(to) - Math.log(r) };
+    };
+    while ((t < until || ease0) && n++ < MAX_STEPS) {
+      // Changes due: an increase at its tick; a decrease once easing from
+      // here would take it to its tick (or past it).
+      while (i < changes.length) {
+        const c = changes[i];
+        if (c.up || G === 0) {
+          if (c.t > t) break;
+          begin(c.rate, G); i++; continue;
+        }
+        const left = c.t - t;
+        if (left > G * Math.max(r, c.rate)) break;          // cheap bound: not yet
+        const need = G * easeTicks(r, c.rate);
+        if (left > need) break;
+        begin(c.rate, left > 0 ? left / easeTicks(r, c.rate) : 0); i++;
+      }
+      let r1 = r;
+      if (ease0) {
+        const u = (s + STEP_S - ease0.s0) / ease0.D;
+        r1 = Math.exp(ease0.l0 + ease0.dl * ease(u));
+        if (u >= 1) ease0 = null;
+      }
       t += (r + r1) / 2 * STEP_S;
+      s = sec.length * STEP_S;
       r = r1;
-      sec.push(sec.length * STEP_S); tick.push(t); rate.push(r);
+      sec.push(s); tick.push(t); rate.push(r);
     }
     this.sec = Float64Array.from(sec); this.tick = Float64Array.from(tick); this.rate = Float64Array.from(rate);
   }

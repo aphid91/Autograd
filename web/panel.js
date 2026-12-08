@@ -368,7 +368,8 @@ export class Panel {
     this.scriptRecBtn.on("click", () => cb.onScriptRecord?.());
     scF.addButton({ title: "Clear script" }).on("click", () => cb.onScriptClear?.());
     for (const [key, label, opts] of SCRIPT_SPEC) {
-      this.videoBindings.push(scF.addBinding(this.video, key, { label, ...opts }).on("change", pushVideo));
+      if (opts.curve) this.videoBindings.push(this.curvedBinding(scF, this.video, key, label, opts.curve, pushVideo));
+      else this.videoBindings.push(scF.addBinding(this.video, key, { label, ...opts }).on("change", pushVideo));
     }
     scF.addButton({ title: "Set duration to script length" }).on("click", () => cb.onScriptDuration?.());
     this.scriptText = { text: "no script" };
@@ -571,6 +572,26 @@ export class Panel {
     this.scriptText.text = text;
     const t = recording ? "Stop recording script" : "Record script";
     if (this.scriptRecBtn.title !== t) this.scriptRecBtn.title = t;
+  }
+  // A curved slider (the smoothing dials; video-params.js): the slider runs
+  // over a position 0..1 that `curve.from` maps to the value stored at
+  // obj[key] and `curve.to` maps back. The box shows the value, and a value
+  // typed into it is read as the value, not as a position.
+  curvedBinding(folder, obj, key, label, curve, onChange) {
+    const proxy = {};
+    Object.defineProperty(proxy, "p", {
+      get: () => curve.to(obj[key]),
+      set: (p) => { obj[key] = curve.from(p); },
+    });
+    const fmt = (v) => (v < 10 ? v.toFixed(2) : v.toFixed(1));
+    const b = folder.addBinding(proxy, "p", { label, min: 0, max: 1, step: 0.001, format: (p) => fmt(curve.from(p)) })
+      .on("change", onChange);
+    const box = b.element.querySelector("input");
+    box?.addEventListener("change", () => {
+      const v = Number(box.value);
+      if (Number.isFinite(v)) box.value = String(curve.to(v));
+    }, { capture: true });
+    return b;
   }
   // A video setting changed from outside the panel (Set duration to script length).
   setVideo(key, value) {

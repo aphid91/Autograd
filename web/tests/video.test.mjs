@@ -105,3 +105,14 @@ test("the shared camera path: a still without an end, clamped, and a box fitted 
   const back = viewBox({ cx: f.cx, cy: f.cy, zoom: f.zoom, w: 400, h: 800 });
   assert.ok(back.hw >= a.hw - 1e-9 && back.hh >= a.hh - 1e-9);
 });
+
+test("the smoothing dials are curved: short glides take most of the travel, and the curve round-trips", async () => {
+  const { smoothFromSlider, smoothToSlider, SMOOTH_MAX } = await import("../video-params.js");
+  assert.equal(smoothFromSlider(0), 0);
+  assert.equal(smoothFromSlider(1), SMOOTH_MAX);
+  assert.ok(smoothFromSlider(0.25) < 1, "a quarter of the way is under a second");
+  assert.ok(smoothFromSlider(0.5) > 5 && smoothFromSlider(0.5) < 10, "half way a few seconds");
+  for (const v of [0, 0.05, 0.5, 2, 7.5, 30, 60]) assert.ok(Math.abs(smoothFromSlider(smoothToSlider(v)) - v) < 0.03 * Math.max(1, v), `${v} round-trips`);
+  assert.equal(cleanVideo({ camSmooth: 45, rateGlide: 999 }).camSmooth, 45, "long glides are kept");
+  assert.equal(cleanVideo({ rateGlide: 999 }).rateGlide, SMOOTH_MAX);
+});

@@ -3470,14 +3470,30 @@ is the model, pure and tested in `tests/script.test.mjs`; main.js's
 - **Time is seconds of script time.** Camera smoothing and the rate's glide
   are in seconds while the rate itself is scripted, so `Timeline`
   integrates the glided rate once (at 240 Hz) and everything maps tick ↔
-  seconds through it. The **rate smoothing** dial glides a change in log
-  space (time constant dial / 3: ~95% of the octaves in the dial's
-  seconds; 0 jumps). The **camera smoothing** dial filters the recorded
+  seconds through it. The **rate smoothing** dial eases a change over that
+  many seconds (smoothstep in log space; 0 jumps), and **always in the
+  slower rate's stretch of the script**: an *increase* begins at its tick,
+  and a *decrease* ends at its tick -- it starts early enough
+  (`easeTicks()`: the ticks an ease covers per second) to be done by then.
+  So the ticks the scripter watched slowly play slowly: a slow-down glided
+  *after* its tick rushed through exactly the ticks they slowed down to
+  watch, and a recording made at the slow rate then waited a long wall
+  clock time for a few seconds of script. A decrease starts no earlier than
+  the change before it (easing faster, still ending at its tick).
+  `rateChanges()` folds rate events to one per tick (the last wins) and
+  drops non-changes. The **camera smoothing** dial filters the recorded
   path (centre linear, size geometric) forward and back -- a zero-lag
   smooth, so the camera still passes where it was recorded and a step
   becomes a glide centred on it (a move right at tick 0 is anticipated a
   little). 0 is the raw keyframes joined straight. Both are applied at
   replay time, so different values can be previewed on one recording.
+- **Both dials are curved sliders**, 0 to 60 s, like the layer label slider:
+  position p gives `60·p³` (`smoothFromSlider()` / `smoothToSlider()` in
+  video-params.js), so a quarter of the travel is under a second and half
+  is 7.5 s. The stored value is seconds; `Panel.curvedBinding()` binds the
+  Tweakpane slider to the position through a getter/setter proxy, shows
+  seconds in the box, and reads a typed number as seconds (a capturing
+  `change` listener converts it before Tweakpane parses it).
 - **Follow script** (the checkbox) arms a preview at every Reset (and when
   ticked): the camera, the rate, the layers and the presses follow the
   tick on screen, so play shows what a video would record. **Any

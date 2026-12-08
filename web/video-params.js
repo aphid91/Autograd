@@ -31,10 +31,26 @@ export const VIDEO_SPEC = [
   ["tps", "ticks / s", { min: 1, max: RATE_MAX, step: 1 }],
   ["quality", "quality", { options: Object.fromEntries(QUALITIES.map(q => [q, q])) }],
 ];
+// The two smoothing dials are curved, like the layer label slider
+// (layers.js): position p in 0..1 gives SMOOTH_MAX * p^SMOOTH_CURVE
+// seconds, so the short glides, where a step is a large relative change,
+// take most of the travel (a quarter of the way is ~0.9 s, half 7.5 s) and
+// the long ones are still in reach. `curve` in a spec entry is the pair the
+// panel's slider maps through; the stored value is seconds.
+export const SMOOTH_MAX = 60, SMOOTH_CURVE = 3;
+export function smoothFromSlider(p) {
+  const v = SMOOTH_MAX * Math.pow(Math.min(1, Math.max(0, Number(p) || 0)), SMOOTH_CURVE);
+  const step = v < 1 ? 0.01 : v < 10 ? 0.05 : 0.5;
+  return Math.min(SMOOTH_MAX, Math.round(v / step) * step);
+}
+export function smoothToSlider(v) {
+  return Math.pow(Math.min(1, Math.max(0, (Number(v) || 0) / SMOOTH_MAX)), 1 / SMOOTH_CURVE);
+}
+const SMOOTH_CURVED = { from: smoothFromSlider, to: smoothToSlider };
 export const SCRIPT_SPEC = [
   ["followScript", "follow script", {}],
-  ["camSmooth", "camera smoothing (s)", { min: 0, max: 5, step: 0.05 }],
-  ["rateGlide", "rate smoothing (s)", { min: 0, max: 5, step: 0.05 }],
+  ["camSmooth", "camera smoothing (s)", { min: 0, max: SMOOTH_MAX, curve: SMOOTH_CURVED }],
+  ["rateGlide", "rate smoothing (s)", { min: 0, max: SMOOTH_MAX, curve: SMOOTH_CURVED }],
 ];
 export const CAMERA_SPEC = [
   ["lerpStart", "start lerp", { min: 0, max: 1, step: 0.01 }],
