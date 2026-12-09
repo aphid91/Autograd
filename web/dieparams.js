@@ -87,6 +87,8 @@ export const DIE_DEFAULTS = {
   dieFieldBlur: 0,         // more softness toward the picture's rim
   dieChroma: 0,            // lateral chromatic aberration at the rim, render px
   dieRing: 0,              // bright and dark fringes at each step
+  dieGlow: 0,              // halation: bright areas bleed into dark
+  dieHaloPx: 12,           // how far ringing and halation reach, screen px
   dieRes: 1,               // render scale: <1 faster, >1 supersampled
   dieItems: false,
   dieExportScale: 2,
@@ -161,10 +163,12 @@ export const DIE_SPEC = [
   ["dieTileVar", "tile exposure var", { min: 0, max: 0.5, step: 0.01 }],
   ["dieNoise", "sensor noise", { min: 0, max: 2, step: 0.01 }],
   ["---", "optics"],
-  ["dieBlur", "soft focus (px)", { min: 0, max: 4, step: 0.05 }],
+  ["dieBlur", "soft focus (px)", { min: 0, max: 8, step: 0.05 }],
   ["dieFieldBlur", "field curvature", { min: 0, max: 1, step: 0.01 }],
   ["dieChroma", "chromatic fringe (px)", { min: 0, max: 4, step: 0.05 }],
   ["dieRing", "edge ringing", { min: 0, max: 1, step: 0.01 }],
+  ["dieGlow", "halation", { min: 0, max: 1, step: 0.01 }],
+  ["dieHaloPx", "halo reach (px)", { min: 2, max: 60, step: 0.5 }],
   ["---", "quality & overlays"],
   ["dieRes", "render scale", { min: 0.5, max: 3, step: 0.5 }],
   ["dieItems", "items overlay", {}],

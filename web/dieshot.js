@@ -750,49 +750,35 @@ void main() {
 `;
 
 // Pass 2: the microscope and the camera.
+// Linear light in a post texture: as is in half float, or square-rooted
+// into 8 bits (darks keep their steps), scaled so 4 fits.
+const POST_COMMON = `
+uniform float u_post8;
+vec3 encL(vec3 I) { return u_post8 > 0.5 ? sqrt(clamp(I * 0.25, 0.0, 1.0)) : I; }
+vec3 decL(vec3 e) { return u_post8 > 0.5 ? e * e * 4.0 : e; }
+`;
+
+// Pass 2: the microscope. Linear light out, no blur: everything optical
+// past the specimen is pass 3 and 4's.
 const SHADE_FS = `#version 300 es
 precision highp float;
 precision highp int;
 ${COMMON}
+${POST_COMMON}
 uniform sampler2D u_g;
 uniform ivec2 u_size;
 uniform float u_enc;
-uniform float u_cellUm, u_k, u_mode, u_na, u_scatter, u_dicAngle, u_dicGain;
-uniform float u_exposure, u_contrast, u_saturation, u_vignette, u_tiles, u_tileVar, u_noise;
-uniform float u_blur, u_fieldBlur, u_chroma, u_ring;   // render px, a share, render px, a gain
-uniform vec2 u_off, u_full;   // this tile's offset in the whole image, and its size (render px)
+uniform float u_cellUm, u_k, u_mode, u_na, u_scatter, u_dicAngle, u_dicGain, u_exposure;
 out vec4 o;
 float hAt(ivec2 p) {
   vec4 g = texelFetch(u_g, clamp(p, ivec2(0), u_size - 1), 0);
   return u_enc > 0.5 ? g.a * 5.0 - 3.0 : g.a;
 }
-float srgb(float v) { v = clamp(v, 0.0, 1.0); return v <= 0.0031308 ? 12.92 * v : 1.055 * pow(v, 1.0 / 2.4) - 0.055; }
-vec3 rAt(ivec2 p) { return texelFetch(u_g, clamp(p, ivec2(0), u_size - 1), 0).rgb; }
 void main() {
   ivec2 p = ivec2(gl_FragCoord.xy);
-  vec2 uv0 = (gl_FragCoord.xy + u_off) / u_full - 0.5;
-  // Soft focus: the reflectance is a 3 x 3 tent over a step of b px, and
-  // the slope a difference over the same step, so edges blur and their
-  // dark lines widen. Field curvature softens the picture's rim further.
-  float b = u_blur + u_fieldBlur * 6.0 * dot(uv0, uv0) * 4.0;
-  int bs = max(1, int(b + 0.5));
-  vec3 R;
-  if (b >= 0.5) {
-    R = vec3(0.0);
-    for (int j = -1; j <= 1; j++) for (int i = -1; i <= 1; i++)
-      R += rAt(p + ivec2(i, j) * bs) * float((2 - abs(i)) * (2 - abs(j)));
-    R /= 16.0;
-  } else R = rAt(p);
-  // Lateral chromatic aberration: red and blue land a little apart,
-  // further from the centre.
-  if (u_chroma > 0.0) {
-    ivec2 cs = ivec2(uv0 * 2.0 * u_chroma * vec2(u_full) / max(u_full.x, u_full.y) + 0.5 * sign(uv0));
-    R.r = mix(R.r, rAt(p + cs).r, 0.8);
-    R.b = mix(R.b, rAt(p - cs).b, 0.8);
-  }
-  float pxUm = u_cpp * u_cellUm * float(bs);
-  ivec2 ex = ivec2(bs, 0), ey = ivec2(0, bs);
-  vec2 grad = vec2(hAt(p + ex) - hAt(p - ex), hAt(p + ey) - hAt(p - ey)) / (2.0 * pxUm) * u_k;
+  vec3 R = texelFetch(u_g, p, 0).rgb;
+  float pxUm = u_cpp * u_cellUm;
+  vec2 grad = vec2(hAt(p + ivec2(1, 0)) - hAt(p - ivec2(1, 0)), hAt(p + ivec2(0, 1)) - hAt(p - ivec2(0, 1))) / (2.0 * pxUm) * u_k;
   float s = length(grad);
   // Bright field: a facet tilted by th returns the light at 2 th; past the
   // objective's half angle it is lost.
@@ -813,19 +799,80 @@ void main() {
     float rel = tanh(dot(grad, sd) * u_dicGain * 0.35);
     I = R * mix(u_scatter, 1.0, bf) * max(0.0, 0.8 + 0.6 * rel);
   }
-  // Ringing: a bright fringe on one side of a step and a dark one on the
-  // other, as a slightly defocused edge rings.
-  if (u_ring > 0.0) {
-    int rs = bs * 2;
-    float lap = hAt(p + ivec2(rs, 0)) + hAt(p - ivec2(rs, 0)) + hAt(p + ivec2(0, rs)) + hAt(p - ivec2(0, rs)) - 4.0 * hAt(p);
-    I *= 1.0 + u_ring * tanh(lap * 1.5);
+  o = vec4(encL(max(I * u_exposure, 0.0)), 1.0);
+}
+`;
+
+// Pass 3: one direction of a separable Gaussian, two at once (MRT): the
+// focus blur of src0, and the wide halo of src1 that ringing and halation
+// read. Radii in render px; the focus one grows toward the rim (field
+// curvature). Run across, then down. Taps are bilinear, so a radius too
+// big for the tap budget samples at a wider step and stays smooth.
+const BLUR_FS = `#version 300 es
+precision highp float;
+precision highp int;
+${POST_COMMON}
+uniform sampler2D u_src0, u_src1;
+uniform vec2 u_dir;            // (1, 0) or (0, 1)
+uniform vec2 u_off, u_full;    // this tile in the whole picture
+uniform float u_sigF, u_field, u_sigW;
+layout(location = 0) out vec4 o0;
+layout(location = 1) out vec4 o1;
+vec3 gauss(sampler2D t, vec2 uv, vec2 px, float sig) {
+  if (sig < 0.3) return decL(texture(t, uv).rgb);
+  float st = max(1.0, sig * 3.0 / 24.0);
+  int n = int(ceil(sig * 3.0 / st));
+  vec3 acc = vec3(0.0); float wsum = 0.0;
+  for (int i = -24; i <= 24; i++) {
+    if (i < -n || i > n) continue;
+    float x = float(i) * st, w = exp(-0.5 * x * x / (sig * sig));
+    acc += decL(texture(t, uv + u_dir * px * x).rgb) * w;
+    wsum += w;
   }
-  I *= u_exposure;
+  return acc / wsum;
+}
+void main() {
+  vec2 size = vec2(textureSize(u_src0, 0)), px = 1.0 / size;
+  vec2 uv = gl_FragCoord.xy * px;
+  vec2 r = (gl_FragCoord.xy + u_off) / u_full - 0.5;
+  float sf = u_sigF + u_field * dot(r, r) * 4.0;
+  o0 = vec4(encL(gauss(u_src0, uv, px, sf)), 1.0);
+  o1 = vec4(encL(u_sigW > 0.0 ? gauss(u_src1, uv, px, u_sigW) : decL(texture(u_src1, uv).rgb)), 1.0);
+}
+`;
+
+// Pass 4: the camera. Ringing (a difference of Gaussians: an edge's bright
+// side brighter, its dark side darker), halation (light from bright areas
+// spilling into dark), lateral chromatic aberration (red and blue sampled
+// a little apart, more at the rim, bilinear so it is smooth), then the
+// vignette, stitched tiles, the sRGB curve, contrast, saturation and noise.
+const FINAL_FS = `#version 300 es
+precision highp float;
+precision highp int;
+${COMMON}
+${POST_COMMON}
+uniform sampler2D u_F, u_W;
+uniform vec2 u_off, u_full;
+uniform float u_ring, u_glow, u_chroma;
+uniform float u_contrast, u_saturation, u_vignette, u_tiles, u_tileVar, u_noise;
+out vec4 o;
+float srgb(float v) { v = clamp(v, 0.0, 1.0); return v <= 0.0031308 ? 12.92 * v : 1.055 * pow(v, 1.0 / 2.4) - 0.055; }
+void main() {
+  vec2 size = vec2(textureSize(u_F, 0)), px = 1.0 / size;
+  vec2 uv = gl_FragCoord.xy * px;
   vec2 fp = gl_FragCoord.xy + u_off;
-  // Vignette over the whole picture.
-  vec2 uv = fp / u_full - 0.5;
-  I *= 1.0 - u_vignette * dot(uv, uv) * 1.6;
-  // Stitched tiles: each a slightly different exposure, darker at its rim.
+  vec2 r = fp / u_full - 0.5;
+  vec3 A = decL(texture(u_F, uv).rgb);
+  if (u_chroma > 0.0) {
+    vec2 sh = r * 2.0 * u_chroma * px * (u_full / max(u_full.x, u_full.y));
+    A.r = decL(texture(u_F, uv + sh).rgb).r;
+    A.b = decL(texture(u_F, uv - sh).rgb).b;
+  }
+  vec3 W = decL(texture(u_W, uv).rgb);
+  vec3 I = A + u_ring * 1.5 * (A - W);
+  I += u_glow * max(W - A, 0.0) + u_glow * 0.25 * W;
+  I = max(I, 0.0);
+  I *= 1.0 - u_vignette * dot(r, r) * 1.6;
   if (u_tiles > 0.0) {
     vec2 w = u_origin + gl_FragCoord.xy * u_cpp;
     vec2 tw = w / u_tiles;
@@ -845,6 +892,7 @@ void main() {
   o = vec4(clamp(c, 0.0, 1.0), 1.0);
 }
 `;
+
 
 function compile(gl, vs, fs) {
   const sh = (type, src) => {
@@ -867,7 +915,24 @@ function compile(gl, vs, fs) {
 const MODE = { "bright field": 0, "dark field": 1, "DIC": 2, "oblique": 3 };
 // The largest tile rendered at once, apron included: an export is cut into
 // these. And the largest picture an export makes.
-const TILE = 2048, APRON = 4, EXPORT_MAX_SIDE = 16384, EXPORT_MAX_PX = 120e6;
+// The post blurs' radii in render px, for a target at `ps` render px per
+// screen device px. The focus radius grows by field * |r|^2 * 4 toward the
+// rim (|r| = 0.71 at a corner, so a corner gains twice the field term).
+export function postSigmas(d, ps) {
+  const f = (d.dieBlur || 0) * ps, field = (d.dieFieldBlur || 0) * 3 * ps;
+  const w = (d.dieRing > 0 || d.dieGlow > 0) ? Math.max(1, (d.dieHaloPx || 12) * ps) : 0;
+  return { f, field, w, any: f >= 0.3 || field > 0 || w > 0 };
+}
+
+// An export tile's apron: as far as anything reads, so a tile's copied
+// middle never sees its edge. Three sigmas of the widest blur, plus the
+// gradient's and the chroma's reach.
+export function apronFor(d, s) {
+  const sp = postSigmas(d, s);
+  return Math.ceil(3 * Math.max(sp.f + sp.field * 2, sp.w) + (d.dieChroma || 0) * s + 4);
+}
+
+const TILE = 2048, EXPORT_MAX_SIDE = 16384, EXPORT_MAX_PX = 120e6;
 
 export class DieShot {
   // Throws if WebGL2 is not there.
@@ -895,6 +960,8 @@ export class DieShot {
     gl.bindVertexArray(null);
     this.layout = compile(gl, VS, LAYOUT_FS);
     this.shade = compile(gl, VS, SHADE_FS);
+    this.blur = compile(gl, VS, BLUR_FS);
+    this.final = compile(gl, VS, FINAL_FS);
     const tex = () => {
       const t = gl.createTexture();
       gl.bindTexture(gl.TEXTURE_2D, t);
@@ -910,6 +977,7 @@ export class DieShot {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
     this.gTex = tex();
+    this.post = [tex(), tex(), tex()];
     this.fbo = gl.createFramebuffer();
     this.gW = this.gH = 0;
     this.geomKey = null;
@@ -950,22 +1018,43 @@ export class DieShot {
     this.geomKey = key;
   }
 
+  // The G-buffer and three post textures, all one format (the blur's MRT
+  // pass writes two at once): half float, or 8 bits without float targets.
+  // All LINEAR: texelFetch ignores it, and the post passes sample between
+  // texels.
   gbuffer(w, h) {
     if (this.gW === w && this.gH === h) return;
     const gl = this.gl;
-    gl.deleteTexture(this.gTex);
-    this.gTex = gl.createTexture();
-    gl.bindTexture(gl.TEXTURE_2D, this.gTex);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-    gl.texStorage2D(gl.TEXTURE_2D, 1, this.float ? gl.RGBA16F : gl.RGBA8, w, h);
+    const fmt = this.float ? gl.RGBA16F : gl.RGBA8;
+    const make = (old) => {
+      gl.deleteTexture(old);
+      const t = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, t);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      gl.texStorage2D(gl.TEXTURE_2D, 1, fmt, w, h);
+      return t;
+    };
+    this.gTex = make(this.gTex);
+    this.post = this.post.map(make);
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.fbo);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT1, gl.TEXTURE_2D, this.post[0], 0);
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, this.gTex, 0);
     if (this.float && gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
       this.float = false; this.gW = 0;
       return this.gbuffer(w, h);
     }
     this.gW = w; this.gH = h;
+  }
+
+  // Bind `texs` as the fbo's colour attachments 0.. and draw into them.
+  target(texs) {
+    const gl = this.gl;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.fbo);
+    for (let i = 0; i < 2; i++) gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0 + i, gl.TEXTURE_2D, texs[i] || null, 0);
+    gl.drawBuffers(texs.length === 2 ? [gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1] : [gl.COLOR_ATTACHMENT0]);
   }
 
   // One render into the canvas's drawing buffer: `t` is the target --
@@ -980,7 +1069,7 @@ export class DieShot {
     gl.disable(gl.BLEND);
     gl.bindVertexArray(this.vao);
     // Pass 1.
-    gl.bindFramebuffer(gl.FRAMEBUFFER, this.fbo);
+    this.target([this.gTex]);
     gl.viewport(0, 0, t.w, t.h);
     let u = this.layout.u;
     gl.useProgram(this.layout.p);
@@ -1019,14 +1108,15 @@ export class DieShot {
     gl.uniform1f(u.u_tMax, 3000);
     gl.uniform1f(u.u_enc, enc);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
-    // Pass 2.
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    gl.viewport(0, 0, t.w, t.h);
+    // Pass 2: the shading, into S.
+    const [S, T1, T2] = this.post;
+    this.target([S]);
     u = this.shade.u;
     gl.useProgram(this.shade.p);
     gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, this.gTex); gl.uniform1i(u.u_g, 0);
     gl.uniform2i(u.u_size, t.w, t.h);
     gl.uniform1f(u.u_enc, enc);
+    gl.uniform1f(u.u_post8, enc);
     gl.uniform2f(u.u_origin, t.origin[0], t.origin[1]);
     gl.uniform1f(u.u_cpp, t.cpp);
     gl.uniform1f(u.u_cellUm, d.dieCellUm);
@@ -1037,18 +1127,53 @@ export class DieShot {
     gl.uniform1f(u.u_dicAngle, d.dieDicAngle);
     gl.uniform1f(u.u_dicGain, d.dieDicGain);
     gl.uniform1f(u.u_exposure, d.dieExposure);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    // Pass 3: the blurs, S -> (T1, T2) across, then (T1, T2) -> (G, S)
+    // down: the G-buffer is free once shaded. F is the focused picture, W
+    // the wide halo. Skipped when nothing reads them.
+    const sp = postSigmas(d, t.ps);
+    let F = S, Wt = S;
+    if (sp.any) {
+      u = this.blur.u;
+      gl.useProgram(this.blur.p);
+      gl.uniform1f(u.u_post8, enc);
+      gl.uniform2f(u.u_off, t.off[0], t.off[1]);
+      gl.uniform2f(u.u_full, t.full[0], t.full[1]);
+      gl.uniform1f(u.u_sigF, sp.f);
+      gl.uniform1f(u.u_field, sp.field);
+      gl.uniform1f(u.u_sigW, sp.w);
+      gl.uniform1i(u.u_src0, 0); gl.uniform1i(u.u_src1, 1);
+      const run = (a, b, outs, dir) => {
+        this.target(outs);
+        gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, a);
+        gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, b);
+        gl.uniform2f(u.u_dir, dir[0], dir[1]);
+        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+      };
+      run(S, S, [T1, T2], [1, 0]);
+      run(T1, T2, [this.gTex, S], [0, 1]);
+      F = this.gTex; Wt = S;
+    }
+    // Pass 4: the camera, into the canvas.
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    u = this.final.u;
+    gl.useProgram(this.final.p);
+    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, F); gl.uniform1i(u.u_F, 0);
+    gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, Wt); gl.uniform1i(u.u_W, 1);
+    gl.uniform1f(u.u_post8, enc);
+    gl.uniform2f(u.u_origin, t.origin[0], t.origin[1]);
+    gl.uniform1f(u.u_cpp, t.cpp);
+    gl.uniform2f(u.u_off, t.off[0], t.off[1]);
+    gl.uniform2f(u.u_full, t.full[0], t.full[1]);
+    gl.uniform1f(u.u_ring, sp.w > 0 ? d.dieRing : 0);
+    gl.uniform1f(u.u_glow, sp.w > 0 ? d.dieGlow : 0);
+    gl.uniform1f(u.u_chroma, d.dieChroma * t.ps);
     gl.uniform1f(u.u_contrast, d.dieContrast);
     gl.uniform1f(u.u_saturation, d.dieSaturation);
     gl.uniform1f(u.u_vignette, d.dieVignette);
     gl.uniform1f(u.u_tiles, d.dieTiles);
     gl.uniform1f(u.u_tileVar, d.dieTileVar);
     gl.uniform1f(u.u_noise, d.dieNoise);
-    gl.uniform1f(u.u_blur, d.dieBlur);
-    gl.uniform1f(u.u_fieldBlur, d.dieFieldBlur);
-    gl.uniform1f(u.u_chroma, d.dieChroma);
-    gl.uniform1f(u.u_ring, d.dieRing);
-    gl.uniform2f(u.u_off, t.off[0], t.off[1]);
-    gl.uniform2f(u.u_full, t.full[0], t.full[1]);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
     gl.bindVertexArray(null);
   }
@@ -1074,7 +1199,7 @@ export class DieShot {
       cpp: 1 / (devPerCell * res),
       ramp: Math.max(d.dieRound, d.dieEdgePx / devPerCell),
       rampG: Math.max(d.dieRoundGate, d.dieEdgePx / devPerCell),
-      off: [0, 0], full: [w, h],
+      off: [0, 0], full: [w, h], ps: res,
     });
     this.drawKey = key;
     return true;
@@ -1101,6 +1226,7 @@ export class DieShot {
     const out = document.createElement("canvas");
     out.width = W; out.height = H;
     const octx = out.getContext("2d");
+    const APRON = Math.min(TILE / 4, apronFor(d, s));
     const step = TILE - 2 * APRON;
     let buf = null;
     for (let ty = 0; ty < H; ty += step) for (let tx = 0; tx < W; tx += step) {
@@ -1111,7 +1237,7 @@ export class DieShot {
       this.pass(board, d, {
         w: tw, h: th, cpp, ramp, rampG,
         origin: [origin[0] + x0 * cpp, origin[1] + y0 * cpp],
-        off: [x0, y0], full: [W, H],
+        off: [x0, y0], full: [W, H], ps: s,
       });
       const n = tw * th * 4;
       if (!buf || buf.length < n) buf = new Uint8Array(n);

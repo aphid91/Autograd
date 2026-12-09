@@ -3467,12 +3467,35 @@ Real edges are etched, not ruled, and the microscope is not perfect:
   shift by a per-row hash of up to that many nm, so identical machines
   differ in colour. The field round a machine is not shifted: shifting it
   showed every machine's cell square.
-- **Soft focus** (px): the shading pass takes reflectance as a 3 x 3 tent
-  and the slope as a difference over the same step, so edges and their
-  dark lines widen. **Field curvature** adds blur toward the picture's rim.
-  **Chromatic fringe** shifts red and blue apart at the rim. **Edge
-  ringing** adds a Laplacian of the height: a light fringe on one side of
-  each step and a dark one on the other.
+- **The optics are a post chain**, four passes: layout (the G-buffer),
+  shade (linear light, unblurred, the slope over one pixel), a separable
+  Gaussian (across, then down), and the camera (into the canvas). The
+  first soft focus was a 3 x 3 tent at an integer stride inside the shade
+  pass, and its slope was taken over the same stride, so sidewalls came
+  out blocky. Now:
+  - **Soft focus** (screen px, a sigma) and **field curvature** (the sigma
+    grows toward the rim, per pixel) blur the shaded light, not the
+    reflectance and the height, so a sidewall's dark line blurs like
+    everything else. Taps are bilinear, at most 24 a side, at a wider step
+    once 3 sigma outruns them, so any radius is smooth.
+  - The blur pass writes **two** pictures at once (MRT): the focus, and a
+    wide **halo** (**halo reach**, a sigma in screen px). **Edge ringing**
+    is their difference (`A + ring * 1.5 * (A - W)`): a bright fringe on
+    the light side of every step and a dark one on the dark side, now from
+    the picture rather than the height. **Halation** adds light from the
+    halo where it is brighter than the focus: bright metal bleeds over
+    dark field.
+  - **Chromatic fringe** samples red and blue at radial offsets with
+    filtering, so the fringe is sub-pixel and smooth (it was whole pixels).
+  - The camera pass then does the vignette, tiles, sRGB, contrast,
+    saturation and noise, as before.
+  - The blurs are skipped when soft focus, field curvature, ringing and
+    halation are all 0. Radii are in screen px times the render scale (or
+    the export's scale), so an export looks like the screen; an export
+    tile's apron grows to 3 sigma (`apronFor()`).
+  - Without float targets the post textures are 8 bits holding the square
+    root of a quarter of the light (`encL`), so darks keep their steps.
+  Three post textures plus the G-buffer, which the down pass reuses.
 - **Keyboards and buttons** are bond pads, with a passivation opening,
   cracks and, if big enough, a ball bond.
 - **Dummy fill** is a lattice of metal squares in the empty field, kept off
