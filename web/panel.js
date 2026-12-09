@@ -10,6 +10,7 @@ import { TUNE_DEFAULTS, TUNE_SPEC } from "./tune.js";
 import { AUDIO_DEFAULTS, AUDIO_SPEC } from "./audio-params.js";
 import { VIDEO_SPEC, CAMERA_SPEC, SCRIPT_SPEC, VIDEO_FPS, cleanVideo, frameCount } from "./video-params.js";
 import { persistEnabled } from "./persist.js";
+import { DIE_DEFAULTS, DIE_PRESETS, DIE_SPEC, cleanDie } from "./dieparams.js";
 
 const PANE_KEY = "gates.web.pane.v1";
 const DIR_NAMES = ["+X east", "+Y north", "-X west", "-Y south"];
@@ -137,8 +138,9 @@ export class Panel {
     this.storageText = { text: "" };
     this.storageBinding = board.addBinding(this.storageText, "text", { label: "storage", readonly: true });
 
-    this.view = { grid: false, ports: true, labels: true, seedTint: true, notes: true, momentum: true, items: true, belts: true, gates: true, gateStatus: true, sources: true, beltStatus: true, beltActive: true, statusGlow: 15, statusGlowTime: false, statusGlowS: 0.5, statusSluggish: 0, fps: false, itemText: true, pixelAlpha: 0, pixelMax: 64, pixelTextBg: true, layers: false, layersMenu: true, keysStatus: false, simpleView: false, truthiness: false, ...LAYER_STATUS_DEFAULTS, ...LOOK_DEFAULTS, ...this.prefs.view };
+    this.view = { grid: false, ports: true, labels: true, seedTint: true, notes: true, momentum: true, items: true, belts: true, gates: true, gateStatus: true, sources: true, beltStatus: true, beltActive: true, statusGlow: 15, statusGlowTime: false, statusGlowS: 0.5, statusSluggish: 0, fps: false, itemText: true, pixelAlpha: 0, pixelMax: 64, pixelTextBg: true, layers: false, layersMenu: true, keysStatus: false, simpleView: false, truthiness: false, ...LAYER_STATUS_DEFAULTS, ...LOOK_DEFAULTS, ...DIE_DEFAULTS, ...this.prefs.view };
     if (!/^#[0-9a-f]{6}$/i.test(this.view.bg)) this.view.bg = LOOK_DEFAULTS.bg;
+    Object.assign(this.view, cleanDie(this.view));
     const view = this.pane.addFolder({ title: "View", expanded: false });
     this.viewBindings = [];
     const pushView = () => {
@@ -203,6 +205,24 @@ export class Panel {
       }));
     }
     look.addButton({ title: "Reset look" }).on("click", () => this.applyView({ view: { ...LOOK_DEFAULTS } }));
+
+    // View > die shot (dieparams.js, dieshot.js): the board as a photograph
+    // of a silicon die. The renderer is loaded only once the mode is on;
+    // the dials are View keys like the rest, so they ride presets and
+    // presentations. Sub-folders from DIE_SPEC's "---" rows.
+    const die = view.addFolder({ title: "die shot", expanded: false });
+    let dieF = die;
+    for (const [key, label, opts] of DIE_SPEC) {
+      if (key === "---") { dieF = die.addFolder({ title: label, expanded: false }); continue; }
+      this.viewBindings.push(dieF.addBinding(this.view, key, { label, ...opts }).on("change", pushView));
+      if (key === "dieShot") {
+        for (const name of Object.keys(DIE_PRESETS)) {
+          die.addButton({ title: `Process: ${name}` }).on("click", () => this.applyView({ view: { ...DIE_PRESETS[name] } }));
+        }
+        die.addButton({ title: "Export PNG" }).on("click", () => cb.onDieExport?.());
+      }
+    }
+    die.addButton({ title: "Reset die shot" }).on("click", () => this.applyView({ view: { ...DIE_DEFAULTS, dieShot: this.view.dieShot } }));
 
     // View > layer status (main.js layerView(), layerLabelLook()): status
     // colours in each layer's hue, and layer labels that light up while

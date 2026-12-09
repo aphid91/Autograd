@@ -232,7 +232,8 @@ export function render(ctx, board, cam, dpr, opts = {}) {
   // items and the inactive washout -- they are what the player talks to.
   // The board pass draws the rest; `keyStructs` are drawn after the bloom
   // (or in a blurred frame's overlay pass, so they are never smeared).
-  const keysTop = TUNE.keysOnTop && !!keyTypes && structs.some(s => keyTypes.has(s.type));
+  // In a die shot they are bond pads, drawn with the rest of the die.
+  const keysTop = TUNE.keysOnTop && !view.die && !!keyTypes && structs.some(s => keyTypes.has(s.type));
   const keyStructs = keysTop ? structs.filter(s => keyTypes.has(s.type)) : null;
   const boardStructs = keysTop ? structs.filter(s => !keyTypes.has(s.type)) : structs;
   const drawKeys = () => {
@@ -257,9 +258,20 @@ export function render(ctx, board, cam, dpr, opts = {}) {
   // here. Everything after it -- ghosts, the pixel overlay, bloom, keys on
   // top, text, editing marks -- is drawn by this file exactly as before.
   // `null` when it could not draw (a lost context): the Canvas pass below.
-  const glDone = boardPart && view.gl
-    ? span("gl", () => drawBoardGL(ctx, view.gl, board, cam, dpr, view, L, boardStructs, keysTop, hide, on, z))
+  // View > die shot (dieshot.js) takes the board's place entirely; its
+  // items are the optional overlay (View > die shot > items overlay).
+  const dieDone = boardPart && view.die
+    ? span("die", () => drawBoardDie(ctx, view.die, board, cam, dpr, view, L, structs, hide))
     : null;
+  const glDone = dieDone || (boardPart && view.gl
+    ? span("gl", () => drawBoardGL(ctx, view.gl, board, cam, dpr, view, L, boardStructs, keysTop, hide, on, z))
+    : null);
+  if (dieDone && view.sim && view.dieItems && z >= LOD.items) {
+    ctx.save();
+    ctx.setTransform(world);
+    dieDone.cargo = span("items", () => drawItems(ctx, view.sim, view.alpha || 0, z, on, S, view.hiddenCells, board.width, view.dim?.cells));
+    ctx.restore();
+  }
   if (glDone) {
     cargo = glDone.cargo;
     if (!view.pixels && !part) drawGhosts();
@@ -443,7 +455,7 @@ export function render(ctx, board, cam, dpr, opts = {}) {
 
   // Always called: a keyboard's or a button's value draws at every zoom and
   // whatever View > source values says (emitShown() decides per machine).
-  span("emitLabels", () => drawLabels(ctx, board.T, structs, cam, dpr, on, view.dim?.rows, view.labels));
+  if (!view.die) span("emitLabels", () => drawLabels(ctx, board.T, structs, cam, dpr, on, view.dim?.rows, view.labels));
   if (view.labels && z >= LOD.marks && ghosts.some(g => g.structs?.length)) span("ghostLabels", () => {
     ctx.globalAlpha = 0.7;
     for (const g of ghosts) if (g.structs?.length) drawLabels(ctx, board.T, g.structs, cam, dpr, on);
@@ -453,6 +465,33 @@ export function render(ctx, board, cam, dpr, opts = {}) {
   // modules, and a value showing through one makes both unreadable.
   if (view.layerLabels?.length) span("layerLabels", () => drawLayerLabels(ctx, view.layerLabels, cam, dpr, view.layerLabelHits, view.layerLabelSel));
   if (view.layerTitle) drawLayerTitle(ctx, view.layerTitle, cam, dpr);
+}
+
+// --- the board as a die shot ------------------------------------------------
+//
+// dieshot.js draws the whole board, the area round it included, from the
+// lists; copied in here, scaled to the canvas (its render scale may differ).
+function drawBoardDie(ctx, die, board, cam, dpr, view, L, structs, hide) {
+  const beltsOn = view.belts !== false;
+  const hideKey = hide ? [...hide].join(";") : "";
+  const ok = die.draw(board, {
+    w: ctx.canvas.width, h: ctx.canvas.height, cw: cam.w, ch: cam.h, cx: cam.cx, cy: cam.cy, zoom: cam.zoom, dpr,
+    geomKey: [board, board.revision, board.styleRev, board.layersRev, L.belts, L.unders, L.structs, structs, beltsOn, hideKey],
+    getLists: () => ({
+      belts: beltsOn ? (hide ? L.belts.filter(b => !hide.has(`${b.x},${b.y}`)) : L.belts) : [],
+      unders: beltsOn ? L.unders : [],
+      structs,
+    }),
+    die: view.dieDials,
+  });
+  if (!ok) return null;
+  ctx.save();
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = "high";
+  ctx.drawImage(die.canvas, 0, 0, ctx.canvas.width, ctx.canvas.height);
+  ctx.restore();
+  return { cargo: null };
 }
 
 // --- the board in WebGL2 -----------------------------------------------------

@@ -34,6 +34,7 @@ import { END_OF_STREAM } from "./hack.js";
 import { isAscii, nameOf } from "./ascii.js";
 import { openAssembler, isAssemblerOpen } from "./assembler.js";
 import { toast } from "./toast.js";
+import { cleanDie } from "./dieparams.js";
 import { entrySize, typeByName } from "./stamp.js";
 import { Screen } from "./pixel.js";
 import { installWebTypes } from "./webtypes.js";
@@ -188,6 +189,8 @@ const debug = window.gates = {
   profText: () => P.formatReport(P.prof.last),
   get worker() { return W; },
   get glBoard() { return glScreen; },
+  get dieShot() { return dieShot; },
+  exportDie: () => exportDie(),
   setWorker: (on) => { workerWanted = on; redraw(); },
   setFast: (on) => { fastWanted = on; redraw(); },
   setWasm: (on) => { wasmWanted = on; redraw(); },
@@ -1587,6 +1590,48 @@ function bloomHook(key) {
   };
 }
 
+// View > die shot (dieshot.js): imported the first time the mode is
+// switched on, so off it loads and costs nothing. One instance, for the
+// screen and for exports. If WebGL2 is missing or a shader fails, the mode
+// says so once and the board draws as usual.
+let dieMod = null, dieLoading = false, dieFailed = false, dieShot = null;
+function dieHook() {
+  if (!view.dieShot || dieFailed) return null;
+  if (!dieMod) {
+    if (!dieLoading) {
+      dieLoading = true;
+      import("./dieshot.js").then(m => { dieMod = m; redraw(); },
+        e => { dieFailed = true; console.warn("die shot", e); toast("Die shot unavailable."); });
+    }
+    return null;
+  }
+  if (!dieShot) {
+    try { dieShot = new dieMod.DieShot(); }
+    catch (e) { dieFailed = true; console.warn("die shot", e); toast("Die shot unavailable: needs WebGL2."); return null; }
+  }
+  return dieShot;
+}
+const dieDials = () => cleanDie(view);
+
+// Export PNG: the view on screen at View > die shot > export scale times
+// the screen's resolution, rendered in tiles.
+async function exportDie() {
+  const die = dieHook();
+  if (!die || !board) { toast(view.dieShot ? "The die shot is still loading." : "Switch the die shot on first."); return; }
+  const c = ctx.canvas, d = dieDials();
+  toast("Rendering the die shot…");
+  try {
+    const r = await die.exportPng(board, { w: c.width, h: c.height, cw: cam.w, ch: cam.h, cx: cam.cx, cy: cam.cy, zoom: cam.zoom, dpr, die: d }, d.dieExportScale);
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(r.blob);
+    a.download = `${(panel.local.name || "gates").replace(/[^\w.-]+/g, "_")}-die-${r.w}x${r.h}.png`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+    toast(r.scale < d.dieExportScale ? `Exported ${r.w}×${r.h} (scale cut to ${r.scale} to fit).` : `Exported ${r.w}×${r.h}.`);
+  } catch (e) { console.warn("die export", e); toast(`Die shot export failed: ${e.message}`); }
+  redraw();
+}
+
 // --- motion blur -----------------------------------------------------------
 //
 // View > look > motion blur: k renders a frame, averaged, then bloomed once
@@ -1621,7 +1666,7 @@ function accFor(key) {
 }
 // The k this frame renders with: 1 (off) unless the setting is above 1 and
 // the accumulator works.
-const blurK = () => (blurSetting() > 1 && accFor("screen") ? blurSetting() : 1);
+const blurK = () => (blurSetting() > 1 && !view.dieShot && accFor("screen") ? blurSetting() : 1);
 // The worker's grid spacing for k, at the clock's rate and the frame rate
 // seen lately; 0 when motion blur is off.
 const blurGrid = (k) => (k > 1 ? gridSpacing(clock.rate, MB.frameSec, k) : 0);
@@ -2033,9 +2078,12 @@ function paint(now) {
   // shaders from per-tick data (glStatus()), so the per-frame colour maps
   // are not built: the machines' only Canvas reader left is the keys on
   // top, which ask lazily, and no placed belt is drawn by Canvas.
-  const gl = screenGL();
-  const gTint = !view.gateStatus ? null : gl ? lazyGateStatus() : P.span("gateStatus", () => gateStatus());
-  const bTint = view.beltStatus && !gl ? P.span("beltStatus", () => beltStatus()) : null;
+  // A die shot draws the board itself, so none of the board pass's colours
+  // are worked out; null while dieshot.js loads (the board draws as usual).
+  const die = dieHook();
+  const gl = die ? null : screenGL();
+  const gTint = die ? null : !view.gateStatus ? null : gl ? lazyGateStatus() : P.span("gateStatus", () => gateStatus());
+  const bTint = view.beltStatus && !gl && !die ? P.span("beltStatus", () => beltStatus()) : null;
   P.begin("render");
   // Motion blur drew this frame's samples already: their mean, bloomed, then
   // the sharp marks over it. Otherwise the ordinary whole render.
@@ -2061,7 +2109,9 @@ function paint(now) {
                                 ...S("layerOpts", () => layerOpts(lv, gTint, bTint)),
                                 layerLabelHits: labelHits = [], layerLabelSel: labelSel,
                                 part: MB.drawn ? "overlay" : null,
-                                onWorld: bloomHook("screen") }));
+                                onWorld: bloomHook("screen"),
+                                ...(die ? { die, dieDials: dieDials(), labels: false, onWorld: undefined,
+                                            itemText: view.dieItems && view.itemText !== false } : { die: null }) }));
   render(ctx, board, cam, dpr, opts);
   // What this frame showed, for the next one's span (kept with blur off
   // too, so switching it on mid-play starts from here).
@@ -5063,6 +5113,7 @@ async function init() {
     onFast: (on) => { fastWanted = on; redraw(); },
     onWasm: (on) => { wasmWanted = on; redraw(); },
     onView: (v) => { view = v; syncScreen(); layersChanged(false); },
+    onDieExport: () => exportDie(),
     onColours: (c) => { statusColours = c; redraw(); },
     onAudioEnable: (on) => setAudio(on),
     onBake: () => openBakeDialog(),

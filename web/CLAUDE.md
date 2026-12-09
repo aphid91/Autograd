@@ -3330,6 +3330,105 @@ Chromium's software GL a whole-board frame at 16 samples is a few frames a
 second. That is why it is a slider: a video does not care, and a
 realtime view wants as many as the machine affords.
 
+## Die shot
+
+View > **die shot** draws the board as a photograph of a silicon die under
+a reflected-light (metallurgical) microscope. It is a mode of its own, for
+stills and export: the wiring is static, the way a real chip's is (no
+chevrons, no direction), and items are off unless **items overlay** is
+ticked. Every dial is a View key (`DIE_DEFAULTS` in
+[dieparams.js](dieparams.js)), so they ride presets, presentation views
+and the panel's preferences, with sub-folders for illumination, the oxide
+stack, metal, topography, layout, wear and camera, and quality. Three
+**Process** buttons (Analog 2001, Modern, Vintage NMOS) set the colour and
+texture dials as a set; **Reset die shot** puts every dial back and leaves
+the mode as it is.
+
+**Off it costs nothing.** [dieshot.js](dieshot.js) and
+[dieoptics.js](dieoptics.js) are imported only once the mode is switched
+on (`dieHook()` in main.js). The tiny `dieparams.js` is always loaded, so
+the panel can show the dials. With the mode on, `paint()` skips the GL
+board, the bloom's tints and the screen-space labels.
+
+**Two passes, in WebGL2, on a canvas of its own:**
+
+1. **Layout to G-buffer.** Each pixel works out from its own cell which
+   layers of a chip lie under it: active diffusion, polysilicon, metal 1,
+   metal 2, a passivation opening, gold. It reads them from a per-cell
+   `RGBA32UI` texture (`buildCells()`: kind, facing, the side a belt is fed
+   from, underground role and pairing, buried spans, a machine's port faces
+   and pass axes per cell, its placed footprint, its glyph, and a row hash
+   for per-instance variety). It turns those layers into smooth coverages,
+   then a colour and a surface height in microns. The G-buffer is RGBA16F
+   with `EXT_color_buffer_float`, otherwise RGBA8 with the height encoded.
+2. **Shading.** The height's gradient is compared against the objective's
+   aperture. A slope whose reflection leaves the aperture (2θ > asin NA)
+   reads dark in **bright field** and bright in **dark field**. **DIC** and
+   **oblique** show relief. Then the camera: exposure, vignette, stitched
+   tiles, sRGB, contrast, saturation and sensor noise. Noise and tiles are
+   keyed by the *full image's* pixel, so a tiled export matches one big
+   render.
+
+**The colours are physics, not a palette.** `buildLut()` is a thin-film
+interference table: for each reflector (silicon, poly, metal under oxide,
+bare metal, gold, the scribe lane's bare silicon) and each oxide thickness
+up to 3000 nm, it integrates the spectral reflectance of nitride over oxide
+over the reflector. It uses a lamp of a chosen colour temperature, the
+camera's white balance (von Kries) and the CIE matching functions, and
+averages over the aperture's cone of angles. The stack's thicknesses are
+the dials, and they decide the hue. The table is rebuilt only when a key
+in `DIE_LUT_KEYS` changes (about 70 ms). `reflect2()` is the
+allocation-free two-film case the table needs, held to the general
+transfer-matrix `reflectance()` by `tests/dieoptics.test.mjs`. A metal
+line's index is pulled toward titanium nitride by **anti-reflective cap**,
+which is what lets lines take oxide colours, as on real chips.
+
+**What becomes what:**
+
+- **Belts** are metal lines. With **layer per direction**, vertical runs
+  are metal 1 and horizontal runs metal 2, with a via at each corner that
+  changes layer.
+- **Undergrounds** dive through a via stack to a landing, and the buried
+  span is polysilicon.
+- **Machines** are standard cells: a regular grating of rails, P and N
+  rows, gates and contacts. Their ports are metal stubs with landings, and
+  their pass-throughs are straps. With **glyph die art**, the type's glyph
+  is drawn in metal 2.
+- **Keyboards and buttons** are bond pads, with a passivation opening,
+  cracks and, if big enough, a ball bond.
+- **Dummy fill** is a lattice of metal squares in the empty field, kept off
+  the wires.
+- Around the die, which is the board's bounds plus three cells, there is a
+  seal ring, a scribe lane whose film thins toward the saw, a jagged cut,
+  and then nothing. Dust and stains are drawn only near the die.
+
+**Edges stay legible at every zoom.** A sidewall is **sidewall** cells
+wide, or **min edge** device pixels, whichever is wider. A ramp widened
+for the zoom is a gentler slope, so its darkness is weighted down by the
+widening (`(1/k)^0.5`). Without that weighting, zoomed-out wires were
+entirely edge and drew black. Periodic detail (the standard-cell grating,
+the fill) fades out between 3 and 6.5 pixels a period (`lodk()`), before
+it can alias into moiré.
+
+**Redrawn only when something changes.** The canvas keeps its picture
+(`preserveDrawingBuffer`), and `draw()` re-renders only when its key
+changes: the board's geometry, the table, the size, the camera and every
+dial. An unchanged frame is one `drawImage`. **render scale** renders at a
+fraction or multiple of the screen's resolution.
+
+**Export PNG** renders the view on screen at **export scale** times the
+screen's resolution, in 2048-pixel tiles with a 4-pixel apron (the
+gradient reads a neighbour). Each tile is read back and flipped into one
+2D canvas. It is capped at 16384 px a side and 120 Mpx, and the scale is
+cut to fit with a toast saying so. The file is `<save>-die-WxH.png`.
+
+A lost GL context, or a browser without WebGL2, turns the mode into a
+toast, and the board draws as usual.
+
+**Not built yet:** the afterglow as emission (lines lighting as they act,
+for an animated die), and any thought-through look for items. The overlay
+draws the ordinary item discs.
+
 ## Video
 
 The panel's **Video** folder renders a stretch of the simulation **offline**
@@ -4124,6 +4223,9 @@ nothing at all -- three checks that could not fail.
 | `glyphs.js` | the machine glyphs, ports of the shader's `sd_*` marks |
 | `tune.js` | the Dev dials: defaults, panel spec, the live values |
 | `bloom.js` | View > look's bloom: a WebGL2 post-pass over the 2D canvas; loaded on demand |
+| `dieparams.js` | View > die shot's dials, presets and `cleanDie()`; loaded always |
+| `dieshot.js` | the die shot: the cell texture, the layout and shading shaders, tiled PNG export; loaded on demand |
+| `dieoptics.js` | the die shot's optics: refractive indices, thin-film reflectance, the colour table (pure) |
 | `mblur.js` | motion blur's timing: the sample grid, the worker's cut ticks, a video frame's sample times, the camera lerp; pure |
 | `blur.js` | motion blur's averaging: a WebGL2 half-float accumulator, in linear light, two layers for bloom |
 | `history.js` | undo, redo and the checkpoint, over board snapshots |
