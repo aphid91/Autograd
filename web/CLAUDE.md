@@ -3339,10 +3339,22 @@ chevrons, no direction), and items are off unless **items overlay** is
 ticked. Every dial is a View key (`DIE_DEFAULTS` in
 [dieparams.js](dieparams.js)), so they ride presets, presentation views
 and the panel's preferences, with sub-folders for illumination, the oxide
-stack, metal, topography, layout, wear and camera, and quality. Three
-**Process** buttons (Analog 2001, Modern, Vintage NMOS) set the colour and
-texture dials as a set; **Reset die shot** puts every dial back and leaves
-the mode as it is.
+stack, metal, topography, layout, wear and camera, and quality. **Reset die
+shot** asks first, then puts every dial back and leaves the mode as it is.
+
+**Die shot presets** ([diepresets.js](diepresets.js), the presets
+sub-folder) work like the view and audio presets: name and Save, a
+drop-down, Load, Export .json, Delete, and Import. A preset holds
+**every** die dial except the on/off switch (`dieRecord()` fills any
+missing key from `DIE_DEFAULTS`), so loading one leaves nothing behind
+from the look before it. Loading the old Process buttons left some dials
+alone. The built-ins (Analog 2001, Modern, Vintage NMOS, from
+`DIE_PRESETS`) are listed first and cannot be overwritten or deleted.
+Their names are reserved, compared without case, and an imported file with
+one is kept as "<name> (imported)". Stored in localStorage
+(`gates.web.diePresets.v1`). Files are `{format: "gates-die-preset",
+version, name, dials}`. `tests/diepresets.test.mjs` covers the record, the
+store and the round trip through a file.
 
 **Off it costs nothing.** [dieshot.js](dieshot.js) and
 [dieoptics.js](dieoptics.js) are imported only once the mode is switched
@@ -3390,10 +3402,23 @@ which is what lets lines take oxide colours, as on real chips.
   changes layer.
 - **Undergrounds** dive through a via stack to a landing, and the buried
   span is polysilicon.
-- **Machines** are standard cells: a regular grating of rails, P and N
-  rows, gates and contacts. Their ports are metal stubs with landings, and
-  their pass-throughs are straps. With **glyph die art**, the type's glyph
-  is drawn in metal 2.
+- **Machines** are CMOS gate cells about as complex as a NAND
+  (`gatecell()`), one gate per input. A machine with no inputs (a Source)
+  gets one gate. The cell runs along the footprint's long side. A GND rail
+  and a VDD rail run in metal 1. Between them sit an N diffusion strip and
+  a wider P strip, and one poly line per input crosses both strips. **A
+  poly line over diffusion is a transistor**, so an n-input cell has 2n
+  transistors. The contacts between the gates strap alternately to VDD and
+  the output in the P row, which puts the P transistors in parallel. In
+  the N row only the two end contacts are wired, to GND and the output, so
+  the N transistors are in series. That is a NAND. Each input lands on its
+  gate's poly pad through an L-shaped metal-2 route from its port. The
+  output bus collects in metal 1 and goes up to metal 2, which routes to
+  every output port. The routes are drawn, not placed, so two of them can
+  overlap. Ports are metal-2 stubs ending in a landing with a via. Below
+  about 3 px of detail the cell fades to a flat tone of each layer.
+  **Glyph die art** (off by default) draws the type's glyph in metal 2
+  over the cell.
 - **Keyboards and buttons** are bond pads, with a passivation opening,
   cracks and, if big enough, a ball bond.
 - **Dummy fill** is a lattice of metal squares in the empty field, kept off
@@ -3420,7 +3445,8 @@ fraction or multiple of the screen's resolution.
 screen's resolution, in 2048-pixel tiles with a 4-pixel apron (the
 gradient reads a neighbour). Each tile is read back and flipped into one
 2D canvas. It is capped at 16384 px a side and 120 Mpx, and the scale is
-cut to fit with a toast saying so. The file is `<save>-die-WxH.png`.
+cut to fit with a toast saying so. The file is `<save>-die-WxH.png`. An export draws no new geometry: it renders the cells the screen's last
+draw built. It once passed no geometry key and crashed (`cellsFor()`).
 
 A lost GL context, or a browser without WebGL2, turns the mode into a
 toast, and the board draws as usual.
@@ -4224,6 +4250,7 @@ nothing at all -- three checks that could not fail.
 | `tune.js` | the Dev dials: defaults, panel spec, the live values |
 | `bloom.js` | View > look's bloom: a WebGL2 post-pass over the 2D canvas; loaded on demand |
 | `dieparams.js` | View > die shot's dials, presets and `cleanDie()`; loaded always |
+| `diepresets.js` | die shot presets: the complete record, the localStorage store, the .json file format |
 | `dieshot.js` | the die shot: the cell texture, the layout and shading shaders, tiled PNG export; loaded on demand |
 | `dieoptics.js` | the die shot's optics: refractive indices, thin-film reflectance, the colour table (pure) |
 | `mblur.js` | motion blur's timing: the sample grid, the worker's cut ticks, a video frame's sample times, the camera lerp; pure |

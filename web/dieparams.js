@@ -57,7 +57,7 @@ export const DIE_DEFAULTS = {
   dieCellUm: 12,           // microns per cell (sets how steep a sidewall is)
   // layout
   dieWire: 0.15,           // a belt's wire half width, cells
-  dieGlyphs: true,         // each machine's glyph as die art in top metal
+  dieGlyphs: false,        // each machine's glyph as die art in top metal (over the cell)
   // surface
   dieCrackScale: 0.18,     // cells per crack cell
   dieDust: 0.15,

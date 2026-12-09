@@ -10,7 +10,7 @@ import { TUNE_DEFAULTS, TUNE_SPEC } from "./tune.js";
 import { AUDIO_DEFAULTS, AUDIO_SPEC } from "./audio-params.js";
 import { VIDEO_SPEC, CAMERA_SPEC, SCRIPT_SPEC, VIDEO_FPS, cleanVideo, frameCount } from "./video-params.js";
 import { persistEnabled } from "./persist.js";
-import { DIE_DEFAULTS, DIE_PRESETS, DIE_SPEC, cleanDie } from "./dieparams.js";
+import { DIE_DEFAULTS, DIE_SPEC, cleanDie } from "./dieparams.js";
 
 const PANE_KEY = "gates.web.pane.v1";
 const DIR_NAMES = ["+X east", "+Y north", "-X west", "-Y south"];
@@ -216,13 +216,28 @@ export class Panel {
       if (key === "---") { dieF = die.addFolder({ title: label, expanded: false }); continue; }
       this.viewBindings.push(dieF.addBinding(this.view, key, { label, ...opts }).on("change", pushView));
       if (key === "dieShot") {
-        for (const name of Object.keys(DIE_PRESETS)) {
-          die.addButton({ title: `Process: ${name}` }).on("click", () => this.applyView({ view: { ...DIE_PRESETS[name] } }));
-        }
         die.addButton({ title: "Export PNG" }).on("click", () => cb.onDieExport?.());
+        // Presets (diepresets.js): every dial under a name, the processes
+        // built in. Like audio and view presets, the panel only requests.
+        const dpre = die.addFolder({ title: "presets", expanded: false });
+        this.diePresetFolder = dpre;
+        this.diePreset = { name: "", saved: "" };
+        dpre.addBinding(this.diePreset, "name", { label: "name" });
+        this.diePresetSaveBtn = dpre.addButton({ title: "Save current die shot as preset" });
+        this.diePresetSaveBtn.on("click", () => cb.onSaveDiePreset?.(this.diePreset.name.trim()));
+        this.diePresetBinding = null;
+        this.diePresetActions = [
+          dpre.addButton({ title: "Load preset" }).on("click", () => this.diePreset.saved && cb.onLoadDiePreset?.(this.diePreset.saved)),
+          dpre.addButton({ title: "Export preset .json" }).on("click", () => this.diePreset.saved && cb.onExportDiePreset?.(this.diePreset.saved)),
+          dpre.addButton({ title: "Delete preset" }).on("click", () => this.diePreset.saved && cb.onDeleteDiePreset?.(this.diePreset.saved)),
+        ];
+        dpre.addButton({ title: "Import preset .json…" }).on("click", () => cb.onImportDiePreset?.());
       }
     }
-    die.addButton({ title: "Reset die shot" }).on("click", () => this.applyView({ view: { ...DIE_DEFAULTS, dieShot: this.view.dieShot } }));
+    die.addButton({ title: "Reset die shot" }).on("click", () => {
+      if (!confirm("Reset every die shot setting to its default?")) return;
+      this.applyView({ view: { ...DIE_DEFAULTS, dieShot: this.view.dieShot } });
+    });
 
     // View > layer status (main.js layerView(), layerLabelLook()): status
     // colours in each layer's hue, and layer labels that light up while
@@ -707,6 +722,22 @@ export class Panel {
       this.viewPresetActions[2].disabled ||= fixed.includes(this.viewPreset.saved);
     };
     this.viewPresetBinding.on("change", sync);
+    sync();
+  }
+
+  // The die shot presets, built-ins (`fixed`, whose Delete is disabled)
+  // first, as setViewPresets.
+  setDiePresets(names, selected = this.diePreset.saved, fixed = []) {
+    if (this.diePresetBinding) this.diePresetBinding.dispose();
+    this.diePreset.saved = names.includes(selected) ? selected : (names[0] ?? "");
+    const options = names.length ? Object.fromEntries(names.map(n => [n, n])) : { "(none yet)": "" };
+    const at = this.diePresetFolder.children.indexOf(this.diePresetSaveBtn) + 1;
+    this.diePresetBinding = this.diePresetFolder.addBinding(this.diePreset, "saved", { label: "saved", options, index: at });
+    const sync = () => {
+      for (const b of this.diePresetActions) b.disabled = !names.length;
+      this.diePresetActions[2].disabled ||= fixed.includes(this.diePreset.saved);
+    };
+    this.diePresetBinding.on("change", sync);
     sync();
   }
 

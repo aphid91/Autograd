@@ -253,72 +253,147 @@ void ports(vec2 f, uint x) {
   if ((pass & 2u) != 0u) wire(1, bandc(f.x - 0.5, hw));
 }
 
-// A standard cell: two diffusion rows (P above, N below) under a regular
-// grating of polysilicon gates, contacts between the gates, metal 1 power
-// rails along both edges and straps from some contacts to them. Laid out
-// along the footprint's long axis; which gates and contacts are there is
-// the row's own (its hash), in groups, so a cell reads as a cell.
-void stdcell(vec2 q, vec2 wh, uint rh) {
-  bool tr = wh.y > wh.x;
-  vec2 Q = tr ? q.yx : q, WH = tr ? wh.yx : wh;
-  float L = WH.x, S = WH.y, e = 0.1;
-  float inBody = cv(boxd(Q, WH * 0.5, WH * 0.5 - e));
-  // Power rails, metal 1.
-  float railY0 = e + 0.06, railY1 = S - e - 0.06;
-  m1 = max(m1, inBody * max(bandc(Q.y - railY0, 0.045), bandc(Q.y - railY1, 0.045)));
-  // The gate grating.
-  float pitch = 0.125, x0 = e + 0.07;
-  float n = floor((L - 2.0 * x0) / pitch);
-  float span = n * pitch, xs = (L - span) * 0.5;
-  float gi = floor((Q.x - xs) / pitch), gx = Q.x - xs - (gi + 0.5) * pitch;
-  bool inGrid = gi >= 0.0 && gi < n;
-  int grp = int(floor(gi / 4.0));
-  float kf = lodk(pitch);
-  float pY = S * 0.7, nY = S * 0.3, dh = S * 0.12;
-  // Diffusion, broken where a group ends with a gap.
-  float rowX = bandc(Q.x - L * 0.5, span * 0.5 + 0.02);
-  float strips = max(bandc(Q.y - pY, dh), bandc(Q.y - nY, dh));
-  float brk = 1.0;
-  if (inGrid && mod(gi, 4.0) == 3.0 && hash2(ivec2(grp, 1), rh) > 0.5) brk = 1.0 - bandc(gx, 0.03);
-  act = max(act, inBody * rowX * strips * brk);
-  float pg = 0.0, ct = 0.0, st = 0.0;
-  if (inGrid) {
-    bool gate = hash2(ivec2(int(gi), 2), rh) > 0.12;
-    if (gate) pg = bandc(gx, 0.018) * bandc(Q.y - S * 0.5, S * 0.34);
-    // A contact either side of the gate, on each row; and a gate contact
-    // at the row's middle now and then.
-    for (int r = 0; r < 2; r++) {
-      float cy = r == 0 ? pY : nY;
-      float hh = hash2(ivec2(int(gi), 10 + r), rh);
-      if (hh < 0.3) continue;
-      float cd = boxd(vec2(abs(gx), Q.y), vec2(pitch * 0.5, cy), vec2(0.022));
-      ct = max(ct, cv(cd));
-      if (hh > 0.72) {
-        float ry = r == 0 ? railY1 : railY0;
-        st = max(st, bandc(abs(gx) - pitch * 0.5, 0.022) * bandc(Q.y - (cy + ry) * 0.5, abs(ry - cy) * 0.5));
-      }
-    }
-    if (gate && hash2(ivec2(int(gi), 20), rh) > 0.7) pg = max(pg, cv(boxd(vec2(gx, Q.y), vec2(0.0, S * 0.5), vec2(0.035))));
+// A machine's ports: a metal 2 stub from the face in to where the cell's
+// own routing picks it up (gatecell()), with a via at the face for the
+// belt arriving there on either metal. No pass-through strap: that
+// signal's input and output are ports like any other, routed into the cell.
+void machinePorts(vec2 f, uint x) {
+  uint faces = ((x >> 12) | (x >> 16)) & 15u;
+  float hw = 0.035;
+  for (int d = 0; d < 4; d++) {
+    if ((faces & (1u << uint(d))) == 0u) continue;
+    m2 = max(m2, armc(f, d, 0.3 - hw, hw));
+    vec2 at = vec2(0.5) + DIRS[d] * 0.44;
+    float pd = boxd(f, at, vec2(0.06));
+    m1 = max(m1, cv(pd)); m2 = max(m2, cv(pd));
+    via = max(via, cv(boxd(f, at, vec2(0.03))));
   }
-  pg *= inBody; ct *= inBody; st *= inBody;
-  float tone = inBody * rowX * bandc(Q.y - S * 0.5, S * 0.34);
-  poly = max(poly, mix(0.3 * tone, pg, kf));
-  m1 = max(m1, mix(0.12 * tone, max(ct, st), kf));
-  via = max(via, ct * kf);
 }
 
-void machine(vec2 f, uint x, uvec4 cell) {
-  vec2 q = vec2(float(cell.y & 255u), float((cell.y >> 8) & 255u)) + f;
+// A machine is drawn as one static CMOS gate, NAND-like: about the
+// complexity a machine has. One polysilicon gate per input port (1 to 4),
+// each crossing two diffusion strips, so 2 transistors per input. P on
+// top, in parallel between VDD and the output (its contacts alternate
+// VDD, OUT, VDD...); N below, in series from GND to the output (contacts
+// only at its two ends). Metal 1 carries the rails, the straps to them and
+// the output node; metal 2 routes the machine's own ports to it: each
+// input to its gate's contact, each output to the output node. Laid out
+// along the footprint's long axis (Q space: x along it, length L; y
+// across, S).
+
+// Segments of an L-shaped route, on metal 2: from a to b, first along
+// first (0 x, 1 y), then the other axis.
+float route(vec2 Q, vec2 a, vec2 b, int first, float hw) {
+  vec2 k = first == 0 ? vec2(b.x, a.y) : vec2(a.x, b.y);
+  float d = min(boxd(Q, (a + k) * 0.5, abs(k - a) * 0.5 + hw), boxd(Q, (k + b) * 0.5, abs(b - k) * 0.5 + hw));
+  return cv(d);
+}
+
+void gatecell(vec2 q, vec2 wh, ivec2 org, bool tr) {
+  vec2 Q = tr ? q.yx : q, WH = tr ? wh.yx : wh;
+  float L = WH.x, S = WH.y, e = 0.07;
+  float inBody = cv(boxd(Q, WH * 0.5, WH * 0.5 - e));
+  // The machine's ports, every cell of its footprint (at most 4 x 4): their
+  // landings in Q space, and which way out each faces.
+  vec2 inL[4]; int inF[4]; int nIn = 0;
+  vec2 outL[4]; int outF[4]; int nOut = 0;
+  int fw = min(int(wh.x), 4), fh = min(int(wh.y), 4);
+  for (int j = 0; j < 4; j++) for (int i = 0; i < 4; i++) {
+    if (i >= fw || j >= fh) continue;
+    uint px = texelFetch(u_cells, org + ivec2(i, j), 0).x;
+    for (int d = 0; d < 4; d++) {
+      vec2 at = vec2(float(i), float(j)) + 0.5 + DIRS[d] * 0.3;
+      at = tr ? at.yx : at;
+      vec2 D = tr ? DIRS[d].yx : DIRS[d];
+      int fax = abs(D.y) > 0.5 ? 1 : 0;
+      if ((px & (1u << uint(12 + d))) != 0u && nIn < 4) { inL[nIn] = at; inF[nIn] = fax; nIn++; }
+      if ((px & (1u << uint(16 + d))) != 0u && nOut < 4) { outL[nOut] = at; outF[nOut] = fax; nOut++; }
+    }
+  }
+  // Inputs in order along the cell, so the routes to the gates do not cross.
+  for (int i = 0; i < 3; i++) for (int j = 0; j < 3 - i; j++) {
+    if (j + 1 < nIn && inL[j + 1].x < inL[j].x) {
+      vec2 t = inL[j]; inL[j] = inL[j + 1]; inL[j + 1] = t;
+      int u = inF[j]; inF[j] = inF[j + 1]; inF[j + 1] = u;
+    }
+  }
+  int n = max(nIn, 1);
+  float fn = float(n);
+  float pitch = min(0.34, (L - 2.0 * e - 0.5) / fn);
+  float xm = L * 0.5;
+  // The rows, across the cell: GND rail, N strip, the gate contacts, the
+  // output bus, P strip, VDD rail. Centred for a cell taller than one.
+  float o = (S - 1.0) * 0.5;
+  float yG = e + 0.045, yV = S - e - 0.045;
+  float yN = o + 0.27, hN = 0.065, yC = o + 0.39, yB = o + 0.48, yP = o + 0.66, hP = 0.1;
+  float x0 = xm - fn * 0.5 * pitch, x1 = xm + fn * 0.5 * pitch;   // first and last contact
+  // Rails.
+  float rails = bandc(Q.y - yG, 0.04) + bandc(Q.y - yV, 0.04);
+  float k = lodk(0.12);
+  float tone = inBody * bandc(Q.x - xm, (x1 - x0) * 0.5 + 0.08) * bandc(Q.y - (yN + yP) * 0.5, (yP - yN) * 0.5 + 0.1);
+  float A = 0.0, P = 0.0, M1 = min(rails, 1.0), M2 = 0.0, C = 0.0;
+  // Diffusion.
+  A = max(cv(boxd(Q, vec2(xm, yP), vec2((x1 - x0) * 0.5 + 0.07, hP))), cv(boxd(Q, vec2(xm, yN), vec2((x1 - x0) * 0.5 + 0.07, hN))));
+  for (int g = 0; g < 4; g++) {
+    if (g >= n) break;
+    float gx = x0 + (float(g) + 0.5) * pitch;
+    // The gate: poly across both strips, a pad and contact between them.
+    P = max(P, cv(boxd(Q, vec2(gx, (yN - hN - 0.05 + yP + hP + 0.05) * 0.5), vec2(0.022, (yP + hP - yN + hN) * 0.5 + 0.05))));
+    P = max(P, cv(boxd(Q, vec2(gx, yC), vec2(0.045))));
+    M1 = max(M1, cv(boxd(Q, vec2(gx, yC), vec2(0.04))));
+    C = max(C, cv(boxd(Q, vec2(gx, yC), vec2(0.022))));
+    // Its input, on metal 2: along the port's own axis first, to the
+    // gate's line, then down (or up) it to the contact.
+    if (g < nIn) M2 = max(M2, route(Q, inL[g], vec2(gx, yC), inF[g] == 1 ? 0 : 1, 0.035));
+  }
+  for (int c = 0; c < 5; c++) {
+    if (c > n) break;
+    float cx = x0 + float(c) * pitch;
+    bool vdd = (c & 1) == 0;
+    // P row: every contact, VDD and OUT alternating.
+    C = max(C, cv(boxd(Q, vec2(cx, yP), vec2(0.022))));
+    M1 = max(M1, cv(boxd(Q, vec2(cx, yP), vec2(0.04))));
+    if (vdd) M1 = max(M1, cv(boxd(Q, vec2(cx, (yP + yV) * 0.5), vec2(0.03, (yV - yP) * 0.5))));
+    else M1 = max(M1, cv(boxd(Q, vec2(cx, (yP + yB) * 0.5), vec2(0.03, (yP - yB) * 0.5))));
+    // N row: only its two ends, GND and OUT.
+    if (c == 0 || c == n) {
+      C = max(C, cv(boxd(Q, vec2(cx, yN), vec2(0.022))));
+      M1 = max(M1, cv(boxd(Q, vec2(cx, yN), vec2(0.04))));
+      if (c == 0) M1 = max(M1, cv(boxd(Q, vec2(cx, (yN + yG) * 0.5), vec2(0.03, (yN - yG) * 0.5))));
+    }
+  }
+  // The output node: a bus from the first P output contact to the last
+  // contact, and down to the N row's output end.
+  float xo = n == 1 ? x1 : x0 + pitch;
+  M1 = max(M1, cv(boxd(Q, vec2((xo + x1) * 0.5, yB), vec2((x1 - xo) * 0.5 + 0.03, 0.03))));
+  M1 = max(M1, cv(boxd(Q, vec2(x1, (yN + yB) * 0.5), vec2(0.03, (yB - yN) * 0.5))));
+  // Outputs, on metal 2, to a via on the bus at the last contact.
+  float vo = cv(boxd(Q, vec2(x1, yB), vec2(0.03)));
+  for (int i = 0; i < 4; i++) {
+    if (i >= nOut) break;
+    M2 = max(M2, route(Q, outL[i], vec2(x1, yB), outF[i] == 1 ? 0 : 1, 0.035));
+  }
+  if (nOut > 0) { M2 = max(M2, cv(boxd(Q, vec2(x1, yB), vec2(0.045)))); C = max(C, vo); }
+  float inner = inBody * k;
+  act = max(act, mix(0.25 * tone, A * inBody, k));
+  poly = max(poly, mix(0.3 * tone, P * inBody, k));
+  m1 = max(m1, max(min(rails, 1.0) * inBody, mix(0.15 * tone, M1 * inBody, k)));
+  m2 = max(m2, M2 * inner);
+  via = max(via, C * inner);
+}
+
+void machine(vec2 f, uint x, uvec4 cell, ivec2 c) {
+  ivec2 l = ivec2(int(cell.y & 255u), int((cell.y >> 8) & 255u));
+  vec2 q = vec2(l) + f;
   vec2 wh = vec2(float((cell.y >> 16) & 255u), float(cell.y >> 24));
-  uint rh = cell.z >> 4;
-  stdcell(q, wh, rh);
-  ports(f, x);
+  gatecell(q, wh, c - l, wh.y > wh.x);
+  machinePorts(f, x);
   int gid = int(cell.z & 15u);
   if (u_glyphs > 0.5 && gid > 0) {
     float s = min(wh.x, wh.y), t = 0.03 * s, fl;
     float st = glyph(gid, q - wh * 0.5, 0.2 * s, t, fl);
-    float c = max(bandc(st, t), cv(fl));
-    m2 = max(m2, c);
+    float cg = max(bandc(st, t), cv(fl));
+    m2 = max(m2, cg);
   }
 }
 
@@ -388,7 +463,7 @@ void main() {
     tunnels(f, x);
     if (kind == 1u) belt(f, dir, inD);
     else if (kind == 2u) under(f, dir, inD, (x & (1u << 8)) != 0u, (x & (1u << 9)) != 0u);
-    else if (kind == 3u) machine(f, x, cell);
+    else if (kind == 3u) machine(f, x, cell, c);
     else if (kind == 4u) pad(f, x, cell, w);
     else if (u_fill > 0.5 && (x & 0xc00u) == 0u) {
       // Dummy fill: metal 2 squares, metal 1 between them.
@@ -593,8 +668,14 @@ export class DieShot {
     this.lutKey = key;
   }
 
+  // `p.geomKey` says when the board's lists changed. An export passes none:
+  // it renders what is on screen, and the screen's draw has built the cells.
   cellsFor(board, p) {
     const key = p.geomKey;
+    if (!key) {
+      if (this.geomKey) return;
+      throw new Error("nothing drawn yet to export");
+    }
     if (this.geomKey && key.length === this.geomKey.length && key.every((v, i) => v === this.geomKey[i])) return;
     const W = board.width, H = board.height;
     const lists = p.getLists();

@@ -50,6 +50,8 @@ import { Accumulator } from "./blur.js";
 import { gridSpacing, gridSampleTimes, lerpCam, camMoved } from "./mblur.js";
 import { freezePersist, unfreezePersist, persistEnabled } from "./persist.js";
 import { presetNames, readPresets, putPreset, deletePreset, presetFile, parsePresetFile } from "./audiopresets.js";
+import { readDiePresets, putDiePreset, deleteDiePreset, diePresetFile, parseDiePresetFile,
+         allDiePresets, allDiePresetNames, builtinDiePresetNames, isBuiltinDiePreset } from "./diepresets.js";
 import { readViewPresets, putViewPreset, deleteViewPreset, viewPresetFile, parseViewPresetFile,
          allViewPresets, allViewPresetNames, builtinViewPresetNames, isBuiltinViewPreset } from "./viewpresets.js";
 import { BUILTIN_VIEW_PRESETS } from "./viewpresets-builtin.js";
@@ -407,6 +409,71 @@ const presetActions = {
       }
       refreshPresets(got.name);
       toast(`Imported audio preset "${got.name}".`);
+    };
+    input.click();
+  },
+};
+
+// Die shot presets (diepresets.js): every View > die shot dial but the
+// switch, under a name; the processes in dieparams.js are built in. Loading
+// one sets every dial (a record is complete), through the panel's
+// applyView like any view change.
+const diePresetStore = () => (persistEnabled() ? localStorage : null);
+function refreshDiePresets(selected) {
+  panel.setDiePresets(allDiePresetNames(diePresetStore()), selected, builtinDiePresetNames());
+}
+const diePresetActions = {
+  onSaveDiePreset: (name) => {
+    const st = diePresetStore();
+    if (!st) return;
+    if (!name) { alert("Give the preset a name first."); return; }
+    if (isBuiltinDiePreset(name)) { alert(`"${name}" is a built-in preset; save under another name.`); return; }
+    if (name in readDiePresets(st) && !confirm(`Replace the die shot preset "${name}"?`)) return;
+    try { refreshDiePresets(putDiePreset(st, name, panel.view)); toast(`Saved die shot preset "${name}".`); }
+    catch (err) { alert(`Could not save the preset: ${err.message}`); }
+  },
+  onLoadDiePreset: (name) => {
+    const r = allDiePresets(diePresetStore())[name];
+    if (!r) { refreshDiePresets(); return; }
+    panel.applyView({ view: r });
+    toast(`Loaded die shot preset "${name}".`);
+  },
+  onDeleteDiePreset: (name) => {
+    const st = diePresetStore();
+    if (isBuiltinDiePreset(name)) { toast(`"${name}" is built in and can't be deleted.`); return; }
+    if (!st || !confirm(`Delete the die shot preset "${name}"?`)) return;
+    deleteDiePreset(st, name);
+    refreshDiePresets();
+  },
+  onExportDiePreset: (name) => {
+    const r = allDiePresets(diePresetStore())[name];
+    if (!r) return;
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([diePresetFile(name, r)], { type: "application/json" }));
+    a.download = `${name.replace(/[^\w.-]+/g, "_")}.die.json`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+  },
+  // Applied at once and kept in the list under its own name, as the other
+  // presets' imports are.
+  onImportDiePreset: () => {
+    const input = document.createElement("input");
+    input.type = "file";
+    input.accept = ".json,application/json";
+    input.onchange = async () => {
+      const f = input.files?.[0];
+      if (!f) return;
+      let got;
+      try { got = parseDiePresetFile(await f.text(), f.name.replace(/(\.die)?\.json$/i, "")); }
+      catch (err) { alert(`Could not import "${f.name}": ${err.message}`); return; }
+      panel.applyView({ view: got.record });
+      if (isBuiltinDiePreset(got.name)) got.name = `${got.name} (imported)`;
+      const st = diePresetStore();
+      if (st && (!(got.name in readDiePresets(st)) || confirm(`Replace the die shot preset "${got.name}" with the imported one?`))) {
+        try { putDiePreset(st, got.name, got.record); } catch (err) { alert(`Could not keep the preset: ${err.message}`); }
+      }
+      refreshDiePresets(got.name);
+      toast(`Imported die shot preset "${got.name}".`);
     };
     input.click();
   },
@@ -5161,6 +5228,7 @@ async function init() {
     onClearStamps: () => shell.clearStamps(),
     ...presetActions,
     ...viewPresetActions,
+    ...diePresetActions,
     onCloseStatus: () => inspect(-1),
     // An inactive layer's entity is read only: the edit is refused and the
     // pane shows the value it still holds.
@@ -5176,6 +5244,7 @@ async function init() {
   refreshLocalSaves();
   refreshPresets();
   refreshViewPresets();
+  refreshDiePresets();
   view = { ...panel.view };
   syncScreen();
 
