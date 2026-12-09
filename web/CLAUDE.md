@@ -3419,6 +3419,27 @@ which is what lets lines take oxide colours, as on real chips.
   about 3 px of detail the cell fades to a flat tone of each layer.
   **Glyph die art** (off by default) draws the type's glyph in metal 2
   over the cell.
+
+  **Gate style** chooses among three looks. **Gate wire** (0.5 to 3, 1 by
+  default) scales every width inside a machine, because thick belts beside
+  thin, sparse cells looked unbalanced:
+  - **CMOS cell** is the cell above. Gate wire widens its rails,
+    poly, contacts, straps and routes, and spreads the gates along the
+    cell, until the features merge into a dense block.
+  - **fingers** is a power transistor: active diffusion under the
+    footprint, source and drain as interdigitated metal-2 fingers off two
+    buses, and a poly gate in each gap tied to a gate bus. The inputs
+    route in metal 1 to the gate bus, and the outputs to the drain bus.
+    Gate wire sets the finger pitch and width.
+  - **gold block** is plated gold over most of the footprint, on a
+    metal-2 pad a little larger, so a metal rim shows round it. The gold
+    has its own `gold` coverage and colour (`R_GOLD`), and a near-flat
+    orange-peel texture: rougher heights showed as black squiggles under
+    slope shading. Its port stubs are a belt's width, so the belts run
+    straight into it. Glyph die art etches the glyph through the gold.
+
+  Presets store both dials, and loading a built-in puts them back to CMOS
+  cell and 1.
 - **Keyboards and buttons** are bond pads, with a passivation opening,
   cracks and, if big enough, a ball bond.
 - **Dummy fill** is a lattice of metal squares in the empty field, kept off

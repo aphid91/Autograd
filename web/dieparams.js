@@ -57,6 +57,8 @@ export const DIE_DEFAULTS = {
   dieCellUm: 12,           // microns per cell (sets how steep a sidewall is)
   // layout
   dieWire: 0.15,           // a belt's wire half width, cells
+  dieGateStyle: "CMOS cell", // how a machine is drawn (DIE_GATE_STYLES)
+  dieGateWire: 1,          // scales every wire, contact and finger inside a machine
   dieGlyphs: false,        // each machine's glyph as die art in top metal (over the cell)
   // surface
   dieCrackScale: 0.18,     // cells per crack cell
@@ -73,6 +75,10 @@ export const DIE_DEFAULTS = {
 };
 
 export const DIE_MODES = ["bright field", "dark field", "DIC", "oblique"];
+// How a machine is drawn: a NAND-like CMOS cell (one gate per input), a
+// power transistor of interdigitated fingers filling the footprint, or a
+// plain plated gold block. The order is the shader's u_gateStyle.
+export const DIE_GATE_STYLES = ["CMOS cell", "fingers", "gold block"];
 export const DIE_METALS = { aluminium: "al", copper: "cu" };
 
 // The panel: [key, label, opts] per row; ["---", title] starts a sub-folder.
@@ -112,6 +118,8 @@ export const DIE_SPEC = [
   ["---", "layout"],
   ["dieByAxis", "layer per direction", {}],
   ["dieFill", "dummy fill", {}],
+  ["dieGateStyle", "gate style", { options: Object.fromEntries(DIE_GATE_STYLES.map(m => [m, m])) }],
+  ["dieGateWire", "gate wire", { min: 0.5, max: 3, step: 0.05 }],
   ["dieGlyphs", "glyph die art", {}],
   ["dieWire", "wire width", { min: 0.04, max: 0.3, step: 0.005 }],
   ["---", "wear & camera"],
@@ -140,6 +148,7 @@ export function cleanDie(v) {
     else out[k] = d;
   }
   if (!DIE_MODES.includes(out.dieMode)) out.dieMode = DIE_DEFAULTS.dieMode;
+  if (!DIE_GATE_STYLES.includes(out.dieGateStyle)) out.dieGateStyle = DIE_DEFAULTS.dieGateStyle;
   if (!Object.values(DIE_METALS).includes(out.dieMetal)) out.dieMetal = DIE_DEFAULTS.dieMetal;
   return out;
 }
