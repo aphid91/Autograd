@@ -42,6 +42,9 @@ import { DIE_LUT_KEYS, DIE_GATE_STYLES } from "./dieparams.js";
 export const KIND = { empty: 0, belt: 1, under: 2, machine: 3, pad: 4 };
 const GLYPHS = { plus: 1, cross: 2, zed: 3, dot: 4, divide: 5, chevrons: 6, arrow_down: 7, wye: 8, wye_down: 9, keys: 10, button: 11 };
 const PADS = new Set(["Keyboard", "Button"]);
+// Which of the three gate-style groups a machine is in (cell .x bits 30-31):
+// 0 logic (everything else), 1 control, 2 sources.
+const GATE_GROUP = { Merge: 1, Route: 1, Swap: 1, Source: 2, Pixel: 2, Sink: 2 };
 
 function rowHash(r) {
   let h = (r * 2654435761) >>> 0;
@@ -95,7 +98,8 @@ export function buildCells(W, H, T, lists, incoming = null) {
       for (const [px, py, f] of o.inputs) if (px === lx && py === ly) ins |= 1 << f;
       for (const [px, py, f] of o.outputs) if (px === lx && py === ly) outs |= 1 << f;
       for (const [px, py, a] of o.pass || []) if (px === lx && py === ly) pass |= a % 2 ? 2 : 1;
-      cells[k] = (cells[k] & 0xc00) | kind | (s.dir << 3) | (ins << 12) | (outs << 16) | (pass << 20) | ((s.type & 255) << 22);
+      cells[k] = ((cells[k] & 0xc00) | kind | (s.dir << 3) | (ins << 12) | (outs << 16) | (pass << 20) | ((s.type & 255) << 22)
+        | ((GATE_GROUP[td.class] || 0) << 30)) >>> 0;
       cells[k + 1] = lx | (ly << 8) | (s.w << 16) | (s.h << 24);
       cells[k + 2] = hz;
     }
@@ -140,7 +144,9 @@ uniform sampler2D u_lut;
 uniform vec2 u_board;       // W, H
 uniform vec4 u_die;         // the die's rectangle, cells: x0, y0, x1, y1
 uniform float u_ramp;       // sidewall width, cells
-uniform float u_gateStyle, u_gateW;  // 0 CMOS cell, 1 fingers, 2 gold block; gate wire scale
+uniform vec3 u_gateStyles, u_gateWs;  // per group (logic, control, sources): style index, wire scale
+uniform float u_rampG;      // a machine's sidewall width, cells
+uniform float u_rough, u_roughScale, u_fuzz, u_cellVar;
 uniform float u_wire, u_planar, u_byAxis, u_fill, u_glyphs, u_grain, u_cracks, u_crackScale, u_dust, u_stain;
 uniform float u_tField, u_tAct, u_tPoly, u_tM1, u_tM2, u_tVar, u_tVarScale, u_tMax;
 uniform float u_enc;        // 1: an 8-bit target, height packed into 0..1
@@ -156,12 +162,18 @@ vec3 lut(float row, float t) {
 // Coverage of a shape at signed distance d, over the sidewall.
 // Smoothstep across it: a rounded profile, steep only in its middle, so
 // the dark edge is narrower than the sidewall.
-float cv(float d) { return smoothstep(0.0, 1.0, 0.5 - d / u_ramp); }
+// RAMP is the sidewall in force (a wire's, or inside a machine a gate's);
+// ROUGH erodes or dilates every edge by a noise field, the same at a pixel
+// for every shape, so edges wander like etched ones.
+float RAMP, ROUGH;
+float gStyle, gWire;   // the machine being drawn: its group's style and wire scale
+float cv(float d) { return smoothstep(0.0, 1.0, 0.5 - (d + ROUGH) / RAMP); }
 // Coverage of a band of half width w, the point t from its middle (a box
 // filter the sidewall wide: exact for a line thinner than the sidewall).
 float bandc(float t, float w) {
-  float h = 0.5 * u_ramp;
-  return clamp((min(t + h, w) - max(t - h, -w)) / u_ramp, 0.0, 1.0);
+  float h = 0.5 * RAMP;
+  w -= ROUGH;
+  return clamp((min(t + h, w) - max(t - h, -w)) / RAMP, 0.0, 1.0);
 }
 float boxd(vec2 p, vec2 c, vec2 hw) { vec2 q = abs(p - c) - hw; return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0); }
 float rboxd(vec2 p, vec2 c, vec2 hw, float r) { vec2 q = abs(p - c) - hw + r; return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r; }
@@ -261,7 +273,7 @@ void ports(vec2 f, uint x) {
 void machinePorts(vec2 f, uint x) {
   uint faces = ((x >> 12) | (x >> 16)) & 15u;
   // A gold block takes its belts at their own width, right up to the gold.
-  float g = u_gateW, hw = u_gateStyle > 1.5 ? u_wire * 0.9 : min(0.035 * g, 0.12);
+  float g = gWire, hw = int(gStyle + 0.5) == 2 ? u_wire * 0.9 : min(0.035 * g, 0.12);
   for (int d = 0; d < 4; d++) {
     if ((faces & (1u << uint(d))) == 0u) continue;
     m2 = max(m2, armc(f, d, 0.3 - hw, hw));
@@ -312,10 +324,10 @@ void collectPorts(vec2 wh, ivec2 org, bool tr) {
   }
 }
 
-// Gate wire (u_gateW) scales every width in the cell, capped where a
+// Gate wire (gWire) scales every width in the cell, capped where a
 // feature would swallow its neighbours; past that they merge, which is
 // the dense look it is for. The gates spread along the cell with it.
-float gw(float b) { return b * min(u_gateW, 3.0); }
+float gw(float b) { return b * min(gWire, 3.0); }
 
 void gatecell(vec2 q, vec2 wh, ivec2 org, bool tr) {
   vec2 Q = tr ? q.yx : q, WH = tr ? wh.yx : wh;
@@ -331,7 +343,7 @@ void gatecell(vec2 q, vec2 wh, ivec2 org, bool tr) {
   }
   int n = max(nIn, 1);
   float fn = float(n);
-  float pitch = min(0.34 * max(u_gateW, 1.0), (L - 2.0 * e - 0.5) / fn);
+  float pitch = min(0.34 * max(gWire, 1.0), (L - 2.0 * e - 0.5) / fn);
   float xm = L * 0.5;
   // The rows, across the cell: GND rail, N strip, the gate contacts, the
   // output bus, P strip, VDD rail. Centred for a cell taller than one.
@@ -401,7 +413,7 @@ void gatecell(vec2 q, vec2 wh, ivec2 org, bool tr) {
 // finger pitch and width.
 void fingers(vec2 q, vec2 wh, ivec2 org, bool tr) {
   vec2 Q = tr ? q.yx : q, WH = tr ? wh.yx : wh;
-  float L = WH.x, S = WH.y, e = 0.07, g = min(u_gateW, 3.0);
+  float L = WH.x, S = WH.y, e = 0.07, g = min(gWire, 3.0);
   collectPorts(wh, org, tr);
   float inBody = cv(boxd(Q, WH * 0.5, WH * 0.5 - e));
   float xa = e + 0.12, xb = L - e - 0.12;
@@ -460,13 +472,136 @@ void goldblock(vec2 q, vec2 wh) {
   gold = max(gold, cv(rboxd(q, c, c - 0.11, 0.12)));
 }
 
+// The port routes most styles share: every input on metal 2 to a point on
+// the line y = yIn, every output to y = yOut, x clamped into [xa, xb].
+float portRoutes(vec2 Q, float yIn, float yOut, float xa, float xb, float hw, inout float C) {
+  float M = 0.0;
+  for (int j = 0; j < 4; j++) {
+    if (j >= nIn) break;
+    vec2 to = vec2(clamp(inL[j].x, xa, xb), yIn);
+    M = max(M, route(Q, inL[j], to, inF[j] == 1 ? 0 : 1, hw));
+    C = max(C, cv(boxd(Q, to, vec2(hw * 0.8))));
+  }
+  for (int j = 0; j < 4; j++) {
+    if (j >= nOut) break;
+    vec2 to = vec2(clamp(outL[j].x, xa, xb), yOut);
+    M = max(M, route(Q, outL[j], to, outF[j] == 1 ? 0 : 1, hw));
+    C = max(C, cv(boxd(Q, to, vec2(hw * 0.8))));
+  }
+  return M;
+}
+
+// A metal plate stitched to the one below by a dense array of vias: a
+// capacitor, or a power strap's landing. Gate wire sets the via pitch.
+void viaArray(vec2 q, vec2 wh) {
+  vec2 c = wh * 0.5;
+  float g = min(gWire, 3.0);
+  float plate = cv(rboxd(q, c, c - 0.1, 0.04));
+  m1 = max(m1, cv(rboxd(q, c, c - 0.08, 0.04)));
+  poly = max(poly, cv(rboxd(q, c, c - 0.05, 0.03)) * (1.0 - plate));
+  m2 = max(m2, plate);
+  float p = 0.07 * g, k = lodk(p);
+  vec2 gq = (fract((q - c) / p + 0.5) - 0.5) * p;
+  float vv = cv(boxd(gq, vec2(0), vec2(p * 0.22))) * cv(rboxd(q, c, c - 0.16, 0.02));
+  via = max(via, mix(0.18 * plate, vv, k));
+}
+
+// A serpentine resistor: a poly meander filling the cell, metal at its two
+// ends, the inputs routed to one end and the outputs to the other.
+void serpentine(vec2 q, vec2 wh, ivec2 org, bool tr) {
+  vec2 Q = tr ? q.yx : q, WH = tr ? wh.yx : wh;
+  float L = WH.x, S = WH.y, g = min(gWire, 3.0);
+  collectPorts(wh, org, tr);
+  float xa = 0.18, xb = L - 0.18, ya = 0.2, yb = S - 0.2;
+  float p = max(0.06, 0.08 * g), hw = 0.28 * p, k = lodk(p);
+  int n = max(int((xb - xa) / p), 2);
+  float x0 = (xa + xb) * 0.5 - float(n) * 0.5 * p;
+  float i = clamp(floor((Q.x - x0) / p), 0.0, float(n - 1));
+  float cx = x0 + (i + 0.5) * p;
+  float P = cv(boxd(Q, vec2(cx, (ya + yb) * 0.5), vec2(hw, (yb - ya) * 0.5)));
+  // The bends: strip i joins i + 1 at the top when i is even, else the bottom.
+  for (int j = -1; j <= 0; j++) {
+    float b = i + float(j);
+    if (b < 0.0 || b > float(n - 2)) continue;
+    float by = mod(b, 2.0) < 0.5 ? yb : ya;
+    P = max(P, cv(boxd(Q, vec2(x0 + (b + 1.0) * p, by), vec2(0.5 * p + hw, hw))));
+  }
+  float tone = cv(boxd(Q, WH * 0.5, vec2((xb - xa) * 0.5, (yb - ya) * 0.5)));
+  poly = max(poly, mix(0.55 * tone, P, k));
+  // The ends: a contact on each, metal 1 out to the edge's middle.
+  float C = 0.0;
+  vec2 e0 = vec2(x0 + 0.5 * p, ya), e1 = vec2(x0 + (float(n) - 0.5) * p, mod(float(n - 1), 2.0) < 0.5 ? ya : yb);
+  if (n % 2 == 0) e1.y = ya;
+  float M1 = max(cv(boxd(Q, e0, vec2(0.05 * g))), cv(boxd(Q, e1, vec2(0.05 * g))));
+  C = max(cv(boxd(Q, e0, vec2(0.025 * g))), cv(boxd(Q, e1, vec2(0.025 * g))));
+  float M2 = 0.0;
+  for (int j = 0; j < 4; j++) {
+    if (j >= nIn) break;
+    M2 = max(M2, route(Q, inL[j], e0, inF[j] == 1 ? 0 : 1, 0.03 * g));
+  }
+  for (int j = 0; j < 4; j++) {
+    if (j >= nOut) break;
+    M2 = max(M2, route(Q, outL[j], e1, outF[j] == 1 ? 0 : 1, 0.03 * g));
+  }
+  m1 = max(m1, M1);
+  m2 = max(m2, M2);
+  via = max(via, C);
+}
+
+// Rows of looped metal over stippled diffusion: the omega-shaped cells of
+// an old standard-cell row, bussed along the top. Not a real circuit.
+void loops(vec2 q, vec2 wh, ivec2 org, bool tr, vec2 w) {
+  vec2 Q = tr ? q.yx : q, WH = tr ? wh.yx : wh;
+  float L = WH.x, S = WH.y, g = min(gWire, 3.0);
+  collectPorts(wh, org, tr);
+  float xa = 0.12, xb = L - 0.12;
+  float body = cv(rboxd(Q, WH * 0.5, vec2((xb - xa) * 0.5, S * 0.5 - 0.12), 0.04));
+  // Diffusion with a stipple of contacts.
+  float sp = 0.045, sk = lodk(sp);
+  vec2 sq = (fract(w / sp) - 0.5) * sp;
+  act = max(act, body);
+  via = max(via, body * mix(0.12, cv(length(sq) - sp * 0.18), sk) * 0.6);
+  // Two rows of loops (one for a short cell), each a rounded outline.
+  float p = max(0.12, 0.16 * g), k = lodk(p);
+  int n = max(int((xb - xa) / p), 1);
+  float x0 = (xa + xb) * 0.5 - float(n) * 0.5 * p;
+  float i = clamp(floor((Q.x - x0) / p), 0.0, float(n - 1));
+  float cx = x0 + (i + 0.5) * p;
+  float t = 0.018 * g;
+  float M1 = 0.0, C = 0.0;
+  float rows = S >= 1.5 ? 2.0 * floor(S) : 2.0;
+  float rh = (S - 0.3) / rows;
+  float r = clamp(floor((Q.y - 0.15) / rh), 0.0, rows - 1.0);
+  float cy = 0.15 + (r + 0.5) * rh;
+  vec2 lh = vec2(0.32 * p, 0.3 * rh);
+  float ring = abs(rboxd(Q, vec2(cx, cy), lh, min(lh.x, lh.y) * 0.9)) - t;
+  M1 = cv(ring);
+  C = cv(length(Q - vec2(cx, cy + lh.y)) - t * 1.6);
+  // The bus along each row's top, through the loops' crowns.
+  float M2 = cv(boxd(Q, vec2((xa + xb) * 0.5, cy + lh.y), vec2((xb - xa) * 0.5 - 0.02, t * 1.2)));
+  M2 = max(M2, portRoutes(Q, 0.15 + rh * 0.5 + 0.3 * rh, 0.15 + rh * 0.5 + 0.3 * rh, xa + 0.05, xb - 0.05, 0.03 * g, C));
+  float tone = body;
+  m1 = max(m1, mix(0.35 * tone, M1 * body, k));
+  m2 = max(m2, M2);
+  via = max(via, C * k);
+}
+
 void machine(vec2 f, uint x, uvec4 cell, ivec2 c) {
   ivec2 l = ivec2(int(cell.y & 255u), int((cell.y >> 8) & 255u));
   vec2 q = vec2(l) + f;
   vec2 wh = vec2(float((cell.y >> 16) & 255u), float(cell.y >> 24));
-  if (u_gateStyle > 1.5) goldblock(q, wh);
-  else if (u_gateStyle > 0.5) fingers(q, wh, c - l, wh.y > wh.x);
-  else gatecell(q, wh, c - l, wh.y > wh.x);
+  int grp = int(x >> 30);
+  gStyle = grp == 0 ? u_gateStyles.x : grp == 1 ? u_gateStyles.y : u_gateStyles.z;
+  gWire = grp == 0 ? u_gateWs.x : grp == 1 ? u_gateWs.y : u_gateWs.z;
+  int sty = int(gStyle + 0.5);
+  RAMP = u_rampG * RAMP / u_ramp;   // keeps the fuzz
+  bool tr = wh.y > wh.x;
+  if (sty == 2) goldblock(q, wh);
+  else if (sty == 1) fingers(q, wh, c - l, tr);
+  else if (sty == 3) viaArray(q, wh);
+  else if (sty == 4) serpentine(q, wh, c - l, tr);
+  else if (sty == 5) loops(q, wh, c - l, tr, vec2(c) + f);
+  else gatecell(q, wh, c - l, tr);
   machinePorts(f, x);
   int gid = int(cell.z & 15u);
   if (u_glyphs > 0.5 && gid > 0) {
@@ -474,7 +609,7 @@ void machine(vec2 f, uint x, uvec4 cell, ivec2 c) {
     float st = glyph(gid, q - wh * 0.5, 0.2 * s, t, fl);
     float cg = max(bandc(st, t), cv(fl));
     // On a gold block the glyph is etched through the gold to the metal.
-    if (u_gateStyle > 1.5) gold = min(gold, 1.0 - cg);
+    if (sty == 2) gold = min(gold, 1.0 - cg);
     else m2 = max(m2, cg);
   }
 }
@@ -515,7 +650,12 @@ void pad(vec2 f, uint x, uvec4 cell, vec2 w) {
 void main() {
   vec2 w = u_origin + gl_FragCoord.xy * u_cpp;
   act = 0.0; poly = 0.0; m1 = 0.0; m2 = 0.0; padOpen = 0.0; via = 0.0; ball = 0.0; crackDip = 0.0; gold = 0.0;
-  float drift = (fbm(w / u_tVarScale, 3u) - 0.5) * 2.0 * u_tVar;
+  RAMP = u_ramp; ROUGH = 0.0; gStyle = 0.0; gWire = 1.0;
+  float drift = (fbm(w / u_tVarScale, 3u) - 0.5) * 2.0 * u_tVar, cdrift = 0.0;
+  // Etched edges: a noise field nudges every edge in or out, and (fuzz)
+  // widens and narrows the sidewall itself.
+  if (u_rough > 0.0) ROUGH = (fbm(w / u_roughScale, 5u) - 0.5) * 2.0 * u_rough;
+  if (u_fuzz > 0.0) RAMP *= 1.0 + u_fuzz * 2.0 * vnoise(w / (u_roughScale * 1.7), 7u);
   vec2 dc = (u_die.xy + u_die.zw) * 0.5, dh = (u_die.zw - u_die.xy) * 0.5;
   float dout = boxd(w, dc, dh);
   vec3 col;
@@ -545,7 +685,12 @@ void main() {
     tunnels(f, x);
     if (kind == 1u) belt(f, dir, inD);
     else if (kind == 2u) under(f, dir, inD, (x & (1u << 8)) != 0u, (x & (1u << 9)) != 0u);
-    else if (kind == 3u) machine(f, x, cell, c);
+    else if (kind == 3u) {
+      machine(f, x, cell, c);
+      // Cell variety: each machine's own films a little thicker or thinner
+      // (not the field round it, or the cell's square would show).
+      cdrift = (float((cell.z >> 4) & 1023u) / 1023.0 - 0.5) * 2.0 * u_cellVar;
+    }
     else if (kind == 4u) pad(f, x, cell, w);
     else if (u_fill > 0.5 && (x & 0xc00u) == 0u) {
       // Dummy fill: metal 2 squares, metal 1 between them.
@@ -563,10 +708,10 @@ void main() {
       m1 = max(m1, keep * mix(0.29, cv(boxd(g1 * p, vec2(0), vec2(p * 0.27))), k));
     }
     col = lut(R_SI, u_tField + drift);
-    col = mix(col, lut(R_SI, u_tAct + drift), act);
-    col = mix(col, lut(R_POLY, u_tPoly + drift), poly);
-    col = mix(col, lut(R_METAL, u_tM1 + drift), m1);
-    vec3 top = lut(R_METAL, u_tM2 + drift);
+    col = mix(col, lut(R_SI, u_tAct + drift + cdrift), act);
+    col = mix(col, lut(R_POLY, u_tPoly + drift + cdrift), poly);
+    col = mix(col, lut(R_METAL, u_tM1 + drift + cdrift), m1);
+    vec3 top = lut(R_METAL, u_tM2 + drift + cdrift);
     // Grain: the top metal's hillocks and grain boundaries.
     float gk = lodk(0.06) * u_grain;
     float gn = vnoise(w * 28.0, 11u) - 0.5;
@@ -614,6 +759,7 @@ uniform ivec2 u_size;
 uniform float u_enc;
 uniform float u_cellUm, u_k, u_mode, u_na, u_scatter, u_dicAngle, u_dicGain;
 uniform float u_exposure, u_contrast, u_saturation, u_vignette, u_tiles, u_tileVar, u_noise;
+uniform float u_blur, u_fieldBlur, u_chroma, u_ring;   // render px, a share, render px, a gain
 uniform vec2 u_off, u_full;   // this tile's offset in the whole image, and its size (render px)
 out vec4 o;
 float hAt(ivec2 p) {
@@ -621,11 +767,32 @@ float hAt(ivec2 p) {
   return u_enc > 0.5 ? g.a * 5.0 - 3.0 : g.a;
 }
 float srgb(float v) { v = clamp(v, 0.0, 1.0); return v <= 0.0031308 ? 12.92 * v : 1.055 * pow(v, 1.0 / 2.4) - 0.055; }
+vec3 rAt(ivec2 p) { return texelFetch(u_g, clamp(p, ivec2(0), u_size - 1), 0).rgb; }
 void main() {
   ivec2 p = ivec2(gl_FragCoord.xy);
-  vec3 R = texelFetch(u_g, p, 0).rgb;
-  float pxUm = u_cpp * u_cellUm;
-  vec2 grad = vec2(hAt(p + ivec2(1, 0)) - hAt(p - ivec2(1, 0)), hAt(p + ivec2(0, 1)) - hAt(p - ivec2(0, 1))) / (2.0 * pxUm) * u_k;
+  vec2 uv0 = (gl_FragCoord.xy + u_off) / u_full - 0.5;
+  // Soft focus: the reflectance is a 3 x 3 tent over a step of b px, and
+  // the slope a difference over the same step, so edges blur and their
+  // dark lines widen. Field curvature softens the picture's rim further.
+  float b = u_blur + u_fieldBlur * 6.0 * dot(uv0, uv0) * 4.0;
+  int bs = max(1, int(b + 0.5));
+  vec3 R;
+  if (b >= 0.5) {
+    R = vec3(0.0);
+    for (int j = -1; j <= 1; j++) for (int i = -1; i <= 1; i++)
+      R += rAt(p + ivec2(i, j) * bs) * float((2 - abs(i)) * (2 - abs(j)));
+    R /= 16.0;
+  } else R = rAt(p);
+  // Lateral chromatic aberration: red and blue land a little apart,
+  // further from the centre.
+  if (u_chroma > 0.0) {
+    ivec2 cs = ivec2(uv0 * 2.0 * u_chroma * vec2(u_full) / max(u_full.x, u_full.y) + 0.5 * sign(uv0));
+    R.r = mix(R.r, rAt(p + cs).r, 0.8);
+    R.b = mix(R.b, rAt(p - cs).b, 0.8);
+  }
+  float pxUm = u_cpp * u_cellUm * float(bs);
+  ivec2 ex = ivec2(bs, 0), ey = ivec2(0, bs);
+  vec2 grad = vec2(hAt(p + ex) - hAt(p - ex), hAt(p + ey) - hAt(p - ey)) / (2.0 * pxUm) * u_k;
   float s = length(grad);
   // Bright field: a facet tilted by th returns the light at 2 th; past the
   // objective's half angle it is lost.
@@ -645,6 +812,13 @@ void main() {
   } else {
     float rel = tanh(dot(grad, sd) * u_dicGain * 0.35);
     I = R * mix(u_scatter, 1.0, bf) * max(0.0, 0.8 + 0.6 * rel);
+  }
+  // Ringing: a bright fringe on one side of a step and a dark one on the
+  // other, as a slightly defocused edge rings.
+  if (u_ring > 0.0) {
+    int rs = bs * 2;
+    float lap = hAt(p + ivec2(rs, 0)) + hAt(p - ivec2(rs, 0)) + hAt(p + ivec2(0, rs)) + hAt(p - ivec2(0, rs)) - 4.0 * hAt(p);
+    I *= 1.0 + u_ring * tanh(lap * 1.5);
   }
   I *= u_exposure;
   vec2 fp = gl_FragCoord.xy + u_off;
@@ -818,8 +992,14 @@ export class DieShot {
     gl.uniform4f(u.u_die, ...this.die);
     gl.uniform1f(u.u_ramp, t.ramp);
     gl.uniform1f(u.u_wire, d.dieWire);
-    gl.uniform1f(u.u_gateStyle, DIE_GATE_STYLES.indexOf(d.dieGateStyle));
-    gl.uniform1f(u.u_gateW, d.dieGateWire);
+    const sty = k => Math.max(0, DIE_GATE_STYLES.indexOf(d[k]));
+    gl.uniform3f(u.u_gateStyles, sty("dieGateStyle"), sty("dieGateStyleCtl"), sty("dieGateStyleSrc"));
+    gl.uniform3f(u.u_gateWs, d.dieGateWire, d.dieGateWireCtl, d.dieGateWireSrc);
+    gl.uniform1f(u.u_rampG, t.rampG);
+    gl.uniform1f(u.u_rough, d.dieRough);
+    gl.uniform1f(u.u_roughScale, Math.max(0.005, d.dieRoughScale));
+    gl.uniform1f(u.u_fuzz, d.dieFuzz);
+    gl.uniform1f(u.u_cellVar, d.dieCellVar);
     gl.uniform1f(u.u_planar, d.diePlanar);
     gl.uniform1f(u.u_byAxis, d.dieByAxis ? 1 : 0);
     gl.uniform1f(u.u_fill, d.dieFill ? 1 : 0);
@@ -863,6 +1043,10 @@ export class DieShot {
     gl.uniform1f(u.u_tiles, d.dieTiles);
     gl.uniform1f(u.u_tileVar, d.dieTileVar);
     gl.uniform1f(u.u_noise, d.dieNoise);
+    gl.uniform1f(u.u_blur, d.dieBlur);
+    gl.uniform1f(u.u_fieldBlur, d.dieFieldBlur);
+    gl.uniform1f(u.u_chroma, d.dieChroma);
+    gl.uniform1f(u.u_ring, d.dieRing);
     gl.uniform2f(u.u_off, t.off[0], t.off[1]);
     gl.uniform2f(u.u_full, t.full[0], t.full[1]);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
@@ -889,6 +1073,7 @@ export class DieShot {
       origin: [p.cx - p.cw / (2 * p.zoom), p.cy - p.ch / (2 * p.zoom)],
       cpp: 1 / (devPerCell * res),
       ramp: Math.max(d.dieRound, d.dieEdgePx / devPerCell),
+      rampG: Math.max(d.dieRoundGate, d.dieEdgePx / devPerCell),
       off: [0, 0], full: [w, h],
     });
     this.drawKey = key;
@@ -912,6 +1097,7 @@ export class DieShot {
     const cpp = 1 / devPerCell;
     const origin = [p.cx - p.cw / (2 * p.zoom), p.cy - p.ch / (2 * p.zoom)];
     const ramp = Math.max(d.dieRound, d.dieEdgePx / devPerCell);
+    const rampG = Math.max(d.dieRoundGate, d.dieEdgePx / devPerCell);
     const out = document.createElement("canvas");
     out.width = W; out.height = H;
     const octx = out.getContext("2d");
@@ -923,7 +1109,7 @@ export class DieShot {
       const x0 = tx - APRON, y0 = ty - APRON;   // y from the bottom
       const tw = Math.min(step, W - tx) + 2 * APRON, th = Math.min(step, H - ty) + 2 * APRON;
       this.pass(board, d, {
-        w: tw, h: th, cpp, ramp,
+        w: tw, h: th, cpp, ramp, rampG,
         origin: [origin[0] + x0 * cpp, origin[1] + y0 * cpp],
         off: [x0, y0], full: [W, H],
       });

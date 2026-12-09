@@ -71,8 +71,10 @@ test("a preset file round-trips, and other JSON is refused", () => {
 test("gate style is a die dial: cleaned, and stored by presets", async () => {
   const { cleanDie, DIE_GATE_STYLES } = await import("../dieparams.js");
   const { dieRecord } = await import("../diepresets.js");
-  assert.equal(cleanDie({ dieGateStyle: "nonsense" }).dieGateStyle, "CMOS cell");
-  for (const st of DIE_GATE_STYLES) assert.equal(cleanDie({ dieGateStyle: st }).dieGateStyle, st);
+  for (const k of ["dieGateStyle", "dieGateStyleCtl", "dieGateStyleSrc"]) {
+    assert.equal(cleanDie({ [k]: "nonsense" })[k], cleanDie({})[k], k);
+    for (const st of DIE_GATE_STYLES) assert.equal(cleanDie({ [k]: st })[k], st);
+  }
   const r = dieRecord({ dieGateStyle: "gold block", dieGateWire: 2.5 });
   assert.equal(r.dieGateStyle, "gold block");
   assert.equal(r.dieGateWire, 2.5);

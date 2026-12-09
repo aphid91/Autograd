@@ -57,9 +57,22 @@ export const DIE_DEFAULTS = {
   dieCellUm: 12,           // microns per cell (sets how steep a sidewall is)
   // layout
   dieWire: 0.15,           // a belt's wire half width, cells
-  dieGateStyle: "CMOS cell", // how a machine is drawn (DIE_GATE_STYLES)
-  dieGateWire: 1,          // scales every wire, contact and finger inside a machine
+  // How a machine is drawn (DIE_GATE_STYLES), and the scale of every wire,
+  // contact and finger inside it, per group: logic (everything else),
+  // control (Merge, Route, Swap), sources (Source, Pixel).
+  dieGateStyle: "CMOS cell",
+  dieGateWire: 1,
+  dieGateStyleCtl: "fingers",
+  dieGateWireCtl: 1.5,
+  dieGateStyleSrc: "gold block",
+  dieGateWireSrc: 1,
+  dieRoundGate: 0.015,     // a machine's sidewall width, cells (dieRound is the wires')
   dieGlyphs: false,        // each machine's glyph as die art in top metal (over the cell)
+  // edges: etched, not ruled
+  dieRough: 0,             // how far an edge wanders, cells
+  dieRoughScale: 0.12,     // cells per wander
+  dieFuzz: 0,              // how much the sidewall's width varies along it
+  dieCellVar: 0,           // nm of oxide each machine differs by
   // surface
   dieCrackScale: 0.18,     // cells per crack cell
   dieDust: 0.15,
@@ -69,6 +82,11 @@ export const DIE_DEFAULTS = {
   dieTiles: 0,             // stitched tiles, cells a side; 0 off
   dieTileVar: 0.08,
   dieNoise: 0.25,
+  // optics
+  dieBlur: 0,              // soft focus, render px
+  dieFieldBlur: 0,         // more softness toward the picture's rim
+  dieChroma: 0,            // lateral chromatic aberration at the rim, render px
+  dieRing: 0,              // bright and dark fringes at each step
   dieRes: 1,               // render scale: <1 faster, >1 supersampled
   dieItems: false,
   dieExportScale: 2,
@@ -76,9 +94,11 @@ export const DIE_DEFAULTS = {
 
 export const DIE_MODES = ["bright field", "dark field", "DIC", "oblique"];
 // How a machine is drawn: a NAND-like CMOS cell (one gate per input), a
-// power transistor of interdigitated fingers filling the footprint, or a
-// plain plated gold block. The order is the shader's u_gateStyle.
-export const DIE_GATE_STYLES = ["CMOS cell", "fingers", "gold block"];
+// power transistor of interdigitated fingers filling the footprint, a
+// plain plated gold block, a metal plate on a via array, a serpentine poly
+// resistor, or rows of metal loops over stippled diffusion. The order is
+// the shader's style index.
+export const DIE_GATE_STYLES = ["CMOS cell", "fingers", "gold block", "via array", "serpentine", "loops"];
 export const DIE_METALS = { aluminium: "al", copper: "cu" };
 
 // The panel: [key, label, opts] per row; ["---", title] starts a sub-folder.
@@ -112,16 +132,27 @@ export const DIE_SPEC = [
   ["dieCrackScale", "crack size (cells)", { min: 0.03, max: 1, step: 0.01 }],
   ["---", "topography"],
   ["diePlanar", "planarisation", { min: 0, max: 1, step: 0.01 }],
-  ["dieRound", "sidewall (cells)", { min: 0.005, max: 0.2, step: 0.005 }],
+  ["dieRound", "wire sidewall (cells)", { min: 0.005, max: 0.2, step: 0.005 }],
   ["dieEdgePx", "min edge (px)", { min: 0, max: 4, step: 0.05 }],
   ["dieCellUm", "cell size (µm)", { min: 1, max: 50, step: 0.5 }],
   ["---", "layout"],
   ["dieByAxis", "layer per direction", {}],
   ["dieFill", "dummy fill", {}],
-  ["dieGateStyle", "gate style", { options: Object.fromEntries(DIE_GATE_STYLES.map(m => [m, m])) }],
-  ["dieGateWire", "gate wire", { min: 0.5, max: 3, step: 0.05 }],
-  ["dieGlyphs", "glyph die art", {}],
   ["dieWire", "wire width", { min: 0.04, max: 0.3, step: 0.005 }],
+  ["---", "machines"],
+  ["dieGateStyle", "logic style", { options: Object.fromEntries(DIE_GATE_STYLES.map(m => [m, m])) }],
+  ["dieGateWire", "logic wire", { min: 0.5, max: 3, step: 0.05 }],
+  ["dieGateStyleCtl", "merge/route/swap", { options: Object.fromEntries(DIE_GATE_STYLES.map(m => [m, m])) }],
+  ["dieGateWireCtl", "control wire", { min: 0.5, max: 3, step: 0.05 }],
+  ["dieGateStyleSrc", "source/pixel", { options: Object.fromEntries(DIE_GATE_STYLES.map(m => [m, m])) }],
+  ["dieGateWireSrc", "source wire", { min: 0.5, max: 3, step: 0.05 }],
+  ["dieRoundGate", "gate sidewall (cells)", { min: 0.005, max: 0.2, step: 0.005 }],
+  ["dieGlyphs", "glyph die art", {}],
+  ["---", "edges"],
+  ["dieRough", "roughness (cells)", { min: 0, max: 0.06, step: 0.001 }],
+  ["dieRoughScale", "roughness scale", { min: 0.02, max: 1, step: 0.01 }],
+  ["dieFuzz", "sidewall fuzz", { min: 0, max: 2, step: 0.01 }],
+  ["dieCellVar", "cell oxide variety (nm)", { min: 0, max: 200, step: 1 }],
   ["---", "wear & camera"],
   ["dieDust", "dust", { min: 0, max: 1, step: 0.01 }],
   ["dieStain", "stains", { min: 0, max: 1, step: 0.01 }],
@@ -129,6 +160,11 @@ export const DIE_SPEC = [
   ["dieTiles", "stitch tiles (cells)", { min: 0, max: 200, step: 1 }],
   ["dieTileVar", "tile exposure var", { min: 0, max: 0.5, step: 0.01 }],
   ["dieNoise", "sensor noise", { min: 0, max: 2, step: 0.01 }],
+  ["---", "optics"],
+  ["dieBlur", "soft focus (px)", { min: 0, max: 4, step: 0.05 }],
+  ["dieFieldBlur", "field curvature", { min: 0, max: 1, step: 0.01 }],
+  ["dieChroma", "chromatic fringe (px)", { min: 0, max: 4, step: 0.05 }],
+  ["dieRing", "edge ringing", { min: 0, max: 1, step: 0.01 }],
   ["---", "quality & overlays"],
   ["dieRes", "render scale", { min: 0.5, max: 3, step: 0.5 }],
   ["dieItems", "items overlay", {}],
@@ -148,7 +184,8 @@ export function cleanDie(v) {
     else out[k] = d;
   }
   if (!DIE_MODES.includes(out.dieMode)) out.dieMode = DIE_DEFAULTS.dieMode;
-  if (!DIE_GATE_STYLES.includes(out.dieGateStyle)) out.dieGateStyle = DIE_DEFAULTS.dieGateStyle;
+  for (const k of ["dieGateStyle", "dieGateStyleCtl", "dieGateStyleSrc"])
+    if (!DIE_GATE_STYLES.includes(out[k])) out[k] = DIE_DEFAULTS[k];
   if (!Object.values(DIE_METALS).includes(out.dieMetal)) out.dieMetal = DIE_DEFAULTS.dieMetal;
   return out;
 }

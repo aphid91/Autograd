@@ -3420,9 +3420,16 @@ which is what lets lines take oxide colours, as on real chips.
   **Glyph die art** (off by default) draws the type's glyph in metal 2
   over the cell.
 
-  **Gate style** chooses among three looks. **Gate wire** (0.5 to 3, 1 by
-  default) scales every width inside a machine, because thick belts beside
-  thin, sparse cells looked unbalanced:
+  The **machines** sub-folder sets a **style** and a **wire** scale for
+  each of three groups: **logic** (everything else), **control** (Merge,
+  Route and Swap; fingers at 1.5 by default) and **sources** (Source and
+  Pixel; gold block by default). The group is in the cell texture, `.x`
+  bits 30-31 (`GATE_GROUP` in dieshot.js), so the shader picks per pixel.
+  **Wire** (0.5 to 3, 1 by default) scales every width inside a machine,
+  because thick belts beside thin, sparse cells looked unbalanced.
+  **Gate sidewall** (`dieRoundGate`) is the machines' own sidewall width:
+  the shader's sidewall is a global, `RAMP`, set to it while a machine is
+  drawn. Six styles:
   - **CMOS cell** is the cell above. Gate wire widens its rails,
     poly, contacts, straps and routes, and spreads the gates along the
     cell, until the features merge into a dense block.
@@ -3437,9 +3444,35 @@ which is what lets lines take oxide colours, as on real chips.
     orange-peel texture: rougher heights showed as black squiggles under
     slope shading. Its port stubs are a belt's width, so the belts run
     straight into it. Glyph die art etches the glyph through the gold.
+  - **via array**: a metal-2 plate stitched down by a dense grid of vias,
+    like a capacitor, with a poly ring round it.
+  - **serpentine**: a poly meander resistor. The inputs route to one end
+    and the outputs to the other.
+  - **loops**: rows of rounded metal-1 loops over stippled diffusion,
+    bussed along their crowns. This copies the look of an old
+    standard-cell row and is not a circuit.
 
-  Presets store both dials, and loading a built-in puts them back to CMOS
-  cell and 1.
+  Presets store all of these dials. Loading a built-in puts them back to
+  the defaults.
+
+**Edges and optics, for the feel of a real photo** (all off by default).
+Real edges are etched, not ruled, and the microscope is not perfect:
+
+- **Roughness** and **roughness scale**: one noise field, worked out once
+  per pixel (`ROUGH`), is added to every signed distance, so every edge in
+  the picture wanders in and out together. Being one field, it costs one
+  fbm a pixel whatever is drawn. **Sidewall fuzz** varies the sidewall's
+  width along the edge (`RAMP` times a noise).
+- **Cell oxide variety**: each machine's own films (active, poly, metals)
+  shift by a per-row hash of up to that many nm, so identical machines
+  differ in colour. The field round a machine is not shifted: shifting it
+  showed every machine's cell square.
+- **Soft focus** (px): the shading pass takes reflectance as a 3 x 3 tent
+  and the slope as a difference over the same step, so edges and their
+  dark lines widen. **Field curvature** adds blur toward the picture's rim.
+  **Chromatic fringe** shifts red and blue apart at the rim. **Edge
+  ringing** adds a Laplacian of the height: a light fringe on one side of
+  each step and a dark one on the other.
 - **Keyboards and buttons** are bond pads, with a passivation opening,
   cracks and, if big enough, a ball bond.
 - **Dummy fill** is a lattice of metal squares in the empty field, kept off
