@@ -269,7 +269,7 @@ export function render(ctx, board, cam, dpr, opts = {}) {
   if (dieDone && view.sim && view.dieItems && z >= LOD.items) {
     ctx.save();
     ctx.setTransform(world);
-    dieDone.cargo = span("items", () => drawItems(ctx, view.sim, view.alpha || 0, z, on, S, view.hiddenCells, board.width, view.dim?.cells));
+    dieDone.cargo = span("items", () => drawItems(ctx, view.sim, view.alpha || 0, z, on, S, view.hiddenCells, board.width, view.dim?.cells, !!view.itemsStill));
     ctx.restore();
   }
   if (glDone) {
@@ -331,7 +331,7 @@ export function render(ctx, board, cam, dpr, opts = {}) {
 
     // Items last among the board's contents: cargo on a cell, over any tint,
     // so a red wash never changes the colour that says an item's sign.
-    if (view.sim && view.items !== false && z >= LOD.items) cargo = span("items", () => drawItems(ctx, view.sim, view.alpha || 0, z, on, S, view.hiddenCells, board.width, view.dim?.cells));
+    if (view.sim && view.items !== false && z >= LOD.items) cargo = span("items", () => drawItems(ctx, view.sim, view.alpha || 0, z, on, S, view.hiddenCells, board.width, view.dim?.cells, !!view.itemsStill));
 
     // Layers: what an inactive layer holds is washed out -- colour drained,
     // then darkened -- body, glyph, ports and items alike, so what can be
@@ -1120,12 +1120,12 @@ function drawVectorMarks(ctx, marks, px) {
 // belt. Items draw after the machines, so over their control overlays.
 // `hidden`: a cell mask of hidden layers' entities, or null -- an item over
 // one is not drawn (one byte read per item, and only while a layer is hidden).
-function drawItems(ctx, sim, alpha, z, on, S, hidden = null, W = 0, dimCells = null) {
+function drawItems(ctx, sim, alpha, z, on, S, hidden = null, W = 0, dimCells = null, still = false) {
   const text = textOpacity(z);
   begin("itemPoints");
   const { pts } = itemPoints(sim, alpha, {
     visible: (x0, y0, x1, y1) => on(x0, y0, x1 - x0, y1 - y0),
-    reach: 0.5 + ITEM.r, still: !!view.itemsStill,
+    reach: 0.5 + ITEM.r, still,
   });
   end();
   begin("discs");
