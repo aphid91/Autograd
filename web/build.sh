@@ -13,6 +13,8 @@ mkdir -p "$OUT/saves"
 cp "$ROOT"/web/index.html "$ROOT"/web/style.css "$ROOT"/web/*.js "$ROOT"/web/types.json "$ROOT"/web/fastsim.wasm "$OUT"/
 cp "$ROOT"/web/manifest.webmanifest "$OUT"/
 cp -r "$ROOT"/web/vendor "$ROOT"/web/icons "$OUT"/
+mkdir -p "$OUT/compiler"
+cp "$ROOT"/web/compiler/*.js "$OUT/compiler/"
 cp "$ROOT"/web/saves/*.npz "$OUT/saves/"
 (cd "$OUT/saves" && ls *.npz) \
   | python3 -c 'import json, sys; print(json.dumps([l.strip() for l in sys.stdin]))' \

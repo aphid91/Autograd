@@ -33,6 +33,7 @@ import { DEFAULT, naturalOrder, tableValues, finalValues } from "./indexer.js";
 import { END_OF_STREAM } from "./hack.js";
 import { isAscii, nameOf } from "./ascii.js";
 import { openAssembler, isAssemblerOpen } from "./assembler.js";
+import { openCompiler, isCompilerOpen } from "./compiler/editor.js";
 import { toast } from "./toast.js";
 import { cleanDie } from "./dieparams.js";
 import { entrySize, typeByName } from "./stamp.js";
@@ -5239,6 +5240,7 @@ async function init() {
     onExportLocal: (name) => exportLocal(name),
     onDeleteLocal: (name) => deleteLocal(name),
     onAssembler: () => openAsm(),
+    onCompiler: () => openCc(),
     onPresent: (kind) => presentAction(kind),
   });
   refreshLocalSaves();
@@ -5273,7 +5275,7 @@ async function init() {
   // Space toggles pause, as on the desktop -- through the shell's button so
   // the icon cannot disagree with the state.
   document.addEventListener("keydown", (e) => {
-    if (isAssemblerOpen()) return;
+    if (isAssemblerOpen() || isCompilerOpen()) return;
     if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
     if (presenting) {
       if (e.code === "Space") { e.preventDefault(); presenter?.togglePlay(); }
@@ -5344,6 +5346,28 @@ function openAsm() {
   const wasPlaying = !clock.paused;
   if (wasPlaying) document.getElementById("btn-play").click();
   openAssembler({ onClose: () => { if (wasPlaying && clock.paused) document.getElementById("btn-play").click(); redraw(); } });
+}
+
+// The compiler (compiler/editor.js) covers the app the same way. Compile
+// hands back a stamp: it goes into the paste history under the program's
+// name, and pasting starts, as a Copy would.
+function openCc() {
+  const wasPlaying = !clock.paused;
+  if (wasPlaying) document.getElementById("btn-play").click();
+  openCompiler(T, {
+    onClose: () => { if (wasPlaying && clock.paused) document.getElementById("btn-play").click(); redraw(); },
+    onCompile: ({ stamp, name, census, w, h }) => {
+      if (!board) return;
+      const id = shell.addStamp(stamp);
+      const st = shell.state.stamps.find(t => t.id === id);
+      if (st) { st.name = name; shell.changed(); }
+      if (shell.state.mode !== "build") shell.setMode("build");
+      if (run) cancelRun();
+      if (place) endPlace();
+      enterPaste(id);
+      toast(`"${name}": ${census.machines} machines, ${w} x ${h} cells. Tap the board to place it.`);
+    },
+  });
 }
 
 init();

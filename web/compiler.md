@@ -1,6 +1,10 @@
 # Compiling programs into boards — design notes
 
-Status: **brainstorm / design**. Nothing here is built yet. This is the
+Status: **steps 1-3 and 7 of the plan (§12) are built**: the netlist and
+token simulator, layout with place-and-route and the LVS check, the front
+end through `while`, and the editor. See "The compiler" in
+[CLAUDE.md](CLAUDE.md) for what was built and what it taught. Not yet:
+the module library, memory, compaction. This is the
 outline of how a high-level program could become a static graph of our
 machines joined by belts, and then a valid board.
 

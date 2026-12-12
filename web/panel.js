@@ -458,6 +458,11 @@ export class Panel {
     const asm = this.pane.addFolder({ title: "Assembler", expanded: false });
     asm.addButton({ title: "Open Hack editor" }).on("click", () => cb.onAssembler?.());
 
+    // The compiler (compiler/editor.js): C-like source in, a stamp of
+    // machines and belts out, into the paste history.
+    const cc = this.pane.addFolder({ title: "Compiler", expanded: false });
+    cc.addButton({ title: "Open compiler" }).on("click", () => cb.onCompiler?.());
+
     // Dev: the tuned-by-eye numbers and the force-build switch. Persisted
     // with the rest of the panel's preferences.
     this.dev = { ...TUNE_DEFAULTS, ...(this.prefs.dev || {}) };

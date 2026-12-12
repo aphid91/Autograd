@@ -1,0 +1,281 @@
+// The language: C-like syntax over float32 values. Pure; Node tests it.
+//
+//   in a, b;                 // input streams: one value per activation each
+//   out sum, big;            // output streams: one value per activation each
+//                            // (an output starts each activation at 0)
+//   fn sq(x) { return x * x; }
+//   sum = a + b;
+//   let t = sq(a - b);       // also: var, int, float, bool
+//   if (t > 10) big = 1; else big = 0;
+//   while (t > 1) t = t / 2;
+//   for (let i = 0; i < 4; i++) sum += i;
+//
+// Expressions: numbers, names, calls (user functions, floor, abs, min, max),
+// unary - and !, * / %, + -, < <= > >=, == !=, &&, ||, c ? a : b.
+// Statements: declarations, assignment (= += -= *= /= %=, ++, --), if/else,
+// while, for, blocks, and `return e;` as the last statement of a function.
+// There is no break or continue, no pointers, no arrays and no bitwise ops.
+//
+// parse(source) -> Program, or throws CompileError { msg, line, col }.
+
+export class CompileError extends Error {
+  constructor(msg, line = 0, col = 0) {
+    super(line ? `line ${line}: ${msg}` : msg);
+    this.msg = msg;
+    this.line = line;
+    this.col = col;
+  }
+}
+
+const DECL = new Set(["let", "var", "int", "float", "bool"]);
+const KEYWORDS = new Set([...DECL, "in", "out", "fn", "if", "else", "while", "for", "return", "void"]);
+const PUNCT = ["+=", "-=", "*=", "/=", "%=", "++", "--", "<=", ">=", "==", "!=", "&&", "||",
+  "(", ")", "{", "}", ",", ";", "=", "+", "-", "*", "/", "%", "<", ">", "!", "?", ":"];
+
+export function lex(src) {
+  const toks = [];
+  let i = 0, line = 1, col = 1;
+  const adv = (n) => {
+    for (let k = 0; k < n; k++) {
+      if (src[i] === "\n") { line++; col = 1; } else col++;
+      i++;
+    }
+  };
+  while (i < src.length) {
+    const c = src[i];
+    if (c === " " || c === "\t" || c === "\r" || c === "\n") { adv(1); continue; }
+    if (src.startsWith("//", i)) { while (i < src.length && src[i] !== "\n") adv(1); continue; }
+    if (src.startsWith("/*", i)) {
+      const l0 = line, c0 = col;
+      adv(2);
+      while (i < src.length && !src.startsWith("*/", i)) adv(1);
+      if (i >= src.length) throw new CompileError("unterminated comment", l0, c0);
+      adv(2);
+      continue;
+    }
+    const at = { line, col };
+    const num = /^(?:\d+\.?\d*(?:[eE][+-]?\d+)?|\.\d+(?:[eE][+-]?\d+)?)/.exec(src.slice(i, i + 64));
+    if (num) {
+      toks.push({ t: "num", v: Number(num[0]), s: num[0], ...at });
+      adv(num[0].length);
+      continue;
+    }
+    const id = /^[A-Za-z_][A-Za-z0-9_]*/.exec(src.slice(i, i + 256));
+    if (id) {
+      toks.push({ t: KEYWORDS.has(id[0]) ? id[0] : "id", s: id[0], ...at });
+      adv(id[0].length);
+      continue;
+    }
+    const p = PUNCT.find(p => src.startsWith(p, i));
+    if (p) { toks.push({ t: p, s: p, ...at }); adv(p.length); continue; }
+    throw new CompileError(`unexpected character '${c}'`, line, col);
+  }
+  toks.push({ t: "eof", s: "end of file", line, col });
+  return toks;
+}
+
+export function parse(src) {
+  const toks = lex(src);
+  let p = 0;
+  const peek = (k = 0) => toks[Math.min(p + k, toks.length - 1)];
+  const at = (t) => peek().t === t;
+  const next = () => toks[p++];
+  const fail = (msg, tok = peek()) => { throw new CompileError(msg, tok.line, tok.col); };
+  const expect = (t, what = `'${t}'`) => (at(t) ? next() : fail(`expected ${what}, found '${peek().s}'`));
+  const pos = (tok) => ({ line: tok.line, col: tok.col });
+
+  const prog = { ins: [], outs: [], fns: new Map(), body: [] };
+  const names = new Map();   // top-level declared names, for duplicate checks
+  const declare = (tok, kind) => {
+    if (names.has(tok.s)) fail(`'${tok.s}' is already declared`, tok);
+    names.set(tok.s, kind);
+  };
+
+  // --- expressions, by precedence -----------------------------------------
+  function primary() {
+    const tok = peek();
+    if (at("num")) { next(); return { k: "num", v: tok.v, ...pos(tok) }; }
+    if (at("(")) { next(); const e = expr(); expect(")"); return e; }
+    if (at("id")) {
+      next();
+      if (at("(")) {
+        next();
+        const args = [];
+        if (!at(")")) { do args.push(expr()); while (at(",") && next()); }
+        expect(")");
+        return { k: "call", name: tok.s, args, ...pos(tok) };
+      }
+      return { k: "var", name: tok.s, ...pos(tok) };
+    }
+    return fail(`expected an expression, found '${tok.s}'`);
+  }
+  function unary() {
+    const tok = peek();
+    if (at("-") || at("!") || at("+")) {
+      next();
+      const e = unary();
+      if (tok.t === "+") return e;
+      if (tok.t === "-" && e.k === "num") return { ...e, v: -e.v };
+      return { k: "unary", op: tok.t, e, ...pos(tok) };
+    }
+    return primary();
+  }
+  function binary(ops, sub, kind = "binary") {
+    return function () {
+      let l = sub();
+      while (ops.includes(peek().t)) {
+        const tok = next();
+        l = { k: kind, op: tok.t, l, r: sub(), ...pos(tok) };
+      }
+      return l;
+    };
+  }
+  const mult = binary(["*", "/", "%"], unary);
+  const addit = binary(["+", "-"], mult);
+  const rel = binary(["<", "<=", ">", ">="], addit, "cmp");
+  const eq = binary(["==", "!="], rel, "cmp");
+  const and = binary(["&&"], eq, "logic");
+  const or = binary(["||"], and, "logic");
+  function expr() {
+    const c = or();
+    if (at("?")) {
+      const tok = next();
+      const a = expr();
+      expect(":");
+      const b = expr();
+      return { k: "cond", c, a, b, ...pos(tok) };
+    }
+    return c;
+  }
+
+  // --- statements --------------------------------------------------------------
+  function simple(endTok) {
+    // A declaration, an assignment, or ++/--, without the terminator.
+    const tok = peek();
+    if (DECL.has(tok.t)) {
+      next();
+      const name = expect("id", "a name");
+      expect("=", "'=' (a declaration needs a value)");
+      return { k: "let", name: name.s, value: expr(), ...pos(name) };
+    }
+    if ((at("++") || at("--")) && peek(1).t === "id") {
+      const op = next(), name = next();
+      return { k: "assign", name: name.s, value: { k: "binary", op: op.t[0], l: { k: "var", name: name.s, ...pos(name) }, r: { k: "num", v: 1, ...pos(op) }, ...pos(op) }, ...pos(name) };
+    }
+    if (at("id")) {
+      const name = next();
+      const op = peek();
+      if (op.t === "++" || op.t === "--") {
+        next();
+        return { k: "assign", name: name.s, value: { k: "binary", op: op.t[0], l: { k: "var", name: name.s, ...pos(name) }, r: { k: "num", v: 1, ...pos(op) }, ...pos(op) }, ...pos(name) };
+      }
+      if (["=", "+=", "-=", "*=", "/=", "%="].includes(op.t)) {
+        next();
+        let value = expr();
+        if (op.t !== "=") value = { k: "binary", op: op.t[0], l: { k: "var", name: name.s, ...pos(name) }, r: value, ...pos(op) };
+        return { k: "assign", name: name.s, value, ...pos(name) };
+      }
+      if (op.t === "(") fail("a call on its own does nothing: functions have no side effects", name);
+      fail(`expected '=' after '${name.s}', found '${op.s}'`, op);
+    }
+    return fail(`expected a statement, found '${tok.s}'${endTok ? "" : ""}`);
+  }
+  function stmt(inFn) {
+    const tok = peek();
+    if (at("{")) return block(inFn);
+    if (at(";")) { next(); return { k: "block", body: [], ...pos(tok) }; }
+    if (at("if")) {
+      next(); expect("(");
+      const c = expr(); expect(")");
+      const then = stmt(inFn);
+      let els = null;
+      if (at("else")) { next(); els = stmt(inFn); }
+      return { k: "if", c, then, else: els, ...pos(tok) };
+    }
+    if (at("while")) {
+      next(); expect("(");
+      const c = expr(); expect(")");
+      return { k: "while", c, body: stmt(inFn), ...pos(tok) };
+    }
+    if (at("for")) {
+      // for (init; cond; step) body  ==  { init; while (cond) { body; step } }
+      next(); expect("(");
+      const init = at(";") ? null : simple();
+      expect(";");
+      const c = at(";") ? { k: "num", v: 1, ...pos(peek()) } : expr();
+      expect(";");
+      const step = at(")") ? null : simple();
+      expect(")");
+      const body = stmt(inFn);
+      const loopBody = { k: "block", body: step ? [body, step] : [body], ...pos(tok) };
+      return { k: "block", body: [...(init ? [init] : []), { k: "while", c, body: loopBody, ...pos(tok) }], ...pos(tok) };
+    }
+    if (at("return")) {
+      if (!inFn) fail("'return' outside a function");
+      next();
+      const value = expr();
+      expect(";");
+      return { k: "return", value, ...pos(tok) };
+    }
+    if (at("in") || at("out")) fail(`'${tok.s}' declarations belong at the top level`);
+    if (at("fn")) fail("functions are defined at the top level");
+    const s = simple();
+    expect(";");
+    return s;
+  }
+  function block(inFn) {
+    const tok = expect("{");
+    const body = [];
+    while (!at("}")) {
+      if (at("eof")) fail("missing '}'", tok);
+      body.push(stmt(inFn));
+    }
+    next();
+    return { k: "block", body, ...pos(tok) };
+  }
+  function fnDef() {
+    const name = expect("id", "a function name");
+    if (names.has(name.s)) fail(`'${name.s}' is already declared`, name);
+    names.set(name.s, "fn");
+    expect("(");
+    const params = [];
+    if (!at(")")) {
+      do {
+        if (DECL.has(peek().t)) next();   // an optional C-style type
+        const prm = expect("id", "a parameter name");
+        if (params.includes(prm.s)) fail(`parameter '${prm.s}' appears twice`, prm);
+        params.push(prm.s);
+      } while (at(",") && next());
+    }
+    expect(")");
+    const body = block(true);
+    const ret = body.body.findIndex(s => s.k === "return");
+    if (ret < 0) fail(`function '${name.s}' has no 'return'`, name);
+    if (ret !== body.body.length - 1) fail("'return' must be the last statement of the function", body.body[ret]);
+    // A return nested anywhere else is refused too.
+    const nested = (s) => s && (s.k === "return" ? s : s.k === "block" ? s.body.map(nested).find(Boolean)
+      : s.k === "if" ? nested(s.then) || nested(s.else) : s.k === "while" ? nested(s.body) : null);
+    const bad = body.body.slice(0, -1).map(nested).find(Boolean);
+    if (bad) fail("'return' must be the last statement of the function", bad);
+    prog.fns.set(name.s, { name: name.s, params, body: body.body.slice(0, -1), ret: body.body[ret].value, ...pos(name) });
+  }
+
+  while (!at("eof")) {
+    const tok = peek();
+    if (at("in") || at("out")) {
+      next();
+      do {
+        const name = expect("id", "a name");
+        declare(name, tok.t);
+        (tok.t === "in" ? prog.ins : prog.outs).push({ name: name.s, ...pos(name) });
+      } while (at(",") && next());
+      expect(";");
+      continue;
+    }
+    if (at("fn")) { next(); fnDef(); continue; }
+    // C style: `float name(...) {` at the top level is a function.
+    if ((DECL.has(tok.t) || tok.t === "void") && peek(1).t === "id" && peek(2).t === "(") { next(); fnDef(); continue; }
+    prog.body.push(stmt(false));
+  }
+  return prog;
+}

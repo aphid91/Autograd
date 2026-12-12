@@ -867,6 +867,9 @@ html, body {
 .asm-btn { height: calc(32 * var(--u)); padding: 0 calc(10 * var(--u)); font-size: calc(11 * var(--u)); flex: none; }
 .asm-btn.danger { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 45%, var(--edge)); }
 .asm-save[data-dirty="true"] { color: var(--accent); border-color: var(--accent); }
+.cc-compile { color: var(--accent); border-color: var(--accent); }
+.cc-compile:disabled { opacity: 0.45; }
+.cc-examples { flex: 1; min-width: 0; }
 .asm-spacer { flex: 1; }
 .asm-name, .asm-list {
   flex: 1; min-width: 0; height: calc(32 * var(--u)); box-sizing: border-box;

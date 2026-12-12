@@ -10,7 +10,8 @@ CLAUDE.md for what the game *is*; most of its engineering notes are about
 the schedulers and the GPU, which do not apply here.
 
 Current state: **the phone shell, the belt planner, machine placement,
-per-instance settings, select / cut / copy / paste, layers, and the simulation.** It
+per-instance settings, select / cut / copy / paste, layers, the simulation,
+and a compiler from C-like programs to boards.** It
 loads a save, pans (one finger) and zooms (pinch, or the wheel), lays belt
 runs (auto-tunnelling under obstacles), places machines and raw belts, edits
 a Source's emit value or a belt's seed, selects, moves, turns, deletes,
@@ -3914,6 +3915,168 @@ running worker itself. A bake's Reset had the same hole. Reproduced and
 checked in Chromium (record a script, preview, play, Reset: stuck at tick
 0 before; ticking and the camera following after).
 
+## The compiler
+
+[compiler/](compiler/) turns a C-like program into a **stamp** of machines,
+belts and underground pairs: the program *is* the circuit, no CPU, no
+instruction fetch. The design and its reasoning are in
+[compiler.md](compiler.md); this is what was built. The panel's
+**Compiler** folder opens a full-screen editor ([compiler/editor.js](compiler/editor.js),
+wearing the assembler's styles): every keystroke re-parses and re-lowers, so
+errors and the machine count are live; **Netlist** shows what the program
+became; **Compile** lays it out and hands the stamp to main.js (`openCc()`),
+which puts it in the paste history under the program's name and starts
+pasting. Programs save to the browser ([compiler/store.js](compiler/store.js),
+its own keys); **Examples…** opens one of [compiler/examples.js](compiler/examples.js).
+
+**Its only coupling to the app is the stamp.** Nothing in the board, the
+sim or the renderer knows the compiler exists: the output is a plain
+`stamp.js` stamp (entries with explicit underground `partner`s, Source
+values, belt seeds, and a label per stub), which paste, bake-to-slot,
+turning and saving already handle. The app-side change is the folder, the
+`openCc()` hook, the keyboard guard, and `build.sh` copying the folder.
+
+```
+source --parse.js--> AST --lower.js--> netlist --layout.js--> stamp
+                       \--interp.js (the oracle)   \--tokensim.js   \--onboard.js (lvs, run)
+```
+
+| file | role |
+|---|---|
+| `parse.js` | the language: lexer, parser, `CompileError { msg, line, col }` |
+| `ops.js` | every operator exactly as the machines compute it, float32 and all |
+| `interp.js` | the reference interpreter, one activation at a time |
+| `lower.js` | AST -> netlist: symbolic execution, folding, the dataflow schemas, `prune`, `fanout`, `census` |
+| `tokensim.js` | runs a netlist as machines joined by bounded FIFOs, no layout |
+| `layout.js` | blocks, placement, negotiated-congestion routing -> stamp entries |
+| `onboard.js` | the stamp on a real `Board` + `Sim`: `lvs()` and `runOnBoard()` |
+| `compile.js` | the front door: source -> `{ net, lay, stamp, pins, census }` |
+| `editor.js`, `store.js`, `examples.js` | the UI |
+
+**The language.** `in a, b;` and `out y;` declare streams; each activation
+takes one value from every input and gives one to every output (outputs
+start each activation at 0). `let`/`var`/`int`/`float`, `= += -= *= /= %=
+++ --`, `if`/`else`, `while`, `for`, blocks, functions (`fn f(x)` or
+`float f(float x)`, always inlined, `return` last, no recursion), `+ - * /
+%`, comparisons, `&& || !`, `?:`, and `floor abs min max`. No break, no
+pointers, no arrays, no bitwise operators. A name may not shadow one already
+visible. A condition is true when not zero, as in C.
+
+**The arithmetic is the machines', not C's** (`ops.js`). `a / b` is
+`a * (1/b)`, `min` is `-max(-a, -b)`, `a % b` is `a - b*floor(a/b)` (sign of
+b), `1/0` clamps to 2²⁴, and a multiply is `Mac(a, b, -0)` -- adding `-0`
+keeps a negative zero product, so the board's answer is IEEE's. The
+interpreter and the constant folder use the same functions, which is what
+lets every test compare with `Object.is`. NaN in a condition is unspecified.
+
+### Lowering
+
+Symbolic execution: a variable holds a number (folded at compile time) or a
+wire. Conditions are `{ s, n }` -- "signal `s` > 0", negated when `n` -- since
+that is all a Route, Merge or Swap can test; a negation costs nothing (the
+branches swap).
+
+- **`if` with no loop inside** computes both sides and picks each changed
+  variable with a **Swap** whose loser output dangles. Never a Merge: its
+  unselected lane would stay loaded and the next activation would read it.
+- **`if` with a loop inside** (directly or in a called function, and a
+  `?:` likewise) **steers**: each wire it touches goes through a Route into
+  the side that runs; a Merge on the same signal joins them. A predicated
+  loop would run both sides' loops, and the one the branch guards against
+  may never end.
+- **`while`**: each loop variable enters through a Merge whose control is
+  the predicate, with **one seed** on that control belt selecting the
+  initial value (0, or 1 when the condition is negated, since the lanes swap);
+  a Route per variable sends it round or out. Exit leaves a "take the
+  initial value" token behind for the next activation, and the next
+  activation's inputs wait inside the Merge meanwhile. Read-only wires
+  circulate too; constants do not.
+- **A loop whose variables are all constants runs at compile time**
+  (100k iterations of fuel). This is load-bearing, not an optimisation: such
+  a loop's entry Merge would have a constant on its initial lane and nothing
+  tying it to an activation.
+- **A constant output** goes through a Swap triggered by the first input
+  (or, with no inputs, a seed), or it would be a Source's endless stream.
+- **`prune`** drops what no output needs; an input nothing reads gets a
+  Floor whose result dangles, so its stream drains.
+
+#### Fanout: copies through pass-throughs
+
+Every wire used twice needs copies. A consumer whose port has a **pass-through
+output** (Shear's x, Mac's x and y, Route's control, Merge's control, Swap's
+x) re-emits the value, so the uses are chained through it for free; only
+when a use has no free pass-through is a **fork** made: `Max(x, lowest
+float32)`, whose two outputs are both exactly x. Max's twin output is also
+harvested when a `max` result is used twice.
+
+**One global topological order serves every wire's chain, and that is the
+whole acyclicity argument.** The first version ordered each wire's uses on
+its own (by reachability, to put pass-capable uses first) and built a cycle
+on `a + b; a - b; a * b; a / (abs(b) + 1)`: a's chain ran Shear -> Mac and
+b's ran Mac -> fork -> Shear. Each chain was fine alone; together they
+closed a loop and the netlist deadlocked. With one order every chain link
+runs forward in it, so their union does too. Ties in that order go to
+creation order, which puts outputs last and keeps most chains possible.
+
+Back edges come last in a chain, seeded ones after those, and **a seed rides
+the first seeded edge only**: a loop's Merges chain their control through each
+other's pass-through, so the token the first one received is already in
+every later copy. Seeding each would start the loop twice (mutation-tested).
+
+### Layout
+
+`layout.js`: **blocks** (a machine with a Source docked against each
+constant input, so it folds), **columns** by longest path from the inputs
+(back edges ignored), rows by barycentre, each machine turned to whichever of
+its eight orientations shortens its wires, then **routing**: every edge is a
+two-pin net, A\* over (cell, heading) with an underground jump (2..5 cells,
+straight on after) as one move, inside PathFinder's negotiated congestion.
+On failure it retries with more space (`scales`).
+
+**The invariant that keeps belts from joining the wrong things: every cell
+across a port face is reserved** -- the pin of that port's net, or kept
+empty (a dangling output). A route may only use unreserved cells, so no
+route cell is ever adjacent across a port it was not meant for; and a belt
+only ever points at the next cell of its own path, so belts of different
+nets never join. Underground pairs are explicit `partner`s in the stamp, so
+parallel tunnels on one line cannot steal ends. Removing the kept-empty
+reservation is caught by the tests (mutation-tested).
+
+**A tunnel costs more than the belts it replaces** (`UG`). At 3.5 the router
+tunnelled down every open straight run, since a 5-cell jump was cheaper than
+6 belts: 628 underground ends over the examples. At 7 it tunnels to cross:
+90, and 15% less area. Back edges no longer widen the column gaps either
+(they route round the margins).
+
+The layout is **big but correct and legible**: compaction is deliberately
+future work (a dedicated pass, or the module library's pre-laid stamps; see
+compiler.md §8).
+
+### Checking it
+
+`tests/compiler.test.mjs`, at both ends of the pipeline:
+
+- **The netlist** against the interpreter through `tokensim.js`, with
+  random edge capacities and at capacity 1 everywhere (any deadlock shows as
+  a stall), over a 25-program corpus and **150 fuzzed programs** (random
+  straight-line code, ifs and bounded loops; 109 of them lower to runtime
+  loops).
+- **The board**: `lvs()` places the stamp on a blank `Board`, builds a real
+  `Sim`, and checks that its own segment table, direct hand-offs and gate
+  drains *are* the netlist -- every edge one run with the right source,
+  destination and seeds, no stray run or hand-off, every constant reaching
+  its port with the right value. Then `runOnBoard()` feeds the input stubs'
+  tails and takes from the output stubs' heads, as belts joined to them
+  would, and compares with the interpreter: the corpus, 12 fuzzed programs
+  and every editor example.
+- Errors with their lines, folding, the arithmetic, the stubs' geometry.
+
+Mutation-tested: the loop seed's value, the steered Route's sides, seeding
+every chained edge, chaining a node into itself (`Mac(a, a)`), the kept-empty
+port cells and the `!A && !B` rule each fail it. One rule is **defensive**:
+an input stub never faces off the stamp's west edge -- inputs sit at x = 0
+and everything they feed is east, so the router never picks west anyway.
+
 ## Saving
 
 The panel's **Board** folder saves the board **to this browser** under a
@@ -4339,6 +4502,7 @@ nothing at all -- three checks that could not fail.
 | `roms/comp-lut.txt` | a disassembly ROM for indexing's Hack… ASCII stream: the 18 comp mnemonics, 3 characters each, at address `c1 c2 c3 c4 (c5 and not c6)` (32 slots; an unused address reads `???`) |
 | `hackstore.js` | saved Hack programs and the editor's draft, in localStorage |
 | `assembler.js` | the full-screen Hack editor |
+| `compiler/` | the compiler: C-like source to a stamp of machines and belts (see "The compiler") |
 | `toast.js` | a brief message that fades by itself |
 | `vector.js` | vectors: offsets, turns, the claims overlay, laying copies, following a chain |
 | `layers.js` | layers: the table, its rules (current, visible, active), parsing, stats (counts, centres, hidden cells) |
