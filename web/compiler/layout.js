@@ -394,6 +394,25 @@ export function runLength(lay) {
   });
   return n;
 }
+// Tunnels on one line, facing the same way (rule "axis": either way), whose
+// spans overlap, ends included: pairs [i, j] of exit entry indices. Factorio
+// would pair their ends wrongly; the router forbids them (see the routing).
+export function tunnelClashes(lay, rule = "facing") {
+  const ts = [];
+  lay.entries.forEach((e, i) => {
+    if (e.type !== "under" || !e.exit) return;
+    const a = lay.entries[e.partner], h = e.dir % 2 === 0;
+    const p = h ? [a.dx, e.dx] : [a.dy, e.dy];
+    ts.push({ i, d: e.dir, line: h ? e.dy : e.dx, lo: Math.min(...p), hi: Math.max(...p) });
+  });
+  const out = [];
+  for (let x = 0; x < ts.length; x++) for (let y = x + 1; y < ts.length; y++) {
+    const a = ts[x], b = ts[y];
+    if ((rule === "axis" ? a.d % 2 !== b.d % 2 : a.d !== b.d) || a.line !== b.line || a.hi < b.lo || b.hi < a.lo) continue;
+    out.push([a.i, b.i]);
+  }
+  return out;
+}
 export const layoutScore = (lay, opts = {}) => runLength(lay) + cellWeight(opts) * lay.w * lay.h;
 
 export function layout(T, net, opts = {}) {
@@ -1061,6 +1080,31 @@ function layoutOnce(T, net0, scale, opts) {
   // --- negotiated-congestion routing ---
   const hist = new Float32Array(N);
   const occ = new Int32Array(N);
+  // Tunnels: two on one line facing the same way must not overlap, ends
+  // included. The board pairs an end with the nearest *unpaired* match and
+  // the stamp names every partner, so nested or interleaved tunnels work
+  // here -- but Factorio pairs with the nearest match, paired or not, and
+  // would join them wrongly, so the compiler keeps to that rule. A span is a
+  // resource like a cell, one layer per facing (opts.tunnelRule "axis": one
+  // per axis, so opposite-facing tunnels may not weave either), negotiated
+  // with the same present and history prices.
+  const ugLayer = (d) => (opts.tunnelRule === "axis" ? d & 1 : d);
+  const ugOcc = new Int32Array(N * 4), ugHist = new Float32Array(N * 4);
+  const spanOf = (path) => {
+    const out = [];
+    path.forEach((c, i) => {
+      if (c.kind !== "in") return;
+      const e = path[i + 1], L = ugLayer(c.dir);
+      for (let x = c.x, y = c.y; ; x += STEP[c.dir][0], y += STEP[c.dir][1]) { out.push(idx(x, y) * 4 + L); if (x === e.x && y === e.y) break; }
+    });
+    return out;
+  };
+  const ugCost = (x, y, d, j) => {
+    const L = ugLayer(d);
+    let c = 0;
+    for (let t = 0; t <= j; t++) { const u = idx(x + STEP[d][0] * t, y + STEP[d][1] * t) * 4 + L; c += (1 + ugHist[u]) * pres * ugOcc[u] * 4 + ugHist[u]; }
+    return c;
+  };
   let pres = 0.5;
   // A tunnel costs more than the belts it replaces, so the router uses one
   // to cross something, not to save belts on an open straight run.
@@ -1121,7 +1165,7 @@ function layoutOnce(T, net0, scale, opts) {
           if (!inside(ax, ay)) break;
           if (idx(ex, ey) === dI || idx(ex, ey) === sI || idx(ax, ay) === sI || !passable(ex, ey, k) || !passable(ax, ay, k)) continue;
           const ei = idx(ex, ey), ai = idx(ax, ay), ns = enc(ai, d, 1);
-          const ng = gs + cost(ei, false) + cost(ai, false) + UG + turn + extraCost(ei) + extraCost(ai);
+          const ng = gs + cost(ei, false) + cost(ai, false) + UG + turn + extraCost(ei) + extraCost(ai) + ugCost(cx, cy, d, j);
           if (ng < g[ns]) { g[ns] = ng; prev[ns] = st; how[ns] = j; heap.push(ng + hh(ax, ay), ns); }
         }
       }
@@ -1168,13 +1212,16 @@ function layoutOnce(T, net0, scale, opts) {
   for (let it = 0; it < iters; it++) {
     for (const k of order) {
       const nt = nets[k];
-      if (nt.path) for (const c of nt.path) occ[idx(c.x, c.y)]--;
+      if (nt.path) { for (const c of nt.path) occ[idx(c.x, c.y)]--; for (const u of nt.spans) ugOcc[u]--; }
       nt.path = route(k);
       if (!nt.path) { const e = new Error(`could not route edge ${JSON.stringify(nt.e.from)} -> ${JSON.stringify(nt.e.to)}`); e.routing = true; throw e; }
       for (const c of nt.path) occ[idx(c.x, c.y)]++;
+      nt.spans = spanOf(nt.path);
+      for (const u of nt.spans) ugOcc[u]++;
     }
     let over = 0;
     for (let i = 0; i < N; i++) if (occ[i] > 1) { over++; hist[i] += 1; }
+    for (let u = 0; u < ugOcc.length; u++) if (ugOcc[u] > 1) { over++; ugHist[u] += 1; }
     if (!over) { ok = true; break; }
     pres *= 1.6;
   }

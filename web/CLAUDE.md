@@ -4179,6 +4179,20 @@ nets never join. Underground pairs are explicit `partner`s in the stamp, so
 parallel tunnels on one line cannot steal ends. Removing the kept-empty
 reservation is caught by the tests (mutation-tested).
 
+**No two tunnels on one line, facing the same way, may overlap** -- nested
+or interleaved, ends included. The board pairs an end with the nearest
+*unpaired* match and the stamp names every partner, so such tunnels work
+here; Factorio pairs with the nearest match, paired or not, and would join
+them wrongly, so the compiler keeps Factorio's rule rather than leaning on
+the engine's leniency. Before the rule: 30 such pairs over 999 tunnels on
+the corpus. A tunnel's span is a routing resource like a cell -- one layer
+per facing, priced with the same present and history costs, overuse
+counted for convergence -- so the negotiation removes them. Cost: score
++1.3%, layout time +20%. Opposite-facing tunnels may still weave (Factorio
+pairs only same-facing ends); `opts.tunnelRule: "axis"` forbids that too,
+at +2.9% and +74% time. `tunnelClashes()` checks a layout, and the test
+over the whole corpus fails with the pricing removed (mutation-tested).
+
 **A tunnel costs more than the belts it replaces** (`UG`). At 3.5 the router
 tunnelled down every open straight run, since a 5-cell jump was cheaper than
 6 belts: 628 underground ends over the examples. At 7 it tunnels to cross:

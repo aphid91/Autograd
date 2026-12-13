@@ -17,7 +17,7 @@ import { parse, CompileError } from "../compiler/parse.js";
 import { lower, census } from "../compiler/lower.js";
 import { simulate } from "../compiler/tokensim.js";
 import { Interpreter } from "../compiler/interp.js";
-import { layout } from "../compiler/layout.js";
+import { layout, tunnelClashes } from "../compiler/layout.js";
 import { placeOnBoard, lvs, runOnBoard } from "../compiler/onboard.js";
 import { compile } from "../compiler/compile.js";
 import { installWebTypes } from "../webtypes.js";
@@ -322,6 +322,26 @@ test("the stubs are where the player wires to them", () => {
     assert.equal(stamp.notes.length, lay.ins.length + lay.outs.length, `${name}: one label per stub`);
   }
   assert.ok(sides.size > 2, `stubs land on more than two edges over the corpus (${[...sides]})`);
+});
+
+test("no two tunnels on one line, facing the same way, overlap", async () => {
+  // Factorio pairs an underground end with the nearest match, paired or not,
+  // so nested or interleaved tunnels on one line would join wrongly there.
+  const { EXAMPLES } = await import("../compiler/examples.js");
+  const { BENCH } = await import("../compiler/bench.js");
+  let tunnels = 0;
+  for (const p of [...EXAMPLES, ...BENCH]) {
+    const net = lower(T, parse(p.text));
+    for (const seed of [0, 1]) {
+      const lay = layout(T, net, { seed });
+      tunnels += lay.entries.filter(e => e.type === "under" && e.exit).length;
+      assert.deepEqual(tunnelClashes(lay), [], `${p.name} (seed ${seed})`);
+    }
+  }
+  assert.ok(tunnels > 500, `the corpus tunnels (${tunnels})`);
+  // The stricter rule: no weaving either way.
+  const net = lower(T, parse(BENCH.find(b => b.name.startsWith("Sorting")).text));
+  assert.deepEqual(tunnelClashes(layout(T, net, { tunnelRule: "axis" }), "axis"), []);
 });
 
 test("head-on tunnels: every entrance is fed straight along its axis", () => {
