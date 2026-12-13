@@ -21,8 +21,10 @@
 // pairs are explicit in the stamp (`partner`), so a parallel tunnel on the
 // same line cannot steal an end. lvs.js checks all of it on a real board.
 //
-// layout(T, net) -> { entries, w, h, at: Map(nodeId -> entry index),
+// layout(T, net, opts) -> { entries, w, h, at: Map(nodeId -> entry index),
 //                     pins: { ins: [{ name, x, y }], outs: [...] } }
+//   opts.headOn   every underground entrance is fed straight along its axis
+//                 (legal either way; side-loading is an aesthetic choice)
 
 import { machineInfo } from "./lower.js";
 
@@ -442,6 +444,9 @@ function layoutOnce(T, net, scale, opts) {
         }
         // An underground jump: entrance here, exit 2..5 on, then straight on.
         if (ci === sI || ci === dI) continue;
+        // Head on (opts.headOn): the belt into an entrance runs along the
+        // tunnel's own axis, never into its side.
+        if (opts.headOn && d !== a) continue;
         for (let j = 2; j <= 5; j++) {
           const ex = cx + STEP[d][0] * j, ey = cy + STEP[d][1] * j;
           const ax = ex + STEP[d][0], ay = ey + STEP[d][1];

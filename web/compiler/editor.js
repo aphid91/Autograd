@@ -11,7 +11,7 @@ import { parse, CompileError } from "./parse.js";
 import { lower, census } from "./lower.js";
 import { compile } from "./compile.js";
 import { EXAMPLES } from "./examples.js";
-import { listPrograms, getProgram, putProgram, deleteProgram, getDraft, putDraft } from "./store.js";
+import { listPrograms, getProgram, putProgram, deleteProgram, getDraft, putDraft, getOptions, putOptions } from "./store.js";
 import { toast } from "../toast.js";
 
 let root = null, ui = null, state = null, T = null, onCloseCb = null, onCompileCb = null;
@@ -71,6 +71,7 @@ function build() {
     <div class="asm-bar">
       <select class="asm-list cc-examples" aria-label="Examples"></select>
       <button type="button" class="b asm-btn" data-act="view">Netlist</button>
+      <label class="asm-check"><input type="checkbox" class="cc-headon"> head-on tunnels</label>
       <span class="asm-spacer"></span>
       <button type="button" class="b asm-btn cc-compile" data-act="compile">Compile</button>
     </div>
@@ -91,7 +92,10 @@ function build() {
     name: q(".asm-name"), list: q(".asm-list"), text: q(".asm-text"), hl: q(".asm-hl"),
     gutter: q(".asm-gutter-in"), edit: q(".asm-edit"), bin: q(".asm-bin"), status: q(".asm-status"),
     viewBtn: q('[data-act="view"]'), saveBtn: q(".asm-save"), examples: q(".cc-examples"),
+    headOn: q(".cc-headon"),
   };
+  ui.headOn.checked = !!getOptions().headOn;
+  ui.headOn.addEventListener("change", () => putOptions({ ...getOptions(), headOn: ui.headOn.checked }));
   ui.examples.replaceChildren(...[{ name: "Examples…" }, ...EXAMPLES].map((ex, i) => {
     const o = document.createElement("option");
     o.value = String(i - 1);
@@ -190,7 +194,7 @@ const ACTIONS = {
   },
   compile() {
     let out;
-    try { out = compile(T, state.text); } catch (e) {
+    try { out = compile(T, state.text, { layout: { headOn: !!getOptions().headOn } }); } catch (e) {
       if (e instanceof CompileError) { toast(`Line ${e.line}: ${e.msg}`); if (e.line) gotoLine(e.line); }
       else toast(`Could not lay it out: ${e.message}`);
       return;

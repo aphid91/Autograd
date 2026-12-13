@@ -285,3 +285,25 @@ test("the stubs are where the player wires to them", () => {
     assert.equal(stamp.notes.length, lay.ins.length + lay.outs.length, `${name}: one label per stub`);
   }
 });
+
+test("head-on tunnels: every entrance is fed straight along its axis", () => {
+  const STEP = [[1, 0], [0, 1], [-1, 0], [0, -1]];
+  let entrances = 0, sideFed = 0;
+  for (const [name, src] of Object.entries(CORPUS)) {
+    for (const headOn of [false, true]) {
+      const prog = parse(src), net = lower(T, prog);
+      const lay = layout(T, net, { headOn });
+      assert.deepEqual(lvs(T, net, lay, placeOnBoard(T, lay)), [], `${name} (head on: ${headOn})`);
+      const at = new Map(lay.entries.map(e => [`${e.dx},${e.dy}`, e]));
+      for (const e of lay.entries) {
+        if (e.type !== "under" || e.exit) continue;
+        const b = at.get(`${e.dx - STEP[e.dir][0]},${e.dy - STEP[e.dir][1]}`);
+        const straight = b && (b.type === "belt" || (b.type === "under" && b.exit)) && b.dir === e.dir;
+        if (headOn) { entrances++; assert.ok(straight, `${name}: an entrance at ${e.dx},${e.dy} is side-fed`); }
+        else if (!straight) sideFed++;
+      }
+    }
+  }
+  assert.ok(entrances > 10, `only ${entrances} entrances: the check is vacuous`);
+  assert.ok(sideFed > 0, "without the option nothing was side-fed, so the option was never tested");
+});

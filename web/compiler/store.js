@@ -47,3 +47,15 @@ export function getDraft() {
 export function putDraft(d) {
   try { localStorage.setItem(DRAFT_KEY, JSON.stringify(d)); } catch { /* not persisted */ }
 }
+
+// The editor's options (head-on tunnels, the cost weights): a plain object.
+const OPTS_KEY = "gates.web.cc.opts.v1";
+export function getOptions() {
+  try {
+    const v = JSON.parse(localStorage.getItem(OPTS_KEY) || "{}");
+    return v && typeof v === "object" ? v : {};
+  } catch { return {}; }
+}
+export function putOptions(o) {
+  try { localStorage.setItem(OPTS_KEY, JSON.stringify(o)); } catch { /* not persisted */ }
+}
