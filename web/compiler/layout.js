@@ -556,9 +556,10 @@ function layoutOnce(T, net, scale, opts) {
     let pending = null;
     nt.path.forEach((c, i) => {
       const seed = i < nt.e.seeds.length ? nt.e.seeds[i] : null;
-      if (c.kind === "belt") entries.push({ type: "belt", dx: c.x, dy: c.y, dir: c.dir, flip: false, exit: false, partner: null, emit: null, seed });
-      else if (c.kind === "in") { pending = entries.length; entries.push({ type: "under", dx: c.x, dy: c.y, dir: c.dir, flip: false, exit: false, partner: null, emit: null, seed: null }); }
-      else { entries[pending].partner = entries.length; entries.push({ type: "under", dx: c.x, dy: c.y, dir: c.dir, flip: false, exit: true, partner: pending, emit: null, seed: null }); }
+      const edge = nt.e;
+      if (c.kind === "belt") entries.push({ type: "belt", dx: c.x, dy: c.y, dir: c.dir, flip: false, exit: false, partner: null, emit: null, seed, edge });
+      else if (c.kind === "in") { pending = entries.length; entries.push({ type: "under", dx: c.x, dy: c.y, dir: c.dir, flip: false, exit: false, partner: null, emit: null, seed: null, edge }); }
+      else { entries[pending].partner = entries.length; entries.push({ type: "under", dx: c.x, dy: c.y, dir: c.dir, flip: false, exit: true, partner: pending, emit: null, seed: null, edge }); }
     });
     if (nt.e.seeds.length > nt.path.filter(c => c.kind === "belt").length) throw new Error("internal: more seeds than belts");
   }

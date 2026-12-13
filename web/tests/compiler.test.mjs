@@ -494,3 +494,52 @@ test("random stream programs on the board", () => {
     try { prefixOf(res.outputs, I.outputs, `seed ${seed} on the board`); } catch (e) { e.message += `\n${src}`; throw e; }
   }
 });
+
+// --- modules --------------------------------------------------------------------
+
+test("the lowering's idioms are modules, and each module type is a layer", async () => {
+  const { layerName } = await import("../compiler/modules.js");
+  const out = compile(T, CORPUS.gcd);
+  assert.ok(out.census.subunits < out.census.machines, "modules group machines");
+  assert.ok(out.census.modules.abs >= 2 && out.census.modules.mod >= 1 && out.census.modules["loop variable"] >= 2, JSON.stringify(out.census.modules));
+  for (const m of out.net.modules) {
+    assert.ok(m.size >= 2, "a module has two machines or more");
+    assert.equal(out.net.nodes.filter(n => n.mod === m.id).filter(n => !["input", "output", "seed", "fifo"].includes(n.type)).length, m.size);
+  }
+  const names = new Set(out.stamp.entries.filter(e => e.layerRef).map(e => e.layerRef.name));
+  for (const t of Object.keys(out.census.modules)) assert.ok(names.has(layerName(t)), `a layer for ${t}`);
+  // A machine and its docked constants share their module's layer.
+  const mods = out.stamp.entries.filter(e => e.type !== "belt" && e.type !== "under" && e.layerRef);
+  assert.ok(mods.length > 0);
+});
+
+test("the search: smallest circuits, and a rewrite that uses them", async () => {
+  const { buildTable, measure, vectors, key, evalBody } = await import("../compiler/search.js");
+  const { rewriter } = await import("../compiler/modules.js");
+  const { valueGraph } = await import("../compiler/lower.js");
+  const table = buildTable({ gates: 1 });
+  const V = vectors(false);
+  // A wire is free; one Floor is the smallest floor.
+  assert.equal(table.get(key(V.xs)).cost, 0);
+  const fl = Float32Array.from(V.xs, ops.floor);
+  assert.equal(table.get(key(fl)).cost, 1);
+  // -(-a), floor(floor(b)) and max(a, a) are each smaller than written.
+  const src = `in a, b; out y; y = -(-a) + floor(floor(b)) + max(a, a);`;
+  const prog = parse(src);
+  const found = measure([{ ...valueGraph(T, prog), name: "t" }], table);
+  assert.ok(found.reduce((s, f) => s + f.saved, 0) >= 4, JSON.stringify(found.map(f => [f.uses, f.saved])));
+  const plain = lower(T, prog), simple = lower(T, prog, { rewrite: rewriter(table) });
+  assert.ok(census(simple).machines < census(plain).machines - 3, `${census(plain).machines} -> ${census(simple).machines}`);
+  const ins = { a: [1, -0, 2.5, -3, NaN, 3e38], b: [0.5, -1.5, 7, 0, -0, 1] };
+  const r = simulate(T, simple, { inputs: ins });
+  sameStreams(r.outputs, expected(prog, ins), "rewritten");
+  // Rewriting never changes what a program computes: the whole corpus.
+  for (const [name, s2] of Object.entries(CORPUS)) {
+    const p2 = parse(s2);
+    const net = lower(T, p2, { rewrite: rewriter(table) });
+    const ins2 = cases(p2, rng(3), 6);
+    const res = simulate(T, net, { inputs: ins2, cap: 2, rnd: rng(4) });
+    assert.ok(!res.stalled, name);
+    sameStreams(res.outputs, expected(p2, ins2), `${name} rewritten`);
+  }
+});

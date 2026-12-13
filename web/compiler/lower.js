@@ -160,10 +160,30 @@ export class Lowerer {
     this.fxE = new Map();     // the current region's effects, per stream
     this.fxR = new Map();
     this.readSites = [];      // every read's relay, to drain any whose value goes unused
+    // Module instances: what each machine is part of (see modules.js). The
+    // lowering's own idioms are the first modules -- every machine made
+    // inside group() belongs to that instance; an instance left with one
+    // machine is not one.
+    this.instances = [];
+    this.inst = null;
+  }
+
+  group(type, fn) {
+    if (this.inst) return fn();       // the outermost idiom names it
+    const inst = { id: this.instances.length, type };
+    this.instances.push(inst);
+    this.inst = inst;
+    try { return fn(); } finally { this.inst = null; }
+  }
+  newInstance(type) {
+    const inst = { id: this.instances.length, type };
+    this.instances.push(inst);
+    return inst;
   }
 
   node(type, nIn, nOut, extra = {}) {
     const n = { id: this.nodes.length, type, ins: new Array(nIn).fill(null), nOut, ...extra };
+    if (this.inst && n.mod === undefined) n.mod = this.inst.id;
     this.nodes.push(n);
     return n;
   }
@@ -197,13 +217,13 @@ export class Lowerer {
   }
   neg(a) { return isWire(a) ? this.out(this.gate("mac", [a, -1, -0], "neg"), 2) : ops.neg(a); }
   recip(a) { return isWire(a) ? this.out(this.gate("recip", [a], "1/x"), 0) : ops.recip(a); }
-  div(a, b) { return this.mul(a, this.recip(b)); }
+  div(a, b) { return this.group("divide", () => this.mul(a, this.recip(b))); }
   // Max keeps its operand order: max(-0, +0) and max(+0, -0) differ.
   max(a, b) { return (!isWire(a) && !isWire(b)) ? ops.max(a, b) : this.out(this.gate("max", [a, b], "max"), 0); }
-  min(a, b) { return this.neg(this.max(this.neg(a), this.neg(b))); }
-  abs(a) { return this.max(a, this.neg(a)); }
+  min(a, b) { return this.group("min", () => this.neg(this.max(this.neg(a), this.neg(b)))); }
+  abs(a) { return this.group("abs", () => this.max(a, this.neg(a))); }
   floor(a) { return isWire(a) ? this.out(this.gate("floor", [a], "floor"), 0) : ops.floor(a); }
-  mod(a, b) { return this.sub(a, this.mul(b, this.floor(this.div(a, b)))); }
+  mod(a, b) { return this.group("mod", () => this.sub(a, this.mul(b, this.floor(this.div(a, b))))); }
 
   // --- conditions: { s, n } = "s > 0", negated when n --------------------------
   truth(c) { return c.n ? !(c.s > 0) : c.s > 0; }
@@ -213,8 +233,8 @@ export class Lowerer {
       case "<": return { s: this.sub(b, a), n: false };
       case ">=": return { s: this.sub(b, a), n: true };
       case "<=": return { s: this.sub(a, b), n: true };
-      case "==": return { s: this.abs(this.sub(a, b)), n: true };
-      case "!=": return { s: this.abs(this.sub(a, b)), n: false };
+      case "==": return this.group("equals", () => ({ s: this.abs(this.sub(a, b)), n: true }));
+      case "!=": return this.group("equals", () => ({ s: this.abs(this.sub(a, b)), n: false }));
     }
     throw new Error(op);
   }
@@ -224,13 +244,15 @@ export class Lowerer {
     if (!isWire(c.s)) return this.truth(c) ? 1 : 0;
     return this.out(this.gate("swap", [c.s, 1, 0], "not"), 1);
   }
-  and(a, b) {
+  and(a, b) { return this.group("and", () => this.and0(a, b)); }
+  and0(a, b) {
     if (!isWire(a.s)) return this.truth(a) ? b : a;
     if (!isWire(b.s)) return this.truth(b) ? a : b;
     if (a.n && b.n) return { s: this.max(a.s, b.s), n: true };    // !A && !B == !(A || B)
     return { s: this.min(this.positive(a), this.positive(b)), n: false };
   }
-  or(a, b) {
+  or(a, b) { return this.group("or", () => this.or0(a, b)); }
+  or0(a, b) {
     if (!isWire(a.s)) return this.truth(a) ? a : b;
     if (!isWire(b.s)) return this.truth(b) ? b : a;
     if (a.n && b.n) return { s: this.min(a.s, b.s), n: true };    // !A || !B == !(A && B)
@@ -447,7 +469,8 @@ export class Lowerer {
     m.ins[1] = { c: ops.NEG_HUGE };
     return this.out(m, 1);
   }
-  serialize(ws) {
+  serialize(ws) { return this.group("in turn", () => this.serialize0(ws)); }
+  serialize0(ws) {
     let acc = ws[ws.length - 1];
     for (let i = ws.length - 2; i >= 0; i--) {
       const rest = ws.length - 1 - i;
@@ -458,7 +481,8 @@ export class Lowerer {
     }
     return acc;
   }
-  deserialize(rs) {
+  deserialize(rs) { return rs.length === 1 ? rs[0] : this.group("in turn", () => this.deserialize0(rs)); }
+  deserialize0(rs) {
     if (rs.length === 1) return rs[0];
     const port = this.relay();
     let src = this.out(port, 0);
@@ -496,6 +520,9 @@ export class Lowerer {
     if (isEmpty(A)) return B;
     if (isEmpty(B)) return A;
     A = this.toDyn(kind, A); B = this.toDyn(kind, B);
+    return this.group("sequence order", () => this.seqX0(kind, A, B));
+  }
+  seqX0(kind, A, B) {
     // B's lanes are only taken after A's, and B's markers and data may well
     // depend on A's (a read whose value bounds a later loop): edges back in
     // program time, so marked as such for the ordering passes.
@@ -513,6 +540,11 @@ export class Lowerer {
   // fetched from c at each execution's start and held while its markers
   // are D.
   ifX(kind, c, A, B) {
+    if (!isWire(c.s) || (!A.dyn && !B.dyn && A.pat.length === B.pat.length) || (isEmpty(A) && isEmpty(B))) return this.ifX0(kind, c, A, B);
+    A = this.toDyn(kind, A); B = this.toDyn(kind, B);
+    return this.group("branch order", () => this.ifX0(kind, c, A, B));
+  }
+  ifX0(kind, c, A, B) {
     if (!isWire(c.s)) return this.truth(c) ? A : B;
     if (!A.dyn && !B.dyn && A.pat.length === B.pat.length) {
       if (kind === "E") return { pat: A.pat.map((w, i) => this.join(c, w, B.pat[i], "emit")) };
@@ -542,7 +574,11 @@ export class Lowerer {
   // event is dropped, except the exit's.
   loopX(kind, p, H, Body) {
     if (isEmpty(H) && isEmpty(Body)) return EMPTY();
+    // The body's and header's own gadgets are built first, outside the group.
     const ev = this.toDyn(kind, this.seqX(kind, H, this.ifX(kind, p, Body, EMPTY())));
+    return this.group("loop order", () => this.loopX0(kind, p, ev));
+  }
+  loopX0(kind, p, ev) {
     const pF = !isWire(p.s) ? (this.truth(p) ? -1 : 1)
       : this.out(this.gate("swap", p.n ? [p.s, -1, 1] : [p.s, 1, -1], "exit?"), 1);
     // The exit test is taken only at the E closing an event, after the
@@ -632,8 +668,11 @@ export class Lowerer {
     const reads = new Set([...stmtReads(bodyStmt), ...exprReads(cond)]);
     const L = outer.filter(n => n === GO || assigned.has(n) || (reads.has(n) && isWire(env.vars.get(n)))).sort();
     const merges = new Map(), inside = env.clone();
+    const varInst = new Map();
     for (const name of L) {
-      const m = this.node("merge", 3, 2, { label: `loop ${name}` });
+      const inst = this.newInstance(name === GO ? "loop go" : "loop variable");
+      varInst.set(name, inst);
+      const m = this.node("merge", 3, 2, { label: `loop ${name}`, mod: inst.id });
       merges.set(name, m);
       inside.vars.set(name, this.out(m, 0));
     }
@@ -645,6 +684,7 @@ export class Lowerer {
     if (!forever) {
       for (const name of L) {
         const r = this.gate("route", [inside.vars.get(name), c.s], `loop ${name}`);
+        r.mod = varInst.get(name).id;
         body.vars.set(name, this.out(r, c.n ? 0 : 1));
         exits.set(name, this.out(r, c.n ? 1 : 0));
       }
@@ -726,6 +766,7 @@ function finalize(L, io) {
     n.ins.forEach((sl, i) => { if (sl && sl.w) n.ins[i] = { ...sl, w: resolve(sl.w) }; });
   }
   const roots = [...io.outputs, ...io.drains].map(n => n.id);
+  L.roots = roots;          // what a later pass (a rewrite) re-walks from
   for (;;) {
     const live = new Set(), stack = [...roots];
     while (stack.length) {
@@ -831,7 +872,7 @@ function fanout(L, live, order) {
       if (!s || !s.w) return;
       const k = key(s.w);
       if (!uses.has(k)) uses.set(k, []);
-      uses.get(k).push({ node: id, ch, back: !!s.back, seeds: s.seeds || null });
+      uses.get(k).push({ node: id, ch, back: !!s.back, loop: s.back === "loop", seeds: s.seeds || null });
     });
   }
   const used = (w) => uses.has(key(w));
@@ -861,13 +902,16 @@ function fanout(L, live, order) {
         const pch = cinfo?.pass[u.ch];
         const nextNode = list[i + 1].node;
         // Every later copy will come through this machine, so none of their
-        // machines may lead back to it.
-        const later = list.slice(i + 1).map(v => v.node);
+        // machines may lead back to it -- except across an iteration: a
+        // loop's entry Merge takes its control for the NEXT iteration.
+        const later = list.slice(i + 1).filter(v => !v.loop).map(v => v.node);
         if (pch !== undefined && !used({ n: u.node, ch: pch }) && nextNode !== u.node && !later.some(v => v === u.node || reaches(v, u.node))) {
           pool.push({ w: { n: u.node, ch: pch }, carried: src.carried || !!u.seeds });
           for (const v of later) succ.get(u.node).add(v);
         } else {
           const fk = L.gate("max", [null, ops.NEG_HUGE], "fork");
+          // A copy made inside one module belongs to it.
+          if (L.nodes[src.w.n].mod !== undefined && L.nodes[src.w.n].mod === cons.mod) fk.mod = cons.mod;
           forks.push(fk.id);
           edges.push({ from: [src.w.n, src.w.ch], to: [fk.id, 0], seeds: [], back: false });
           pool.push({ w: { n: fk.id, ch: 1 }, carried: src.carried });
@@ -881,15 +925,48 @@ function fanout(L, live, order) {
   return { edges, forks };
 }
 
-export function lower(T, prog) {
+// The value graph before copies are made: the Lowerer and its live set.
+// Each value may have many uses here, which is what pattern matching wants.
+export function liveFrom(L) {
+  const live = new Set(), stack = [...L.roots];
+  while (stack.length) {
+    const id = stack.pop();
+    if (live.has(id)) continue;
+    live.add(id);
+    for (const sl of L.nodes[id].ins) if (sl && sl.w) stack.push(sl.w.n);
+  }
+  return live;
+}
+
+export function valueGraph(T, prog) {
   const L = new Lowerer(T, prog);
   const io = L.program();
   const live = finalize(L, io);
+  return { L, io, live };
+}
+
+export function lower(T, prog, opts = {}) {
+  const { L, io, live: live0 } = valueGraph(T, prog);
+  let live = live0;
+  if (opts.rewrite) live = opts.rewrite(L, io, live);
   const order = topoOrder(L, live);
   const { edges, forks } = fanout(L, live, order);
   // Renumber densely, in creation order.
   const keep = [...live, ...forks].sort((a, b) => a - b);
   const id = new Map(keep.map((old, i) => [old, i]));
+  // Modules: the instances left with two machines or more.
+  const members = new Map();
+  for (const old of keep) {
+    const m = L.nodes[old].mod;
+    if (m !== undefined && L.M.has(L.nodes[old].type)) members.set(m, (members.get(m) || 0) + 1);
+  }
+  const modId = new Map();
+  const modules = [];
+  for (const [m, n] of [...members].sort((a, b) => a[0] - b[0])) {
+    if (n < 2) continue;
+    modId.set(m, modules.length);
+    modules.push({ id: modules.length, type: L.instances[m].type, size: n });
+  }
   const nodes = keep.map(old => {
     const n = L.nodes[old];
     const consts = {};
@@ -899,6 +976,7 @@ export function lower(T, prog) {
     if (n.label) o.label = n.label;
     if (n.emit !== undefined) o.emit = n.emit;
     if (n.cap !== undefined) o.cap = n.cap;
+    if (modId.has(n.mod)) o.mod = modId.get(n.mod);
     return o;
   });
   return {
@@ -906,6 +984,7 @@ export function lower(T, prog) {
     edges: edges.map(e => ({ from: [id.get(e.from[0]), e.from[1]], to: [id.get(e.to[0]), e.to[1]], seeds: e.seeds, ...(e.back ? { back: true } : {}) })),
     ins: io.inputs.map(n => id.get(n.id)),
     outs: io.outputs.map(n => id.get(n.id)),
+    modules,
   };
 }
 
@@ -918,5 +997,10 @@ export function census(net) {
     by[n.type] = (by[n.type] || 0) + 1;
   }
   const consts = net.nodes.reduce((s, n) => s + Object.keys(n.consts).length, 0);
-  return { machines: Object.values(by).reduce((a, b) => a + b, 0), by, consts };
+  const machines = Object.values(by).reduce((a, b) => a + b, 0);
+  // Subunits: each module counts once, each machine outside one once.
+  const inMods = net.nodes.filter(n => n.mod !== undefined).length;
+  const mods = {};
+  for (const m of net.modules || []) mods[m.type] = (mods[m.type] || 0) + 1;
+  return { machines, by, consts, subunits: (net.modules || []).length + machines - inMods, modules: mods };
 }

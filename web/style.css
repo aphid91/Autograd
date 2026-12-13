@@ -870,6 +870,8 @@ html, body {
 .cc-compile { color: var(--accent); border-color: var(--accent); }
 .cc-compile:disabled { opacity: 0.45; }
 .cc-examples { flex: 1; min-width: 0; }
+.asm-row.cc-row { white-space: normal; cursor: default; }
+.asm-row.cc-row .asm-word { flex: none; min-width: 12ch; }
 .asm-spacer { flex: 1; }
 .asm-name, .asm-list {
   flex: 1; min-width: 0; height: calc(32 * var(--u)); box-sizing: border-box;

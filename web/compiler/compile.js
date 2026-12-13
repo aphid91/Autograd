@@ -15,6 +15,7 @@ import { parse } from "./parse.js";
 import { lower, census } from "./lower.js";
 import { layout } from "./layout.js";
 import { makeStamp } from "../stamp.js";
+import { layerName, layerColour } from "./modules.js";
 
 const LABEL_SIZE = 0;                      // notes.js TEXT_SIZES[0]: 0.5 cells
 const IN_COLOUR = 3, OUT_COLOUR = 2;       // notes.js PALETTE: cyan, green
@@ -27,9 +28,21 @@ function label(text, x, y, colour, right) {
 
 export function compile(T, source, opts = {}) {
   const prog = parse(source);
-  const net = lower(T, prog);
+  const net = lower(T, prog, opts.lower);
   const lay = layout(T, net, opts.layout);
-  const entries = lay.entries.map(({ node, constFor, ...e }) => e);
+  // Each module type on a layer of its own name: a machine (and the
+  // constants docked on it) by its module, a belt when both its ends are in
+  // the same one. Everything else goes on whatever layer is current.
+  const modOf = new Map(net.nodes.filter(n => n.mod !== undefined).map(n => [n.id, n.mod]));
+  const ref = (m) => (m === undefined ? undefined : { name: layerName(net.modules[m].type), colour: layerColour(net.modules[m].type) });
+  const entries = lay.entries.map(({ node, constFor, edge, ...e }) => {
+    let m;
+    if (node !== undefined) m = modOf.get(node);
+    else if (constFor) m = modOf.get(constFor[0]);
+    else if (edge && modOf.get(edge.from[0]) !== undefined && modOf.get(edge.from[0]) === modOf.get(edge.to[0])) m = modOf.get(edge.from[0]);
+    const layerRef = opts.layers === false ? undefined : ref(m);
+    return layerRef ? { ...e, layerRef } : e;
+  });
   const notes = [
     ...lay.pins.ins.map(p => label(p.name, p.x, p.y, IN_COLOUR, false)),
     ...lay.pins.outs.map(p => label(p.name, p.x, p.y, OUT_COLOUR, true)),

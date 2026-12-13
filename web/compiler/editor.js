@@ -8,13 +8,17 @@
 // draft on every keystroke.
 
 import { parse, CompileError } from "./parse.js";
-import { lower, census } from "./lower.js";
+import { lower, census, valueGraph } from "./lower.js";
+import { buildTable, measure } from "./search.js";
+import { IDIOMS, DEFAULT_WEIGHTS, rewriter } from "./modules.js";
 import { compile } from "./compile.js";
 import { EXAMPLES } from "./examples.js";
 import { listPrograms, getProgram, putProgram, deleteProgram, getDraft, putDraft, getOptions, putOptions } from "./store.js";
 import { toast } from "../toast.js";
 
 let root = null, ui = null, state = null, T = null, onCloseCb = null, onCompileCb = null;
+let TABLE = null;            // search.js's table of smallest circuits, built on first need
+let REPORT = null;           // the last corpus measurement, for the Modules view
 
 const esc = (s) => s.replace(/[&<>]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]));
 const span = (cls, s) => (s ? `<span class="${cls}">${esc(s)}</span>` : "");
@@ -95,6 +99,7 @@ function build() {
     headOn: q(".cc-headon"),
   };
   ui.headOn.checked = !!getOptions().headOn;
+  wireModulesView();
   ui.headOn.addEventListener("change", () => putOptions({ ...getOptions(), headOn: ui.headOn.checked }));
   ui.examples.replaceChildren(...[{ name: "Examples…" }, ...EXAMPLES].map((ex, i) => {
     const o = document.createElement("option");
@@ -189,12 +194,14 @@ const ACTIONS = {
     setText("in a;\nout y;\n\ny = a;\n", "", null);
   },
   view() {
-    state.view = state.view === "code" ? "net" : "code";
+    state.view = { code: "net", net: "mods", mods: "code" }[state.view] || "code";
     update();
   },
   compile() {
     let out;
-    try { out = compile(T, state.text, { layout: { headOn: !!getOptions().headOn } }); } catch (e) {
+    const o = getOptions();
+    if (o.simplify && !TABLE) { toast("Building the search's table first (a few seconds)..."); setTimeout(() => { table(); ACTIONS.compile(); }, 50); return; }
+    try { out = compile(T, state.text, compileOptions()); } catch (e) {
       if (e instanceof CompileError) { toast(`Line ${e.line}: ${e.msg}`); if (e.line) gotoLine(e.line); }
       else toast(`Could not lay it out: ${e.message}`);
       return;
@@ -204,6 +211,37 @@ const ACTIONS = {
     onCompileCb?.({ stamp: out.stamp, name, census: out.census, w: out.lay.w, h: out.lay.h });
   },
 };
+
+function weights() { return { ...DEFAULT_WEIGHTS, ...(getOptions().weights || {}) }; }
+function table() { if (!TABLE) TABLE = buildTable({ gates: 2 }); return TABLE; }
+function compileOptions() {
+  const o = getOptions();
+  return {
+    layout: { headOn: !!o.headOn, weights: weights() },
+    lower: o.simplify && TABLE ? { rewrite: rewriter(TABLE, weights()) } : {},
+  };
+}
+
+// Measure the corpus: the examples and every saved program, against the
+// search's table -- where a piece of one computes, bit for bit, what a
+// smaller circuit does -- and how often each of the compiler's own modules
+// is used.
+function measureCorpus() {
+  const progs = [...EXAMPLES.map(e => ({ name: e.name, text: e.text })),
+    ...listPrograms().map(p => ({ name: p.name, text: getProgram(p.name) }))];
+  const graphs = [], idioms = {};
+  let machines = 0, subunits = 0, failed = 0;
+  for (const p of progs) {
+    try {
+      const prog = parse(p.text);
+      graphs.push({ ...valueGraph(T, prog), name: p.name });
+      const c = census(lower(T, prog));
+      machines += c.machines; subunits += c.subunits;
+      for (const [k, n] of Object.entries(c.modules)) idioms[k] = (idioms[k] || 0) + n;
+    } catch { failed++; }
+  }
+  REPORT = { programs: progs.length - failed, failed, machines, subunits, idioms, found: measure(graphs, table()), at: Date.now() };
+}
 
 function gotoLine(line) {
   if (state.view !== "code") { state.view = "code"; update(); }
@@ -283,6 +321,60 @@ function netlistText(net) {
   return rows.join("");
 }
 
+// --- the Modules view: this program's parts, the dials, the corpus --------
+
+const fmtC = (v) => (v === -3.4028234663852886e38 ? "-inf" : Object.is(v, -0) ? "-0" : String(v));
+function circuit(b) {
+  if (!Array.isArray(b.out)) return b.out;
+  return b.body.map((g, i) => `g${i} = ${g.type}(${g.ins.map(x => (Array.isArray(x) ? `g${x[1]}.${x[2]}` : fmtC(x))).join(", ")})`).join("; ") + `  -> g${b.out[0]}.${b.out[1]}`;
+}
+
+function modulesView(net) {
+  const o = getOptions(), w = weights();
+  const row = (k, v) => `<div class="asm-row cc-row"><span class="asm-word">${esc(k)}</span><span class="asm-src">${v}</span></div>`;
+  const out = [];
+  if (net) {
+    const c = census(net);
+    out.push(`<div class="asm-bin-msg">This program: ${c.machines} machines in ${c.subunits} subunits (each module counts once, each machine outside one once). On the board each module type is a layer of its own name.</div>`);
+    const types = Object.entries(c.modules).sort((a, b) => b[1] - a[1]);
+    for (const [k, n] of types) row && out.push(row(`${n} × ${k}`, esc(IDIOMS[k] || "")));
+    if (!types.length) out.push(`<div class="asm-bin-msg">No module here has two machines or more.</div>`);
+  } else out.push(`<div class="asm-bin-msg">Fix the error to see its modules.</div>`);
+  out.push(`<div class="asm-bin-msg"><b>Weights</b> -- what the compiler minimises:
+    <label class="asm-check">subunits <input type="range" min="0" max="4" step="0.25" data-w="subunits" value="${w.subunits}"> ${w.subunits}</label>
+    <label class="asm-check">machines <input type="range" min="0" max="4" step="0.25" data-w="machines" value="${w.machines}"> ${w.machines}</label>
+    <label class="asm-check">area <input type="range" min="0" max="0.2" step="0.01" data-w="area" value="${w.area}"> ${w.area}</label>
+    <label class="asm-check"><input type="checkbox" data-o="simplify" ${o.simplify ? "checked" : ""}> use the search's smaller circuits when compiling</label></div>`);
+  out.push(`<div class="asm-bin-msg"><button type="button" class="b asm-btn" data-act2="measure">${REPORT ? "Re-measure" : "Measure"} the corpus</button> -- the examples and your saved programs, against every circuit of one or two machines (the search builds its table the first time: a few seconds).</div>`);
+  if (REPORT) {
+    const r = REPORT;
+    out.push(`<div class="asm-bin-msg">${r.programs} programs${r.failed ? ` (${r.failed} did not compile)` : ""}: ${r.machines} machines in ${r.subunits} subunits.</div>`);
+    for (const [k, n] of Object.entries(r.idioms).sort((a, b) => b[1] - a[1])) out.push(row(`${n} × ${k}`, "used across the corpus"));
+    if (!r.found.length) out.push(`<div class="asm-bin-msg">No piece of the corpus computes, bit for bit, what a smaller circuit of one or two machines does: the compiler's idioms are already the smallest for their functions.</div>`);
+    for (const f of r.found.slice(0, 30)) out.push(row(`${f.uses} place${f.uses === 1 ? "" : "s"}, −${f.saved} machines`, `${esc(circuit(f.best))} · in ${esc([...f.programs].slice(0, 3).join(", "))}`));
+  }
+  return out.join("");
+}
+
+function wireModulesView() {
+  ui.bin.addEventListener("input", (e) => {
+    const k = e.target.dataset?.w;
+    if (!k) return;
+    const o = getOptions();
+    putOptions({ ...o, weights: { ...weights(), [k]: Number(e.target.value) } });
+    e.target.nextSibling.textContent = ` ${e.target.value}`;
+  });
+  ui.bin.addEventListener("change", (e) => {
+    if (e.target.dataset?.o === "simplify") { putOptions({ ...getOptions(), simplify: e.target.checked }); update(); }
+  });
+  ui.bin.addEventListener("click", (e) => {
+    if (e.target.dataset?.act2 !== "measure") return;
+    e.target.textContent = "Measuring...";
+    e.target.disabled = true;
+    setTimeout(() => { measureCorpus(); update(); }, 30);
+  });
+}
+
 function update() {
   let net = null, err = null, mode = "";
   try { const prog = parse(state.text); mode = prog.mode; net = lower(T, prog); } catch (e) {
@@ -305,10 +397,11 @@ function update() {
       (dirty() ? " · unsaved" : state.loadedName ? " · saved" : "");
   }
   ui.saveBtn.dataset.dirty = String(dirty());
-  const netView = state.view === "net";
-  ui.edit.hidden = netView;
-  ui.bin.hidden = !netView;
-  ui.viewBtn.textContent = netView ? "Code" : "Netlist";
-  if (netView) ui.bin.innerHTML = net ? netlistText(net) : `<div class="asm-bin-msg">Fix the error to see the netlist.</div>`;
+  const other = state.view !== "code";
+  ui.edit.hidden = other;
+  ui.bin.hidden = !other;
+  ui.viewBtn.textContent = { code: "Netlist", net: "Modules", mods: "Code" }[state.view];
+  if (state.view === "net") ui.bin.innerHTML = net ? netlistText(net) : `<div class="asm-bin-msg">Fix the error to see the netlist.</div>`;
+  if (state.view === "mods") ui.bin.innerHTML = modulesView(net);
   root.querySelector(".cc-compile").disabled = !!err;
 }
