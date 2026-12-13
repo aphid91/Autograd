@@ -12,6 +12,7 @@ import { lower, census, valueGraph } from "./lower.js";
 import { buildTable, measure } from "./search.js";
 import { IDIOMS, DEFAULT_WEIGHTS, rewriter } from "./modules.js";
 import { compile } from "./compile.js";
+import { EFFORTS, DOMAINS } from "./effort.js";
 import { EXAMPLES } from "./examples.js";
 import { listPrograms, getProgram, putProgram, deleteProgram, getDraft, putDraft, getOptions, putOptions } from "./store.js";
 import { toast } from "../toast.js";
@@ -42,6 +43,7 @@ export function openCompiler(types, { onClose, onCompile } = {}) {
 }
 
 function close() {
+  if (ccJob) { ccJob = null; ccWorker?.terminate(); ccWorker = null; setCompiling(null); }
   root.dataset.open = "false";
   ui.text.blur();
   ui.name.blur();
@@ -79,6 +81,10 @@ function build() {
       <span class="asm-spacer"></span>
       <button type="button" class="b asm-btn cc-compile" data-act="compile">Compile</button>
     </div>
+    <div class="asm-bar">
+      <select class="asm-list cc-domain" aria-label="Values"></select>
+      <select class="asm-list cc-effort" aria-label="Effort"></select>
+    </div>
     <div class="asm-body">
       <div class="asm-edit">
         <div class="asm-gutter"><div class="asm-gutter-in"></div></div>
@@ -96,8 +102,18 @@ function build() {
     name: q(".asm-name"), list: q(".asm-list"), text: q(".asm-text"), hl: q(".asm-hl"),
     gutter: q(".asm-gutter-in"), edit: q(".asm-edit"), bin: q(".asm-bin"), status: q(".asm-status"),
     viewBtn: q('[data-act="view"]'), saveBtn: q(".asm-save"), examples: q(".cc-examples"),
-    headOn: q(".cc-headon"),
+    headOn: q(".cc-headon"), domain: q(".cc-domain"), effort: q(".cc-effort"), compileBtn: q(".cc-compile"),
   };
+  // Values: the contract the program meets (domain.js). Effort: how many
+  // layouts to try, each option naming the 80th-percentile time it took over
+  // the examples and the benchmark (effort.js, measured by
+  // tests/bench_layout.mjs --effort).
+  ui.domain.replaceChildren(...DOMAINS.map(d => { const o = document.createElement("option"); o.value = d.key; o.textContent = d.label; o.title = d.title; return o; }));
+  ui.effort.replaceChildren(...EFFORTS.map(e => { const o = document.createElement("option"); o.value = e.key; o.textContent = `${e.label} (${fmtTime(e.p80)} at p80)`; return o; }));
+  ui.domain.value = getOptions().domain || "float";
+  ui.effort.value = getOptions().effort || "fast";
+  ui.domain.addEventListener("change", () => { putOptions({ ...getOptions(), domain: ui.domain.value }); update(); });
+  ui.effort.addEventListener("change", () => putOptions({ ...getOptions(), effort: ui.effort.value }));
   ui.headOn.checked = !!getOptions().headOn;
   wireModulesView();
   ui.headOn.addEventListener("change", () => putOptions({ ...getOptions(), headOn: ui.headOn.checked }));
@@ -198,17 +214,19 @@ const ACTIONS = {
     update();
   },
   compile() {
-    let out;
-    const o = getOptions();
-    if (o.simplify && !TABLE) { toast("Building the search's table first (a few seconds)..."); setTimeout(() => { table(); ACTIONS.compile(); }, 50); return; }
-    try { out = compile(T, state.text, compileOptions()); } catch (e) {
-      if (e instanceof CompileError) { toast(`Line ${e.line}: ${e.msg}`); if (e.line) gotoLine(e.line); }
-      else toast(`Could not lay it out: ${e.message}`);
-      return;
-    }
-    const name = state.name.trim() || "Compiled";
-    close();
-    onCompileCb?.({ stamp: out.stamp, name, census: out.census, w: out.lay.w, h: out.lay.h });
+    if (ccJob) { cancelCompile(); return; }
+    const opts = compileOptions();
+    const done = (m) => {
+      if (m.error) {
+        if (m.error.compile) { toast(`Line ${m.error.line}: ${m.error.msg}`); if (m.error.line) gotoLine(m.error.line); }
+        else toast(`Could not lay it out: ${m.error.msg}`);
+        return;
+      }
+      const name = state.name.trim() || "Compiled";
+      close();
+      onCompileCb?.({ ...m.ok, name });
+    };
+    if (!workerCompile(opts, done)) runHere(opts, done);
   },
 };
 
@@ -216,10 +234,68 @@ function weights() { return { ...DEFAULT_WEIGHTS, ...(getOptions().weights || {}
 function table() { if (!TABLE) TABLE = buildTable({ gates: 2 }); return TABLE; }
 function compileOptions() {
   const o = getOptions();
+  const effort = EFFORTS.find(e => e.key === o.effort) || EFFORTS[0];
   return {
-    layout: { headOn: !!o.headOn, weights: weights() },
-    lower: o.simplify && TABLE ? { rewrite: rewriter(TABLE, weights()) } : {},
+    domain: o.domain || "float",
+    layout: { headOn: !!o.headOn, weights: weights(), tries: effort.tries },
+    simplify: !!o.simplify && !(o.domain && o.domain !== "float"),
+    weights: weights(),
   };
+}
+const fmtTime = (ms) => (ms < 1000 ? `${Math.round(ms / 100) / 10 || 0.1} s` : ms < 60000 ? `${Math.round(ms / 100) / 10} s` : `${Math.round(ms / 6000) / 10} min`);
+
+// Compiling happens on a worker (ccworker.js), so a deep layout does not
+// freeze the editor; the Compile button shows progress and cancels. With no
+// worker (none in this browser, or it failed), it runs here.
+let ccWorker = null, ccJob = null, ccFailed = false;
+function workerCompile(opts, done) {
+  if (ccFailed || typeof Worker === "undefined") return false;
+  try {
+    if (!ccWorker) {
+      ccWorker = new Worker(new URL("./ccworker.js", import.meta.url), { type: "module" });
+      ccWorker.onmessage = (e) => {
+        const m = e.data;
+        if (m.id === -1) { ccFailed = true; return; }
+        if (!ccJob || m.id !== ccJob.id) return;
+        if (m.progress) { setCompiling(m.progress); return; }
+        const job = ccJob;
+        ccJob = null;
+        setCompiling(null);
+        job.done(m);
+      };
+      ccWorker.onerror = () => { ccFailed = true; const job = ccJob; ccJob = null; setCompiling(null); ccWorker?.terminate(); ccWorker = null; job && runHere(job.opts, job.done); };
+    }
+  } catch { ccFailed = true; return false; }
+  ccJob = { id: (ccJob?.id ?? 0) + 1 + Math.floor(Math.random() * 1e6), opts, done };
+  ccWorker.postMessage({ id: ccJob.id, source: state.text, opts });
+  setCompiling([0, opts.layout.tries || 1]);
+  return true;
+}
+function cancelCompile() {
+  if (!ccJob) return;
+  ccJob = null;
+  ccWorker?.terminate();
+  ccWorker = null;
+  setCompiling(null);
+  toast("Compile cancelled.");
+}
+function setCompiling(p) {
+  const b = ui.compileBtn;
+  if (!p) { b.textContent = "Compile"; b.dataset.busy = "false"; return; }
+  b.dataset.busy = "true";
+  b.textContent = p[1] > 1 ? `Cancel (${p[0]}/${p[1]})` : "Cancel";
+}
+function runHere(opts, done) {
+  const t0 = performance.now();
+  try {
+    const o = { ...opts };
+    if (opts.simplify) o.lower = { rewrite: rewriter(table(), opts.weights) };
+    const out = compile(T, state.text, o);
+    done({ ok: { stamp: out.stamp, census: out.census, w: out.lay.w, h: out.lay.h, ms: performance.now() - t0 } });
+  } catch (e) {
+    const ce = e instanceof CompileError;
+    done({ error: { msg: ce ? e.msg : e.message, line: ce ? e.line : 0, compile: ce } });
+  }
 }
 
 // Measure the corpus: the examples and every saved program, against the
@@ -343,7 +419,7 @@ function modulesView(net) {
   out.push(`<div class="asm-bin-msg"><b>Weights</b> -- what the compiler minimises:
     <label class="asm-check">subunits <input type="range" min="0" max="4" step="0.25" data-w="subunits" value="${w.subunits}"> ${w.subunits}</label>
     <label class="asm-check">machines <input type="range" min="0" max="4" step="0.25" data-w="machines" value="${w.machines}"> ${w.machines}</label>
-    <label class="asm-check">area <input type="range" min="0" max="0.2" step="0.01" data-w="area" value="${w.area}"> ${w.area}</label>
+    <label class="asm-check">area <input type="range" min="0" max="2" step="0.05" data-w="cell" value="${w.cell}"> ${w.cell}</label> (tiles of run length one cell of the box is worth)
     <label class="asm-check"><input type="checkbox" data-o="simplify" ${o.simplify ? "checked" : ""}> use the search's smaller circuits when compiling</label></div>`);
   out.push(`<div class="asm-bin-msg"><button type="button" class="b asm-btn" data-act2="measure">${REPORT ? "Re-measure" : "Measure"} the corpus</button> -- the examples and your saved programs, against every circuit of one or two machines (the search builds its table the first time: a few seconds).</div>`);
   if (REPORT) {
@@ -394,7 +470,8 @@ function update() {
     const c = census(net);
     const parts = Object.entries(c.by).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${v} ${k}`);
     ui.status.textContent = `${mode === "stream" ? "stream program · " : ""}${c.machines} machine${c.machines === 1 ? "" : "s"}${parts.length ? ` (${parts.join(", ")})` : ""} + ${c.consts} constant${c.consts === 1 ? "" : "s"} · ${net.ins.length} in, ${net.outs.length} out` +
-      (dirty() ? " · unsaved" : state.loadedName ? " · saved" : "");
+      (dirty() ? " · unsaved" : state.loadedName ? " · saved" : "") +
+      ((getOptions().domain || "float") !== "float" ? ` · counted for any value: the ${DOMAINS.find(d => d.key === getOptions().domain)?.label.toLowerCase()} contract is applied when compiled` : "");
   }
   ui.saveBtn.dataset.dirty = String(dirty());
   const other = state.view !== "code";
@@ -403,5 +480,5 @@ function update() {
   ui.viewBtn.textContent = { code: "Netlist", net: "Modules", mods: "Code" }[state.view];
   if (state.view === "net") ui.bin.innerHTML = net ? netlistText(net) : `<div class="asm-bin-msg">Fix the error to see the netlist.</div>`;
   if (state.view === "mods") ui.bin.innerHTML = modulesView(net);
-  root.querySelector(".cc-compile").disabled = !!err;
+  ui.compileBtn.disabled = !!err && !ccJob;
 }

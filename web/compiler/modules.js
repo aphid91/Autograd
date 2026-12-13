@@ -44,12 +44,10 @@ export function layerColour(type) {
 }
 export const layerName = (type) => type;     // named after the module, merged with a layer of that name
 
-// The cost of a design, by the editor's dials: each module counts once
-// (subunits), each machine once, each cell of the stamp's box once.
-export const DEFAULT_WEIGHTS = { subunits: 1, machines: 1, area: 0.02 };
-export function cost(census, area, w = DEFAULT_WEIGHTS) {
-  return w.subunits * census.subunits + w.machines * census.machines + w.area * area;
-}
+// The editor's dials. subunits and machines price the netlist (the rewrite);
+// `cell` prices the layout: what one cell of the stamp's box is worth in
+// tiles of run length (layout.js's layoutScore()).
+export const DEFAULT_WEIGHTS = { subunits: 1, machines: 1, cell: 0.25 };
 
 // A rewrite pass for lower(): wherever a piece computes what a smaller
 // circuit in `table` does (screened by fingerprint, confirmed on the full

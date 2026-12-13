@@ -57,8 +57,28 @@ export function evalGate(type, ins, n) {
 }
 const ARITY = { shear: 2, mac: 3, max: 2, floor: 1, recip: 1, swap: 3 };
 
-export function key(arr) {
-  return Array.from(new Uint32Array(arr.buffer, arr.byteOffset, arr.length)).join(",");
+// A function's fingerprint, as a table key: a 53-bit hash of its float32
+// bits. Two functions may collide; that only hides a circuit from a table,
+// never makes a wrong one: every match is confirmed bit for bit (confirm(),
+// sameBits()) before anything is replaced.
+// `as`: 0 bit for bit, 1 as an integer (-0 is 0), 2 by sign (> 0 or not) --
+// the observations domain.js compares outputs by, hashed with no copy.
+export function key(arr, as = 0) {
+  const u = new Uint32Array(arr.buffer, arr.byteOffset, arr.length);
+  let h1 = 0x811c9dc5, h2 = 0x9e3779b9;
+  for (let i = 0; i < u.length; i++) {
+    const w = as === 0 ? u[i] : as === 1 ? (u[i] === 0x80000000 ? 0 : u[i]) : (arr[i] > 0 ? 1 : 0);
+    h1 = Math.imul(h1 ^ w, 0x01000193);
+    h2 = Math.imul(h2 ^ w, 0x85ebca6b) ^ (h2 >>> 13);
+  }
+  return (h1 >>> 0) * 2097152 + ((h2 >>> 0) & 0x1fffff);
+}
+const keyOf = key;
+export function sameBits(a, b) {
+  if (a.length !== b.length) return false;
+  const ua = new Uint32Array(a.buffer, a.byteOffset, a.length), ub = new Uint32Array(b.buffer, b.byteOffset, b.length);
+  for (let i = 0; i < ua.length; i++) if (ua[i] !== ub[i]) return false;
+  return true;
 }
 
 // Every machine-input choice from `opts` (indices), as arrays.
@@ -75,18 +95,31 @@ function* choices(arity, nopts) {
 // The table of smallest circuits. A body is a little netlist over leaves
 // "x", "y" and constants: [{ type, ins: [leaf | ["g", i, ch]] }], with the
 // result at out = [gateIndex, ch].
-export function buildTable({ gates = 2, progress = null } = {}) {
-  const V = vectors(false);
+// `V` (the screening vectors) and `as` (what counts as the same output: bit
+// for bit by default; see key()) let domain.js build tables for narrower
+// contracts -- integer or 0/1 inputs, outputs compared as integers or by
+// sign. buildTables() builds one table per norm in a single pass over
+// the circuits, which is where the time goes.
+export function buildTable({ gates = 2, progress = null, V = vectors(false) } = {}) {
+  return buildTables({ gates, progress, V, as: [0] })[0];
+}
+// One table per entry of `as` (key()'s comparisons).
+export function buildTables({ gates = 2, progress = null, V = vectors(false), as = [0] } = {}) {
+  const keys = as.map(a => (arr) => keyOf(arr, a));
+  const norms = as;
   const leaves = [{ ref: "x", v: V.xs }, { ref: "y", v: V.ys }, ...CONSTS.map(c => ({ ref: c, v: new Float32Array(V.n).fill(c) }))];
-  const table = new Map();
+  const tables = norms.map(() => new Map());
   const offer = (arr, cost, body, out) => {
-    const k = key(arr);
-    const had = table.get(k);
-    if (!had || had.cost > cost) table.set(k, { cost, body, out, arr });
+    for (let i = 0; i < tables.length; i++) {
+      const k = keys[i](arr), had = tables[i].get(k);
+      if (!had || had.cost > cost) tables[i].set(k, { cost, body, out, arr });
+    }
   };
   // Inputs themselves: a wire costs nothing.
   offer(V.xs, 0, [], "x"); offer(V.ys, 0, [], "y");
-  // One machine.
+  // One machine. The first machines of two-machine circuits are kept by
+  // their exact function, whatever the norms: a second machine sees the
+  // first's values, not their class.
   const level1 = new Map();
   for (const type of PURE) {
     for (const ch of choices(ARITY[type], leaves.length)) {
@@ -96,14 +129,14 @@ export function buildTable({ gates = 2, progress = null } = {}) {
         if (!arr) return;
         const body = [{ type, ins: ch.map(i => leaves[i].ref) }];
         offer(arr, 1, body, [0, o]);
-        const k = key(arr);
-        if (!level1.has(k)) level1.set(k, { arr, body, out: [0, o] });
+        const k = keyOf(arr);
+        if (!level1.has(k) && k !== keyOf(V.xs) && k !== keyOf(V.ys)) level1.set(k, { arr, body, out: [0, o] });
       });
     }
   }
   if (gates >= 2) {
     // Two machines: the second takes the first's result (once or more).
-    const firsts = [...level1.values()].filter(f => table.get(key(f.arr)).cost === 1);
+    const firsts = [...level1.values()];
     let done = 0;
     for (const f of firsts) {
       if (progress && (++done % 50 === 0)) progress(done / firsts.length);
@@ -115,16 +148,17 @@ export function buildTable({ gates = 2, progress = null } = {}) {
           const res = evalGate(type, ch.map(i => opts2[i].v), V.n);
           res.forEach((arr, o) => {
             if (!arr) return;
-            const k = key(arr);
-            const had = table.get(k);
-            if (had && had.cost <= 2) return;
-            offer(arr, 2, [f.body[0], { type, ins: ch.map(i => opts2[i].ref) }], [1, o]);
+            const body = [f.body[0], { type, ins: ch.map(i => opts2[i].ref) }];
+            for (let i = 0; i < tables.length; i++) {
+              const k = keys[i](arr), had = tables[i].get(k);
+              if (!had || had.cost > 2) tables[i].set(k, { cost: 2, body, out: [1, o], arr });
+            }
           });
         }
       }
     }
   }
-  return table;
+  return tables;
 }
 
 // Run a body over arrays for x and y.
@@ -244,7 +278,7 @@ function passOf(type, o, ins) {
 export function confirm(L, p, best, order, F = vectors(true)) {
   const a = evalPiece(L, p, F.xs, F.ys, F.n, order);
   const b = evalBody(best.body, best.out, F.xs, F.ys, F.n);
-  return key(a) === key(b);
+  return sameBits(a, b);
 }
 
 // Every piece of every program whose function the table knows a smaller

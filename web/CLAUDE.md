@@ -3952,10 +3952,12 @@ source --parse.js--> AST --lower.js--> netlist --layout.js--> stamp
 | `force.js` | the spring pre-placement (opt-in, an experiment): rigid bodies settled off the grid |
 | `bench.js` | the layout benchmark's corpus: bigger programs, with inputs (`tests/bench_layout.mjs`) |
 | `onboard.js` | the stamp on a real `Board` + `Sim`: `lvs()` and `runOnBoard()` |
-| `compile.js` | the front door: source -> `{ net, lay, stamp, pins, census }`, each module type's entries tagged with its layer |
+| `compile.js` | the front door: source -> `{ net, lay, stamp, pins, census }`, each module type's entries tagged with its layer; `opts.domain` |
+| `domain.js` | the integer and boolean modes: wire types, how each wire is read, the rewrite they allow, `lowerIn()` |
 | `modules.js` | the module library: the idioms' descriptions, layer names and colours, the weighted cost, the search-driven rewrite |
 | `search.js` | the systematic search for smallest circuits, and the corpus measurement |
-| `editor.js`, `store.js`, `examples.js` | the UI (and the editor's options: head-on tunnels) |
+| `editor.js`, `store.js`, `examples.js` | the UI (and the editor's options: head-on tunnels, values, effort) |
+| `effort.js`, `ccworker.js` | the effort settings with their measured times; compiling on a Web Worker |
 
 **The language.** `in a, b;` and `out y;` declare streams. `let`/`var`/`int`/`float`, `= += -= *= /= %=
 ++ --`, `if`/`else`, `while`, `for`, `forever`, blocks, functions (`fn f(x)`
@@ -4131,8 +4133,10 @@ every input and emit on every output, so swapping one circuit for another
 changes values, never tokens) over two inputs and eight constants, and
 keeps the smallest per function. A function is its **fingerprint**: the
 float32 bits it gives on a set of test vectors -- special values (-0, NaN,
-the clamps, 3e38) and random ones. It screens with ~130 vectors (5 s for
-the two-machine table) and **confirms on ~460** before calling two
+the clamps, 3e38) and random ones. It screens with ~130 vectors (1.5 s for
+the two-machine table, keyed by a 53-bit hash of the float32 bits -- 4x
+faster than joining them into a string; a collision can only hide a
+circuit, since every match is confirmed bit for bit) and **confirms on ~460** before calling two
 circuits equal. `measure()` cuts the corpus's value graphs (before copies)
 into **pieces** -- pure machines with one result leaving, internal values
 used only inside, at most two outside wires -- and reports every piece the
@@ -4233,17 +4237,37 @@ test:
 
 Tighter spacings are tried first (`scales` from 0.5), looser ones if
 routing fails. Measured over the 15 examples: **38,917 cells to 20,455**.
-The shapes stay wide -- the stubs sit on the left and right edges and
-the columns' order survives the annealing's local moves -- and raising the
-area weight only flattens them further; a target width and a more global
-placer are the next steps if wanted.
+**What a layout costs** is `layoutScore()`: its **run length** -- every
+routed path's length, a tunnel's buried tiles included, since an item
+crosses one a tile a tick, so run length is latency -- plus the **area
+weight** (`weights.cell`, 0.25: tiles of run length one cell of the box is
+worth; the editor's Modules view has the dial) per cell of the box. The
+annealer's own area term is 0.16 times that weight, since it prices
+pin-to-pin distance before routing and the box before the squeeze; 0.16
+keeps the default where it was measured best.
+
+**Stubs go on any edge.** The annealer holds each one as a side and a place
+along it, and moves it along its side or (a fifth of the time) onto
+another; the box is the units' extent plus the gap, and one line more on a
+side that has stubs. An input's belt never faces off its edge and an
+output's ends facing off it (`pins.ins/outs[].side`, the outward
+direction), and its label sits outside that edge. Measured: run length
+-4.6%, area +2.5%, the score -2.2%. Left and right only is
+`opts.stubSides: "lr"`.
 
 A routing failure retries the same spacing once with another seed
-(`opts.retries`, 1) before widening every gap: most failures are one
-unlucky placement. **`opts.tries`** lays out with that many seeds and keeps
-the best by belt cells plus `areaWeight` (0.25) per cell of the box -- the
-cheap way to buy a better layout, and what a future "effort" control would
-turn.
+(`opts.retries`, 1) before widening every gap. That halved how often a
+program ended at a looser spacing (9 of 92 layouts to 4), though the
+benchmark's totals moved within noise. **`opts.tries`** lays out with that
+many seeds and keeps the lowest score -- the editor's **effort** setting
+(below).
+
+**Copy trees may be rewired** (`opts.copySwap`, off): the annealer hands a
+fork-only copy tree's leaves to each other's consumers. Always acyclic (no
+fork depends on a consumer), and the layout then carries the netlist it
+laid out (`lay.net`), which LVS and `runOnBoard()` use. Measured neutral --
+most copy trees are one fork, and swapping its two outputs is what turning
+it already does -- so it is off.
 
 #### Measuring layout
 
@@ -4253,7 +4277,9 @@ sorting network, a 3×3 matrix product, an 8-tap FIR filter, Mandelbrot,
 Newton's square root, primes, an opcode calculator, Zeller's day of the
 week; `compiler.test.mjs` runs each on the board against the
 interpreter) and reports area, belts, tunnels and total path length,
-holding every layout to LVS. **Compare with `--avg 4`, never one run**:
+holding every layout to LVS (the 6 logic programs added for the modes,
+below, came later and are not in this table). **Compare with `--avg 4`,
+never one run**:
 the seed alone moves the totals by 15-20%, more than most changes being
 measured. Means of 4 seeds over the 23 programs:
 
@@ -4279,6 +4305,110 @@ tight spacing more often, and comes out level on area and belts at twice
 the time. A congestion-aware spread (whitespace where the pins are dense)
 is what it would need.
 
+
+### Integer and boolean modes
+
+The editor's **Values** choice is a contract the program promises to keep,
+and [compiler/domain.js](compiler/domain.js) uses it to find smaller
+circuits:
+
+- **Any value** (`float`): today's compiler, every float32 bit for bit.
+- **Integers** (`int`): every input is an integer under 2²³, and an output
+  of -0 is the same as 0.
+- **Booleans** (`bool`): every input is 0 or 1, and only an output's
+  truthiness (`> 0`, as the machines test it -- not C's `!= 0`) matters.
+
+**It is the search, under a narrower contract.** `search.js` already knows
+the smallest circuit of one or two machines for every function it can tell
+apart; a contract makes it tell fewer apart, so more pieces have a smaller
+twin. Two things decide which contract applies to a piece, per wire:
+
+- `types()`: what a wire can hold -- `bool` (0 or 1), `int`, or `real`. From
+  the opcode tables, as a fixpoint over the loops: integer arithmetic stays
+  int, a reciprocal makes real, a floor makes int again, a Swap or Merge
+  joins its lanes. A piece is tested on its own inputs' domains (0 and 1,
+  integers, or the float specials).
+- `observe()`: how a wire is read -- `truth` if only by tests (a Swap,
+  Route or Merge control, through any pass-through, or a bool-mode output),
+  `int` if as an integer where -0 cannot matter (no reciprocal downstream:
+  the one machine whose answer tells -0 from 0), else `exact`. A piece's
+  output is compared that way: by sign, as an integer, or bit for bit.
+
+`tableFor(tx, ty)` builds the three tables (one per observation) for a pair
+of input types in **one** pass, about 2 s each, kept for the session.
+
+Three things the first version got wrong, each now a test:
+
+- **A test against a constant is "always" on vectors that never hold it.**
+  The Calculator's `o == 6` was rewritten to *true*, since no test vector
+  was a 6. Every match is now confirmed on extra vectors made from the
+  piece's own constants (`c`, `c ± 1`, `-c`, pairs `c` apart:
+  `withConstants()`).
+- **A rewrite can leave a read with no use**, and an input stream nothing
+  drains stalls the program. `lower()` now re-drains after any rewrite
+  (`drained()`); the float search's rewrite had the same hole, never hit.
+- **A rewrite can deadlock the whole** while every piece is right: a fuzzed
+  program stalled after `|x| + 1` became `Mac(sign(x), x, 1)`, and turning
+  off fanout's chaining through pass-throughs cured it. **The root cause is
+  not found.** `lowerIn()` therefore runs the rewritten netlist against the
+  plain one in the token simulator, on random inputs of the domain, and
+  keeps only the longest prefix of rewrites that agrees. Lowering and the
+  check are milliseconds, so this costs nothing that shows.
+
+`lowerIn()` also keeps the plain lowering if it came out smaller (the
+rewrite prices the copies it causes only roughly), and makes copies with
+**Shear(x, 0)** where -0 cannot matter (its second output is `x + 0`),
+Max(x, lowest) elsewhere. Measured over two seeds, Shear and Max copies come
+out level on the score; Shear is the default.
+
+Measured (machines, and the layout score at the default area weight):
+
+| | machines | score |
+|---|---|---|
+| bool mode, the 6 logic programs | 277 → 121 (-56%) | 6,200 → 2,477 (-60%) |
+| int mode, everything integer (logic included) | 955 → 881 (-8%) | 25,064 → 23,225 (-7%) |
+| int mode, the arithmetic programs alone | 678 → 669 (-1.3%) | 18,864 → 18,646 (-1.2%) |
+
+So **booleans are where the contract pays**: a full adder 32 → 14 machines,
+a 4-bit comparison 70 → 20. Integers barely change arithmetic -- the
+compiler's idioms are already the smallest there -- and their gains are the
+comparisons and logic inside integer programs. Lowering's time is the
+tables' (a few seconds once a session); the layout is faster, being
+smaller.
+
+`tests/compiler.test.mjs` runs every benchmark program in each mode it
+declares (`modes` in bench.js) through the token simulator, two of them on
+the board, 60 random programs in both modes against the interpreter (equal
+under the contract), and the two pins above.
+
+### Effort, and compiling off the main thread
+
+The editor's **Effort** is `opts.tries` -- Fast 1, Thorough 4, Deep 12 --
+and each option names its **80th-percentile compile time** over the
+examples and the benchmark, from [compiler/effort.js](compiler/effort.js).
+Those numbers are measured, not guessed: `node web/tests/bench_layout.mjs
+--effort` times `compile()` at each setting on a quiet machine, and they go
+into effort.js by hand when the layout changes. They are Node on one core
+of the measuring machine; a phone takes longer. Measured over the 29
+programs:
+
+| effort | tries | p50 | p80 | slowest |
+|---|---|---|---|---|
+| Fast | 1 | 0.2 s | 0.9 s | 3.6 s |
+| Thorough | 4 | 0.8 s | 4.1 s | 16.6 s |
+| Deep | 12 | 2.5 s | 10.5 s | 51 s |
+
+Compiling runs on a **Web Worker** ([compiler/ccworker.js](compiler/ccworker.js))
+so a Deep compile does not freeze the editor: the Compile button shows
+`Cancel (done/of)` while it runs, and a press terminates the worker.
+Closing the editor cancels too. With no worker (none in the browser, or it
+failed to start), it compiles on the main thread as before. The search's
+float rewrite (Modules > "use the search's smaller circuits") builds its
+own table in the worker.
+
+The editor's live machine count stays the float lowering's: a mode's tables
+take seconds to build the first time, too long for a keystroke. The status
+line says so while a mode is on.
 
 ### Checking it
 

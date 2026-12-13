@@ -5,10 +5,17 @@
 // fails here rather than reading as an improvement.
 //
 //   node web/tests/bench_layout.mjs [OPTS_JSON] [--only SUBSTR] [--seeds N] [--avg N] [--rows]
+//   node web/tests/bench_layout.mjs --effort
+//
+// --effort times compile() (lowering and layout) at every setting in
+// compiler/effort.js, over the same programs, and prints each one's 80th
+// percentile: the numbers effort.js shows in the editor. Run it on a quiet
+// machine -- it is a timing.
 //
 // OPTS_JSON is passed to layout() (e.g. '{"annealRounds":200}'). --seeds N
 // lays each program out N times (seed 0..N-1) and keeps the one with the
-// fewest belts + area/4, reporting the total time. --avg N lays each out with
+// lowest layoutScore() (run length + the area weight per cell), reporting
+// the total time. --avg N lays each out with
 // seeds 0..N-1 and reports the mean: the seed alone moves the totals by 20%
 // (mostly a routing failure sending a program up the scale ladder), so
 // compare variants with --avg, never one run. --rows prints a line per
@@ -16,8 +23,9 @@
 // each spacing.
 //
 // Columns: area (w x h after the squeeze), belts (surface belt cells), tun
-// (underground pairs), len (every routed path's length, buried tiles
-// included: the belt a run would be with no tunnels), ms.
+// (underground pairs), len (run length: every routed path, buried tiles
+// included -- latency, since an item moves a tile a tick), score
+// (layoutScore(): len + the area weight per cell, opts.weights.cell), ms.
 
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -25,7 +33,7 @@ import { dirname, join } from "node:path";
 import { installWebTypes } from "../webtypes.js";
 import { parse } from "../compiler/parse.js";
 import { lower } from "../compiler/lower.js";
-import { layout } from "../compiler/layout.js";
+import { layout, runLength, layoutScore } from "../compiler/layout.js";
 import { placeOnBoard, lvs } from "../compiler/onboard.js";
 import { EXAMPLES } from "../compiler/examples.js";
 import { BENCH } from "../compiler/bench.js";
@@ -41,24 +49,39 @@ const avg = Number(flag("--avg") || 0);
 const rows = args.includes("--rows");
 const opts = JSON.parse(args.find(a => a.startsWith("{")) || "{}");
 
-export function measure(lay) {
-  const e = lay.entries;
-  const belts = e.filter(x => x.type === "belt").length;
-  const unders = e.filter(x => x.type === "under");
-  let buried = 0;
-  for (const u of unders) if (u.exit) { const p = e[u.partner]; buried += Math.abs(u.dx - p.dx) + Math.abs(u.dy - p.dy) - 1; }
-  return { area: lay.w * lay.h, w: lay.w, h: lay.h, belts, tun: unders.length / 2, len: belts + unders.length + buried };
+if (args.includes("--effort")) {
+  const { EFFORTS } = await import("../compiler/effort.js");
+  const { compile } = await import("../compiler/compile.js");
+  const programs = [...EXAMPLES, ...BENCH].filter(p => !only || p.name.includes(only));
+  for (const e of EFFORTS) {
+    const ms = [];
+    for (const p of programs) {
+      const t0 = performance.now();
+      compile(T, p.text, { layout: { tries: e.tries } });
+      ms.push(performance.now() - t0);
+    }
+    ms.sort((a, b) => a - b);
+    const q = (f) => ms[Math.min(ms.length - 1, Math.ceil(f * ms.length) - 1)];
+    console.log(`${e.key.padEnd(9)} tries ${String(e.tries).padStart(2)}  p50 ${q(0.5).toFixed(0)} ms  p80 ${q(0.8).toFixed(0)} ms  max ${q(1).toFixed(0)} ms  (${programs.length} programs)`);
+  }
+  process.exit(0);
 }
-const score = (m) => m.belts + m.area / 4;
+
+function measure(lay) {
+  const e = lay.entries;
+  return { area: lay.w * lay.h, w: lay.w, h: lay.h, belts: e.filter(x => x.type === "belt").length,
+    tun: e.filter(x => x.type === "under").length / 2, len: runLength(lay), score: layoutScore(lay, opts) };
+}
+const score = (m) => m.score;
 
 const programs = [...EXAMPLES, ...BENCH].filter(p => !only || p.name.includes(only));
-const tot = { area: 0, belts: 0, tun: 0, len: 0, ms: 0 };
+const tot = { area: 0, belts: 0, tun: 0, len: 0, score: 0, ms: 0 };
 const scales = {};
 let failed = 0;
 for (const p of programs) {
   const net = lower(T, parse(p.text));
   let best = null, ms = 0;
-  const runs = avg || seeds, sum = { area: 0, belts: 0, tun: 0, len: 0 };
+  const runs = avg || seeds, sum = { area: 0, belts: 0, tun: 0, len: 0, score: 0 };
   let n = 0;
   for (let s = 0; s < runs; s++) {
     const t0 = performance.now();
@@ -77,9 +100,9 @@ for (const p of programs) {
   if (avg && n) best = { ...best, ...Object.fromEntries(Object.entries(sum).map(([k, v]) => [k, Math.round(v / n)])), w: "~", h: "~" };
   if (avg) ms /= Math.max(1, n);
   if (!best) continue;
-  for (const k of ["area", "belts", "tun", "len"]) tot[k] += best[k];
+  for (const k of ["area", "belts", "tun", "len", "score"]) tot[k] += best[k];
   tot.ms += ms;
   if (rows) console.log(`${p.name.padEnd(28)} ${`${best.w}x${best.h}`.padStart(8)} area ${String(best.area).padStart(6)} belts ${String(best.belts).padStart(5)} tun ${String(best.tun).padStart(4)} len ${String(best.len).padStart(5)} ${ms.toFixed(0).padStart(6)} ms`);
 }
-console.log(`${JSON.stringify(opts)} ${programs.length} programs${avg ? ` (mean of ${avg} seeds)` : seeds > 1 ? ` (best of ${seeds})` : ""}  area ${tot.area}  belts ${tot.belts}  tun ${tot.tun}  len ${tot.len}  ${(tot.ms / 1000).toFixed(1)} s  scales ${JSON.stringify(scales)}${failed ? `  FAILED ${failed}` : ""}`);
+console.log(`${JSON.stringify(opts)} ${programs.length} programs${avg ? ` (mean of ${avg} seeds)` : seeds > 1 ? ` (best of ${seeds})` : ""}  area ${tot.area}  belts ${tot.belts}  tun ${tot.tun}  len ${tot.len}  score ${Math.round(tot.score)}  ${(tot.ms / 1000).toFixed(1)} s  scales ${JSON.stringify(scales)}${failed ? `  FAILED ${failed}` : ""}`);
 if (failed) process.exitCode = 1;

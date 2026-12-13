@@ -765,8 +765,17 @@ function finalize(L, io) {
     if (n.type === "relay") continue;
     n.ins.forEach((sl, i) => { if (sl && sl.w) n.ins[i] = { ...sl, w: resolve(sl.w) }; });
   }
-  const roots = [...io.outputs, ...io.drains].map(n => n.id);
-  L.roots = roots;          // what a later pass (a rewrite) re-walks from
+  L.roots = [...io.outputs, ...io.drains].map(n => n.id);   // what a later pass (a rewrite) re-walks from
+  L.resolve = resolve;
+  return drained(L);
+}
+
+// The live set from the roots, with a Floor draining every value read from
+// a stream that nothing uses (or its stream would back up). Again after a
+// rewrite: replacing a piece can leave a read with no use, and an input
+// stream that nothing drains stalls the program.
+function drained(L) {
+  const roots = L.roots, resolve = L.resolve;
   for (;;) {
     const live = new Set(), stack = [...roots];
     while (stack.length) {
@@ -851,7 +860,7 @@ function topoOrder(L, live) {
 // see them: chaining an if-gadget's condition through the Merge that joins
 // the branches -- which fires only once the gadget has delivered the
 // branch's read -- deadlocked the first fuzzed stream programs.
-function fanout(L, live, order) {
+function fanout(L, live, order, copier = null) {
   const succ = new Map([...live].map(id => [id, new Set()]));
   for (const id of live) {
     for (const sl of L.nodes[id].ins) if (sl && sl.w && sl.back !== "loop" && succ.has(sl.w.n)) succ.get(sl.w.n).add(id);
@@ -909,7 +918,10 @@ function fanout(L, live, order) {
           pool.push({ w: { n: u.node, ch: pch }, carried: src.carried || !!u.seeds });
           for (const v of later) succ.get(u.node).add(v);
         } else {
-          const fk = L.gate("max", [null, ops.NEG_HUGE], "fork");
+          // The copier: Max(x, lowest), exact for every value; or, where the
+          // contract allows (domain.js: no reciprocal can see -0), Shear(x,
+          // 0), whose second output is x + 0 -- +0 for a -0.
+          const fk = copier?.(src.w) === "shear" ? L.gate("shear", [null, 0], "fork") : L.gate("max", [null, ops.NEG_HUGE], "fork");
           // A copy made inside one module belongs to it.
           if (L.nodes[src.w.n].mod !== undefined && L.nodes[src.w.n].mod === cons.mod) fk.mod = cons.mod;
           forks.push(fk.id);
@@ -948,9 +960,9 @@ export function valueGraph(T, prog) {
 export function lower(T, prog, opts = {}) {
   const { L, io, live: live0 } = valueGraph(T, prog);
   let live = live0;
-  if (opts.rewrite) live = opts.rewrite(L, io, live);
+  if (opts.rewrite) { opts.rewrite(L, io, live); live = drained(L); }
   const order = topoOrder(L, live);
-  const { edges, forks } = fanout(L, live, order);
+  const { edges, forks } = fanout(L, live, order, opts.copier?.(L, live));
   // Renumber densely, in creation order.
   const keep = [...live, ...forks].sort((a, b) => a - b);
   const id = new Map(keep.map((old, i) => [old, i]));

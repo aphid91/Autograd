@@ -22,6 +22,7 @@ import { placeOnBoard, lvs, runOnBoard } from "../compiler/onboard.js";
 import { compile } from "../compiler/compile.js";
 import { installWebTypes } from "../webtypes.js";
 import * as ops from "../compiler/ops.js";
+import { lowerIn, types } from "../compiler/domain.js";
 
 const T = installWebTypes(JSON.parse(readFileSync(new URL("../types.json", import.meta.url))));
 
@@ -294,23 +295,33 @@ test("every layout benchmark program runs on the board", async () => {
 });
 
 test("the stubs are where the player wires to them", () => {
-  // Inputs: a belt on the stamp's left edge whose tail is open to the west.
-  // Outputs: a belt on the right edge facing east, off the stamp.
+  // Each stub is a belt on an edge of the stamp (its `side`): an input's
+  // never faces out across that edge, so a belt can feed it from outside; an
+  // output's faces out across it. Off the edge, outside the stamp, is free.
+  const STEP = [[1, 0], [0, 1], [-1, 0], [0, -1]];
+  const sides = new Set();
   for (const [name, src] of Object.entries(CORPUS)) {
     const { stamp, pins: lay } = compile(T, src);
     const at = (x, y) => stamp.entries.find(e => e.dx === x && e.dy === y);
+    const onEdge = (p) => [p.x === stamp.w - 1, p.y === stamp.h - 1, p.x === 0, p.y === 0][p.side];
+    for (const p of [...lay.ins, ...lay.outs]) {
+      const e = at(p.x, p.y);
+      assert.ok(onEdge(p), `${name}: stub '${p.name}' is on its edge (side ${p.side})`);
+      const ox = p.x + STEP[p.side][0], oy = p.y + STEP[p.side][1];
+      assert.ok(ox < 0 || oy < 0 || ox >= stamp.w || oy >= stamp.h, `${name}: '${p.name}' opens off the stamp`);
+      sides.add(p.side);
+    }
     for (const p of lay.ins) {
       const e = at(p.x, p.y);
-      assert.equal(p.x, 0, `${name}: input '${p.name}' is on the left edge`);
-      assert.ok(e && e.type === "belt" && e.dir !== 2, `${name}: input '${p.name}' is a belt not facing off the edge`);
+      assert.ok(e && e.type === "belt" && e.dir !== p.side, `${name}: input '${p.name}' is a belt not facing off the edge`);
     }
     for (const p of lay.outs) {
       const e = at(p.x, p.y);
-      assert.equal(p.x, stamp.w - 1, `${name}: output '${p.name}' is on the right edge`);
-      assert.ok(e && e.type === "belt" && e.dir === 0, `${name}: output '${p.name}' faces east`);
+      assert.ok(e && e.type === "belt" && e.dir === p.side, `${name}: output '${p.name}' faces off the edge`);
     }
     assert.equal(stamp.notes.length, lay.ins.length + lay.outs.length, `${name}: one label per stub`);
   }
+  assert.ok(sides.size > 2, `stubs land on more than two edges over the corpus (${[...sides]})`);
 });
 
 test("head-on tunnels: every entrance is fed straight along its axis", () => {
@@ -558,5 +569,86 @@ test("the search: smallest circuits, and a rewrite that uses them", async () => 
     const res = simulate(T, net, { inputs: ins2, cap: 2, rnd: rng(4) });
     assert.ok(!res.stalled, name);
     sameStreams(res.outputs, expected(p2, ins2), `${name} rewritten`);
+  }
+});
+
+// --- the integer and boolean modes (domain.js) ---------------------------------
+
+// The same output under a contract: int, -0 is 0; bool, only the sign class.
+const sameIn = (mode, a, b) => (mode === "bool" ? (a > 0) === (b > 0) : mode === "int" ? (Object.is(a, -0) ? 0 : a) === (Object.is(b, -0) ? 0 : b) || (Number.isNaN(a) && Number.isNaN(b)) : Object.is(Math.fround(a), Math.fround(b)));
+function sameStreamsIn(mode, got, want, msg) {
+  for (const k of Object.keys(want)) {
+    assert.equal(got[k].length, want[k].length, `${msg}: '${k}' has ${got[k].length} values, expected ${want[k].length}`);
+    want[k].forEach((v, i) => assert.ok(sameIn(mode, got[k][i], v), `${msg}: '${k}'[${i}] is ${got[k][i]}, expected ${v} (${mode})`));
+  }
+}
+
+test("the integer and boolean modes: smaller, and right under their contracts", async () => {
+  const { BENCH } = await import("../compiler/bench.js");
+  let floatM = 0, boolM = 0;
+  for (const b of BENCH) {
+    const prog = parse(b.text);
+    const I = new Interpreter(prog, { fuel: 200000 }).runStreams(b.inputs);
+    const want = Object.fromEntries(Object.entries(I.outputs).map(([k, v]) => [k, v.length]));
+    for (const mode of b.modes || []) {
+      const net = lowerIn(T, prog, mode);
+      const res = simulate(T, net, { inputs: b.inputs, cap: 1, want, untilIdle: true });
+      sameStreamsIn(mode, res.outputs, I.outputs, `${b.name} (${mode})`);
+      if (mode === "bool") { boolM += census(net).machines; floatM += census(lower(T, prog)).machines; }
+    }
+  }
+  // The logic programs: well under half the machines.
+  assert.ok(boolM < floatM * 0.5, `bool mode: ${boolM} machines against ${floatM}`);
+  // On the board, through layout and LVS: a full adder in bool mode, primes in int.
+  for (const [name, mode] of [["Full adder (bool)", "bool"], ["Primes (stream)", "int"]]) {
+    const b = BENCH.find(x => x.name === name), prog = parse(b.text);
+    const net = lowerIn(T, prog, mode), lay = layout(T, net), P = placeOnBoard(T, lay);
+    assert.deepEqual(lvs(T, net, lay, P), [], name);
+    const I = new Interpreter(prog, { fuel: 200000 }).runStreams(b.inputs);
+    const res = runOnBoard(T, net, lay, b.inputs, { placed: P, want: counts(I.outputs), maxTicks: 400000 });
+    assert.ok(!res.stalled, `${name}: stalled`);
+    for (const k of Object.keys(I.outputs)) I.outputs[k].forEach((v, i) => assert.ok(sameIn(mode, res.outputs[k][i], v), `${name} on the board: '${k}'[${i}] ${res.outputs[k][i]} vs ${v}`));
+  }
+});
+
+test("a mode's rewrite is tested at the program's own constants", () => {
+  // "o == 6" is true on every test vector that does not hold a 6: confirming
+  // on vectors alone once rewrote the Calculator's dispatch to "always".
+  const prog = parse(`in o; out y; y = o == 6 ? 10 : 20; `);
+  const net = lowerIn(T, prog, "int");
+  const ins = { o: [5, 6, 7, 6, 0] };
+  const res = simulate(T, net, { inputs: ins, cap: 1 });
+  sameStreamsIn("int", res.outputs, expected(prog, ins), "o == 6");
+});
+
+test("types: integer arithmetic stays int, a division makes real, a floor int again", () => {
+  const prog = parse(`in a, b; out x, y, z; x = a + b * 3; y = a / 2; z = floor(a / 2);`);
+  const { valueGraph } = { valueGraph: null };
+  return import("../compiler/lower.js").then(({ valueGraph }) => {
+    const { L, io, live } = valueGraph(T, prog);
+    const ty = types(L, live, "int");
+    const at = (name) => { const o = io.outputs.find(n => n.name === name); const sl = o.ins[0]; return ty.get(`${sl.w.n}:${sl.w.ch}`); };
+    assert.equal(at("x"), "int");
+    assert.equal(at("y"), "real");
+    assert.equal(at("z"), "int");
+    assert.equal(types(L, live, "bool").get(`${io.inputs[0].id}:0`), "bool");
+  });
+});
+
+test("random programs in the integer and boolean modes agree with the interpreter", () => {
+  const INTS = [-3, -1, 0, 1, 2, 3, 4, 5, 7, 12];
+  for (let seed = 0; seed < 60; seed++) {
+    const r = rng(seed + 7000);
+    const src = randomProgram(r);
+    const prog = parse(src);
+    for (const mode of ["int", "bool"]) {
+      const vals = mode === "bool" ? [0, 1] : INTS;
+      const ins = {};
+      for (const d of prog.ins) ins[d.name] = Array.from({ length: 6 }, () => vals[Math.floor(r() * vals.length)]);
+      const net = lowerIn(T, prog, mode);
+      const res = simulate(T, net, { inputs: ins, cap: 2, rnd: r });
+      assert.ok(!res.stalled, `seed ${seed} (${mode}): stalled\n${src}`);
+      try { sameStreamsIn(mode, res.outputs, expected(prog, ins), `seed ${seed} (${mode})`); } catch (e) { e.message += `\n${src}`; throw e; }
+    }
   }
 });

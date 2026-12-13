@@ -31,6 +31,9 @@ export function placeOnBoard(T, lay, margin = 2) {
 const key = (a, b) => `${a}:${b}`;
 
 export function lvs(T, net, lay, { board, sim, ox, oy }) {
+  // A layout may rewire its copy trees (layout.js): it carries the netlist it
+  // laid out, which is the one the board must be.
+  net = lay.net || net;
   const bad = [];
   // A queue is one run through its serpentine: its two edges are one.
   const fifos = new Set(net.nodes.filter(n => n.type === "fifo").map(n => n.id));
@@ -138,6 +141,7 @@ export function lvs(T, net, lay, { board, sim, ox, oy }) {
 // belt joined on either side would, and tick until every output has a value
 // per activation.
 export function runOnBoard(T, net, lay, inputs, { maxTicks = 20000, placed = null, want = null } = {}) {
+  net = lay.net || net;
   const P = placed || placeOnBoard(T, lay);
   const { sim, ox, oy } = P;
   sim.setSleeping(false);

@@ -379,11 +379,28 @@ function columns(net) {
 
 // --- the whole layout -----------------------------------------------------------------
 
+// What a layout costs: its run length -- every routed path's length, a
+// tunnel's buried tiles included, since an item crosses one a tile a tick --
+// plus `cell` (opts.weights.cell, 0.25) per cell of the box.
+const cellWeight = (opts) => opts.weights?.cell ?? 0.25;
+export function runLength(lay) {
+  let n = 0;
+  lay.entries.forEach((e, i) => {
+    if (e.type === "belt") n++;
+    else if (e.type === "under") {
+      n++;
+      if (e.exit) { const p = lay.entries[e.partner]; n += Math.abs(e.dx - p.dx) + Math.abs(e.dy - p.dy) - 1; }
+    }
+  });
+  return n;
+}
+export const layoutScore = (lay, opts = {}) => runLength(lay) + cellWeight(opts) * lay.w * lay.h;
+
 export function layout(T, net, opts = {}) {
-  // opts.tries: lay out with that many seeds and keep the best, by belt cells
-  // (surface belts and underground ends) plus areaWeight per cell of the box.
-  // The annealer's answer varies a lot from seed to seed (15-20% on the
+  // opts.tries: lay out with that many seeds and keep the lowest score. The
+  // annealer's answer varies a lot from seed to seed (15-20% on the
   // benchmark's totals), so this is the cheap way to buy a better layout.
+  // opts.progress(done, tries) is called after each.
   const tries = opts.tries ?? 1;
   if (tries > 1) {
     let best = null, bestScore = Infinity, err = null;
@@ -391,7 +408,8 @@ export function layout(T, net, opts = {}) {
       let lay;
       try { lay = layout(T, net, { ...opts, tries: 1, seed: (opts.seed ?? 0) + 104729 * t }); }
       catch (e) { if (!e.routing) throw e; err = e; continue; }
-      const score = lay.entries.filter(e => e.type === "belt" || e.type === "under").length + (opts.areaWeight ?? 0.25) * lay.w * lay.h;
+      finally { opts.progress?.(t + 1, tries); }
+      const score = layoutScore(lay, opts);
       if (score < bestScore) { best = lay; bestScore = score; }
     }
     if (!best) throw err;
@@ -416,7 +434,11 @@ export function layout(T, net, opts = {}) {
   throw err;
 }
 
-function layoutOnce(T, net, scale, opts) {
+function layoutOnce(T, net0, scale, opts) {
+  // A copy of the netlist this layout may rewire: the annealer hands a copy
+  // tree's leaves to different consumers (see annealPlace), and the result
+  // carries the netlist it lays out (`net`), which LVS checks against.
+  const net = { ...net0, nodes: net0.nodes.map(n => ({ ...n, consts: { ...n.consts } })), edges: net0.edges.map(e => ({ ...e, from: [...e.from], to: [...e.to] })) };
   const byId = new Map(net.nodes.map(n => [n.id, n]));
   const isMachine = (n) => n.type !== "input" && n.type !== "output" && n.type !== "seed";
   const usedOut = new Map(net.nodes.map(n => [n.id, new Set()]));
@@ -619,36 +641,77 @@ function layoutOnce(T, net, scale, opts) {
     const gap = Math.max(1, Math.round(1.5 * scale));
     const reps = [...blocks.keys()];
     const pos = new Map(reps.map(r => [r, { ...P0.pos.get(r) }]));
-    const ioY = new Map([...net.ins, ...net.outs].map(id => [id, P0.pos.get(id).y]));
+    // The stubs: each on a side of the box (its outward direction: 0 east,
+    // 1 north, 2 west, 3 south) at a coordinate along it (y on east and west,
+    // x on north and south). The box is the units' extent plus a margin of
+    // the gap, and one more line on a side that has stubs: they sit on it.
+    const ioIds = [...net.ins, ...net.outs];
+    const io = new Map(ioIds.map(id => [id, { side: P0.side?.get(id) ?? (byId.get(id).type === "input" ? 2 : 0), t: P0.pos.get(id).y }]));
     // Edges as two ends: { r, key } on a unit (the pin is looked up, so a
-    // turned block moves it), or { io, side }.
+    // turned block moves it), or { io }.
     const end = (id, kind, ch) => {
       const n = byId.get(id);
-      if (n.type === "input" || n.type === "output") return { io: id, side: n.type };
+      if (n.type === "input" || n.type === "output") return { io: id };
       return { r: repOf(id), key: pk(id, kind, ch) };
     };
-    const es = [];
+    const es = [], esEdge = [];
     for (const e of net.edges) {
       if (direct.has(e) || byId.get(e.from[0]).type === "seed") continue;
       es.push([end(e.from[0], "out", e.from[1]), end(e.to[0], "in", e.to[1])]);
+      esEdge.push(e);
     }
     const inc = new Map();
     const touch = (k, i) => { if (!inc.has(k)) inc.set(k, []); inc.get(k).push(i); };
     es.forEach(([a, b], i) => { for (const t of [a, b]) touch(t.r ?? `io${t.io}`, i); });
-    // Edges to outputs hang off the right edge, so they move with it.
-    const outEdges = [...ioY.keys()].filter(id => byId.get(id).type === "output").flatMap(id => inc.get(`io${id}`) || []);
-    let right = 0;
-    const recompute = () => { right = 0; for (const r of reps) right = Math.max(right, pos.get(r).x + blocks.get(r).w); };
+    // Copy trees: forks joined fork to fork (lower.js's fanout() chains them),
+    // each carrying one value to all its leaves. Any leaf can feed any of the
+    // tree's consumers: no fork depends on a consumer (a consumer upstream of
+    // the tree's input would already have been a cycle), so handing the
+    // leaves round is always acyclic, and every consumer still gets the value
+    // once per activation. Seeded and back edges, and leaves made direct by
+    // docking, stay put.
+    const isFork = (id) => byId.get(id)?.label === "fork";
+    const parent = new Map();
+    const find = (x) => { while (parent.get(x) !== x) { parent.set(x, parent.get(parent.get(x))); x = parent.get(x); } return x; };
+    for (const n of net.nodes) if (isFork(n.id)) parent.set(n.id, n.id);
+    for (const e of net.edges) if (isFork(e.from[0]) && isFork(e.to[0]) && e.to[1] === 0) parent.set(find(e.from[0]), find(e.to[0]));
+    const treeLeaves = new Map();
+    esEdge.forEach((e, i) => {
+      if (!isFork(e.from[0]) || e.seeds.length || e.back) return;
+      if (isFork(e.to[0]) && e.to[1] === 0 && find(e.to[0]) === find(e.from[0])) return;
+      const t = find(e.from[0]);
+      if (!treeLeaves.has(t)) treeLeaves.set(t, []);
+      treeLeaves.get(t).push(i);
+    });
+    const trees = [...treeLeaves.values()].filter(l => l.length > 1);
+    const nLeaves = trees.reduce((a, l) => a + l.length, 0);
+    // Edges to stubs move with the box's edges, so any move that changes the
+    // box re-prices them all: a unit's own list leaves them out.
+    const ioEdges = es.map((_, i) => i).filter(i => es[i][0].io !== undefined || es[i][1].io !== undefined);
+    const own = new Map([...inc].map(([k, ids]) => [k, ids.filter(i => es[i][0].io === undefined && es[i][1].io === undefined)]));
+    let bx0 = 0, bx1 = 0, by0 = 0, by1 = 0;
+    const recompute = () => {
+      let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+      for (const r of reps) { const p = pos.get(r), b = blocks.get(r); x0 = Math.min(x0, p.x); y0 = Math.min(y0, p.y); x1 = Math.max(x1, p.x + b.w); y1 = Math.max(y1, p.y + b.h); }
+      const has = [false, false, false, false];
+      for (const v of io.values()) has[v.side] = true;
+      bx0 = x0 - gap - (has[2] ? 1 : 0); bx1 = x1 - 1 + gap + (has[0] ? 1 : 0);
+      by0 = y0 - gap - (has[3] ? 1 : 0); by1 = y1 - 1 + gap + (has[1] ? 1 : 0);
+    };
     recompute();
+    const clampT = (side, t) => (side === 0 || side === 2 ? Math.min(by1 - 1, Math.max(by0 + 1, t)) : Math.min(bx1 - 1, Math.max(bx0 + 1, t)));
+    const ioAt = (v) => {
+      const t = clampT(v.side, v.t);
+      return v.side === 0 ? [bx1, t] : v.side === 2 ? [bx0, t] : v.side === 1 ? [t, by1] : [t, by0];
+    };
     const at = (t) => {
       if (t.r !== undefined) { const p = pos.get(t.r), pin = blocks.get(t.r).pinMap.get(t.key); return [p.x + pin.x, p.y + pin.y]; }
-      return [t.side === "input" ? 0 : right + gap, ioY.get(t.io)];
+      return ioAt(io.get(t.io));
     };
     const len = (i) => { const [a, b] = es[i]; const [ax, ay] = at(a), [bx, by] = at(b); return Math.abs(ax - bx) + Math.abs(ay - by); };
     const sumLen = (ids) => { let s = 0; for (const i of ids) s += len(i); return s; };
     const clash = (r, x, y) => {
       const b = blocks.get(r);
-      if (x < gap) return true;
       for (const o of reps) {
         if (o === r) continue;
         const ob = blocks.get(o), op = pos.get(o);
@@ -657,7 +720,7 @@ function layoutOnce(T, net, scale, opts) {
       return false;
     };
     // How far unit r at (x, y) intrudes on the others, gap included: zero
-    // exactly when clash() is false (but for the left margin).
+    // exactly when clash() is false.
     const overlap = (r, x, y) => {
       const b = blocks.get(r);
       let s = 0;
@@ -671,20 +734,26 @@ function layoutOnce(T, net, scale, opts) {
       }
       return s;
     };
-    const bbox = () => {
-      let y0 = Infinity, y1 = -Infinity;
-      for (const r of reps) { const p = pos.get(r); y0 = Math.min(y0, p.y); y1 = Math.max(y1, p.y + blocks.get(r).h); }
-      for (const y of ioY.values()) { y0 = Math.min(y0, y); y1 = Math.max(y1, y + 1); }
-      return (right + gap + 1) * (y1 - y0);
+    const bbox = () => (bx1 - bx0 + 1) * (by1 - by0 + 1);
+    // Two stubs on one side keep a cell between them.
+    const stubClash = (id, side, t) => {
+      const tt = clampT(side, t);
+      for (const [o, v] of io) if (o !== id && v.side === side && Math.abs(clampT(side, v.t) - tt) < 2) return true;
+      return false;
     };
-    const lambda = (opts.weights?.area ?? 0.02) * 2;
+    // The area term. Wire length here is pin-to-pin distance before routing
+    // and the box is before the squeeze, so the weight that balances them is
+    // not the score's: 0.16 x the score's weight keeps the default (0.25 a
+    // cell) where it was measured best (CLAUDE.md, "Measuring layout").
+    const lambda = 0.16 * cellWeight(opts);
     let s = (opts.seed ?? 0) + 0x9e3779b9 >>> 0;
     const rnd = () => ((s = (s * 1664525 + 1013904223) >>> 0) / 2 ** 32);
-    const ioIds = [...ioY.keys()];
     // Which units may turn: a lone machine (a unit's orientation is fixed by
     // its docking; a queue's serpentine has one).
     const turnable = opts.annealTurn === false ? [] : reps.filter(r => units.get(r)?.nodes.length === 1 && byId.get(r).type !== "fifo");
     const pTurn = turnable.length ? 0.25 * turnable.length / reps.length : 0;
+    const anySide = opts.stubSides !== "lr";
+    const pSwap = !opts.copySwap || !nLeaves ? 0 : 0.5 * nLeaves / (nLeaves + reps.length);
     let cost = es.reduce((a, _, i) => a + len(i), 0) + lambda * bbox();
     let T = Math.max(2, cost / Math.max(1, es.length) / 2) * (opts.t0Scale ?? 1);
     const rounds = opts.annealRounds ?? 60, per = 30 * (reps.length + ioIds.length);
@@ -710,27 +779,62 @@ function layoutOnce(T, net, scale, opts) {
       recompute();
     }
     const accept = (d) => d <= 0 || rnd() < Math.exp(-d / T);
-    // Soft placement (on unless opts.soft is false): for the first softRounds the gap rule is a
-    // penalty, mu per cell of intrusion, rising each round; then everything
-    // is legalised and the rest of the rounds are hard as usual.
+    // Soft placement (on unless opts.soft is false): for the first softRounds
+    // the gap rule is a penalty, mu per cell of intrusion, rising each round;
+    // then everything is legalised and the rest of the rounds are hard.
     const softRounds = opts.soft !== false ? Math.round(rounds * (opts.softFrac ?? 0.5)) : 0;
     let mu = opts.mu0 ?? 0.05;
     if (!softRounds) legalize();       // a start from forcePlace may overlap
+    // A move's change in cost: `fn` makes the move and returns its overlap
+    // change (or null to refuse); `undo` puts it back.
+    const tryMove = (ids, fn, undo) => {
+      const before = sumLen(ids) + sumLen(ioEdges) + lambda * bbox();
+      const dov = fn();
+      if (dov === null) return;
+      recompute();
+      const d = sumLen(ids) + sumLen(ioEdges) + lambda * bbox() - before + mu * dov;
+      if (accept(d)) cost += d;
+      else { undo(); recompute(); }
+    };
+    const NONE = [];
     for (let round = 0; round < rounds; round++) {
       const soft = round < softRounds;
       if (round === softRounds && softRounds) legalize();
       for (let m = 0; m < per; m++) {
-        const pickIo = ioIds.length && rnd() < ioIds.length / (reps.length + ioIds.length);
-        if (pickIo) {
+        if (ioIds.length && rnd() < ioIds.length / (reps.length + ioIds.length)) {
+          // A stub: along its side, or (now and then) onto another side,
+          // keeping its place as near as that side allows.
           const id = ioIds[Math.floor(rnd() * ioIds.length)];
-          const y0 = ioY.get(id), y = y0 + Math.round((rnd() * 2 - 1) * R);
-          const side = byId.get(id).type;
-          if ([...ioY].some(([o, oy]) => o !== id && byId.get(o).type === side && Math.abs(oy - y) < 2)) continue;
-          const ids = inc.get(`io${id}`) || [];
-          const before = sumLen(ids), bb = lambda * bbox();
-          ioY.set(id, y);
-          const d = sumLen(ids) - before + lambda * bbox() - bb;
-          if (accept(d)) cost += d; else ioY.set(id, y0);
+          const v = io.get(id), old = { ...v };
+          let side = v.side, t = clampT(v.side, v.t);
+          if (anySide && rnd() < 0.2) {
+            const [x, y] = ioAt(v);
+            side = Math.floor(rnd() * 4);
+            t = side === 0 || side === 2 ? y : x;
+          } else t += Math.round((rnd() * 2 - 1) * R);
+          if (stubClash(id, side, t)) continue;
+          tryMove(NONE, () => { v.side = side; v.t = t; return 0; }, () => { v.side = old.side; v.t = old.t; });
+          continue;
+        }
+        if (pSwap && rnd() < pSwap) {
+          // Hand two leaves of one copy tree to each other's consumers.
+          const l = trees[Math.floor(rnd() * trees.length)];
+          const i = l[Math.floor(rnd() * l.length)], j = l[Math.floor(rnd() * l.length)];
+          if (i === j) continue;
+          const before = len(i) + len(j);
+          const a = es[i][0], b = es[j][0];
+          es[i][0] = b; es[j][0] = a;
+          const d = len(i) + len(j) - before;
+          if (!accept(d)) { es[i][0] = a; es[j][0] = b; continue; }
+          cost += d;
+          const fi = esEdge[i].from; esEdge[i].from = esEdge[j].from; esEdge[j].from = fi;
+          if (a.r !== b.r) {
+            for (const m of [inc, own]) {
+              const la = m.get(a.r), lb = m.get(b.r);
+              if (la?.includes(i)) la[la.indexOf(i)] = j;
+              if (lb?.includes(j)) lb[lb.indexOf(j)] = i;
+            }
+          }
           continue;
         }
         if (pTurn && rnd() < pTurn) {
@@ -741,52 +845,38 @@ function layoutOnce(T, net, scale, opts) {
           if (!nb || nb === ob) continue;
           const p = pos.get(r), ox = p.x, oy = p.y;
           const nx = ox + Math.floor((ob.w - nb.w) / 2), ny = oy + Math.floor((ob.h - nb.h) / 2);
-          let ov0 = 0, ov1 = 0;
-          if (soft) { if (nx < gap) continue; ov0 = overlap(r, ox, oy); blocks.set(r, nb); ov1 = overlap(r, nx, ny); }
-          else {
-            blocks.set(r, nb);
-            if (clash(r, nx, ny)) { blocks.set(r, ob); continue; }
-          }
-          blocks.set(r, ob);
-          const ids = inc.get(r) || [];
-          const before = sumLen(ids) + sumLen(outEdges), bb = lambda * bbox();
-          blocks.set(r, nb); p.x = nx; p.y = ny; recompute();
-          const d = sumLen(ids) + sumLen(outEdges) - before + lambda * bbox() - bb + mu * (ov1 - ov0);
-          if (accept(d)) { cost += d; units.get(r).block = nb; }
-          else { blocks.set(r, ob); p.x = ox; p.y = oy; recompute(); }
+          tryMove(own.get(r) || NONE, () => {
+            let dov = 0;
+            if (soft) { dov -= overlap(r, ox, oy); blocks.set(r, nb); dov += overlap(r, nx, ny); }
+            else { blocks.set(r, nb); if (clash(r, nx, ny)) { blocks.set(r, ob); return null; } }
+            p.x = nx; p.y = ny;
+            return dov;
+          }, () => { blocks.set(r, ob); p.x = ox; p.y = oy; });
+          if (blocks.get(r) === nb) units.get(r).block = nb;
           continue;
         }
         const r = reps[Math.floor(rnd() * reps.length)];
         const p = pos.get(r), x = p.x + Math.round((rnd() * 2 - 1) * R), y = p.y + Math.round((rnd() * 2 - 1) * R);
-        let ov0 = 0, ov1 = 0;
-        if (soft) { if (x < gap) continue; ov0 = overlap(r, p.x, p.y); ov1 = overlap(r, x, y); }
-        else if (clash(r, x, y)) continue;
-        const ids = inc.get(r) || [];
-        const before = sumLen(ids) + sumLen(outEdges), bb = lambda * bbox();
         const ox = p.x, oy = p.y;
-        p.x = x; p.y = y;
-        recompute();
-        const d = sumLen(ids) + sumLen(outEdges) - before + lambda * bbox() - bb + mu * (ov1 - ov0);
-        if (accept(d)) cost += d;
-        else { p.x = ox; p.y = oy; recompute(); }
+        tryMove(own.get(r) || NONE, () => {
+          let dov = 0;
+          if (soft) dov = overlap(r, x, y) - overlap(r, ox, oy);
+          else if (clash(r, x, y)) return null;
+          p.x = x; p.y = y;
+          return dov;
+        }, () => { p.x = ox; p.y = oy; });
       }
       T *= 0.9;
       R = Math.max(1, Math.round(R * 0.93));
       if (soft) mu *= opts.muGrow ?? 1.25;
     }
     if (softRounds >= rounds) legalize();
-    // Normalise: units from x = gap + 1, everything from y = gap.
-    let y0 = Infinity, x0 = Infinity;
-    for (const r of reps) { y0 = Math.min(y0, pos.get(r).y); x0 = Math.min(x0, pos.get(r).x); }
-    for (const y of ioY.values()) y0 = Math.min(y0, y);
-    const dx = gap + 1 - x0, dy = gap - y0;
-    const out = new Map();
-    let W = 0, H = 0;
-    for (const r of reps) { const p = pos.get(r); out.set(r, { x: p.x + dx, y: p.y + dy }); W = Math.max(W, p.x + dx + blocks.get(r).w); H = Math.max(H, p.y + dy + blocks.get(r).h); }
-    W += gap + 1;
-    for (const [id, y] of ioY) { out.set(id, { x: byId.get(id).type === "input" ? 0 : W - 1, y: y + dy }); H = Math.max(H, y + dy + 1); }
-    H += gap;
-    return { pos: out, W, H };
+    // Normalise: the box from (0, 0).
+    recompute();
+    const out = new Map(), side = new Map();
+    for (const r of reps) { const p = pos.get(r); out.set(r, { x: p.x - bx0, y: p.y - by0 }); }
+    for (const [id, v] of io) { const [x, y] = ioAt(v); out.set(id, { x: x - bx0, y: y - by0 }); side.set(id, v.side); }
+    return { pos: out, W: bx1 - bx0 + 1, H: by1 - by0 + 1, side };
   }
 
   // The springs (opts.force): settle the units as rigid bodies off the grid
@@ -934,21 +1024,23 @@ function layoutOnce(T, net, scale, opts) {
     }
   }
 
-  // Nets: one per edge.
+  // Nets: one per edge. A stub's side is its outward direction: an input's
+  // belt never faces it, an output's ends facing it.
+  const ioSide = (id) => P.side?.get(id) ?? (byId.get(id).type === "input" ? 2 : 0);
   const nets = [];
   const pins = { ins: [], outs: [] };
-  for (const id of net.ins) { const n = byId.get(id), p = P.pos.get(id); pins.ins.push({ name: n.name, x: p.x, y: p.y, node: id }); }
-  for (const id of net.outs) { const n = byId.get(id), p = P.pos.get(id); pins.outs.push({ name: n.name, x: W - 1, y: p.y, node: id }); }
+  for (const id of net.ins) { const n = byId.get(id), p = P.pos.get(id); pins.ins.push({ name: n.name, x: p.x, y: p.y, node: id, side: ioSide(id) }); }
+  for (const id of net.outs) { const n = byId.get(id), p = P.pos.get(id); pins.outs.push({ name: n.name, x: p.x, y: p.y, node: id, side: ioSide(id) }); }
   const seedBelts = [];
   for (const e of net.edges) {
     const src = byId.get(e.from[0]), dst = byId.get(e.to[0]);
     let to;
-    if (dst.type === "output") { const p = P.pos.get(dst.id); to = { x: W - 1, y: p.y, face: 0 }; }
+    if (dst.type === "output") { const p = P.pos.get(dst.id); to = { x: p.x, y: p.y, face: ioSide(dst.id) }; }
     else if (direct.has(e)) continue;
     else { const r = repOf(dst.id), p = P.pos.get(r), pin = blocks.get(r).pinMap.get(pk(dst.id, "in", e.to[1])); to = { x: p.x + pin.x, y: p.y + pin.y, face: pin.face }; }
     if (src.type === "seed") { seedBelts.push({ ...to, seeds: e.seeds }); continue; }
     let from;
-    if (src.type === "input") { const p = P.pos.get(src.id); from = { x: 0, y: p.y, input: true }; }
+    if (src.type === "input") { const p = P.pos.get(src.id); from = { x: p.x, y: p.y, input: true, side: ioSide(src.id) }; }
     else { const r = repOf(src.id), p = P.pos.get(r), pin = blocks.get(r).pinMap.get(pk(src.id, "out", e.from[1])); from = { x: p.x + pin.x, y: p.y + pin.y }; }
     nets.push({ e, from, to, path: null });
   }
@@ -1010,7 +1102,7 @@ function layoutOnce(T, net, scale, opts) {
       }
       for (let d = 0; d < 4; d++) {
         if (a !== 4 && d === opp(a)) continue;
-        if (ci === sI && S.input && d === 2) continue;      // an input stub never faces off the edge
+        if (ci === sI && S.input && d === S.side) continue;      // an input stub never faces off the edge
         const turn = a !== 4 && d !== a ? TURN : 0;
         const nx = cx + STEP[d][0], ny = cy + STEP[d][1];
         if (passable(nx, ny, k) && idx(nx, ny) !== sI) {
@@ -1125,7 +1217,7 @@ function layoutOnce(T, net, scale, opts) {
   });
   const at2 = new Map([...at].map(([id, i]) => [id, newIdx[i]]));
   for (const p of [...pins.ins, ...pins.outs]) delete p.e;
-  return { entries: out, w: sq.w, h: sq.h, at: at2, pins, scale, direct };
+  return { entries: out, w: sq.w, h: sq.h, at: at2, pins, scale, direct, net };
 }
 
 // --- the squeeze: delete every column (row) that is only slack ----------------
