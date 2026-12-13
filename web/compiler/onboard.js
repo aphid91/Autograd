@@ -32,6 +32,16 @@ const key = (a, b) => `${a}:${b}`;
 
 export function lvs(T, net, lay, { board, sim, ox, oy }) {
   const bad = [];
+  // A queue is one run through its serpentine: its two edges are one.
+  const fifos = new Set(net.nodes.filter(n => n.type === "fifo").map(n => n.id));
+  if (fifos.size) {
+    const edges = net.edges.filter(e => !fifos.has(e.from[0]) && !fifos.has(e.to[0]));
+    for (const id of fifos) {
+      const a = net.edges.find(e => e.to[0] === id), b = net.edges.find(e => e.from[0] === id);
+      edges.push({ from: a.from, to: b.to, seeds: [...a.seeds, ...b.seeds] });
+    }
+    net = { ...net, nodes: net.nodes.filter(n => !fifos.has(n.id)), edges };
+  }
   const byId = new Map(net.nodes.map(n => [n.id, n]));
   const rowOf = new Map();          // node id -> row
   lay.entries.forEach((e, i) => {
@@ -43,7 +53,7 @@ export function lvs(T, net, lay, { board, sim, ox, oy }) {
   const outPin = new Map(lay.pins.outs.map(p => [p.node, p]));
   const usedSegs = new Set();
   const seedsOf = (seg) => { const v = []; for (let k = seg.head; k < seg.tail; k++) v.push(seg.payload[k % seg.cap]); return v; };
-  const name = (id) => `${byId.get(id).type} #${id}`;
+  const name = (id) => (id === undefined ? "an unlisted machine" : `${byId.get(id)?.type ?? "node"} #${id}`);
 
   for (const e of net.edges) {
     const src = byId.get(e.from[0]), dst = byId.get(e.to[0]);
@@ -106,6 +116,11 @@ export function lvs(T, net, lay, { board, sim, ox, oy }) {
     const w = [...(want.get(id) || [])].sort((a, b) => a - b);
     if (JSON.stringify(g.drains) !== JSON.stringify(w)) bad.push(`${name(id)} sends on ${JSON.stringify(g.drains)}, expected ${JSON.stringify(w)}`);
   }
+  for (const n of net.nodes) {
+    if (n.type !== "source" || !rowOf.has(n.id)) continue;
+    const r = rowOf.get(n.id);
+    if (!Object.is(Math.fround(board.emitOf(r, T.types[board.field(r, T.entity.F_TYPE)])), Math.fround(n.emit))) bad.push(`${name(n.id)} emits the wrong value`);
+  }
   const machines = net.nodes.filter(n => !["input", "output", "seed"].includes(n.type)).length;
   if (sim.gates.length !== machines + docks.size) bad.push(`${sim.gates.length} machines on the board, expected ${machines + docks.size}`);
   return bad;
@@ -114,18 +129,21 @@ export function lvs(T, net, lay, { board, sim, ox, oy }) {
 // Feed each input stub's tail and take from each output stub's head, as a
 // belt joined on either side would, and tick until every output has a value
 // per activation.
-export function runOnBoard(T, net, lay, inputs, { maxTicks = 20000, placed = null } = {}) {
+export function runOnBoard(T, net, lay, inputs, { maxTicks = 20000, placed = null, want = null } = {}) {
   const P = placed || placeOnBoard(T, lay);
   const { sim, ox, oy } = P;
   sim.setSleeping(false);
   const byId = new Map(net.nodes.map(n => [n.id, n]));
   const ins = lay.pins.ins.map(p => ({ seg: sim.segmentAt(ox + p.x, oy + p.y), q: [...(inputs[p.name] || [])] }));
   const outs = lay.pins.outs.map(p => ({ seg: sim.segmentAt(ox + p.x, oy + p.y), name: p.name, got: [] }));
-  const target = net.ins.length ? Math.min(...net.ins.map(id => (inputs[byId.get(id).name] || []).length)) : 1;
+  // How many values each output should get: `want` per output name, or an
+  // activation program's count.
+  const count = net.ins.length ? Math.min(...net.ins.map(id => (inputs[byId.get(id).name] || []).length)) : 1;
+  const tgt = (name) => (want ? (want[name] ?? 0) : count);
   const L = (seg) => seg.length * sim.UNIT;
   let t = 0;
   for (; t < maxTicks; t++) {
-    if (outs.every(o => o.got.length >= target)) break;
+    if (outs.every(o => o.got.length >= tgt(o.name))) break;
     for (const i of ins) {
       if (i.q.length && i.seg && sim.hasRoom(i.seg, sim.tick)) sim.push(i.seg, i.q.shift(), sim.tick);
     }
@@ -139,5 +157,5 @@ export function runOnBoard(T, net, lay, inputs, { maxTicks = 20000, placed = nul
       }
     }
   }
-  return { outputs: Object.fromEntries(outs.map(o => [o.name, o.got])), ticks: t, stalled: !outs.every(o => o.got.length >= target) };
+  return { outputs: Object.fromEntries(outs.map(o => [o.name, o.got])), ticks: t, stalled: !outs.every(o => o.got.length >= tgt(o.name)) };
 }

@@ -15,6 +15,26 @@
 //                        token that selects the initial value; a Route per
 //                        variable sends it round again or out
 //   a loop whose variables are all constants is run at compile time
+//   (peeled: the moment a variable comes to vary, the rest is built)
+//
+// Streams: every read, emit, push and pop is an EFFECT on a stream, and the
+// effects on one stream must happen in program order, wherever in the
+// control flow they sit. Each region (a block, a branch, a loop body) yields
+// per stream either a PATTERN -- a fixed list of slots per execution, one
+// wire each, which composes for free (sequence: concatenate; branches with
+// equal counts: join slot by slot) -- or a DYNAMIC stream: its data (v) and a
+// marker stream f, one D (+1) per datum and one E (-1) closing each
+// execution. Three small gadgets put dynamic streams in order: seq (one
+// region after another), if (the side a condition picks) and the loop
+// (events until the exit). For reads the same gadgets run backwards: the
+// markers say where the next input value must go, and Routes take it there.
+// So a single read site is a plain belt, and the machinery appears only
+// where the order is decided at run time. See compiler.md and CLAUDE.md.
+//
+// GO is a hidden variable carrying one token per execution of wherever it
+// is: a constant emitted, or a loop variable starting from a constant, is
+// released by it, or it would be a Source's endless stream. After a read the
+// value read is the GO.
 //
 // Then dead machines are dropped, and every wire used more than once is
 // copied (fanout()): through the pass-through output of a consumer that
@@ -22,11 +42,13 @@
 // both x.
 //
 // The netlist:
-//   nodes  [{ id, type, consts: { ch: value }, name? }]   type: a machine's
-//          types.json name, or "input" / "output" (the program's streams), or
-//          "seed" (a token from nowhere: a seeded belt and nothing feeding it)
+//   nodes  [{ id, type, consts: { ch: value }, name?, emit?, cap? }]   type: a
+//          machine's types.json name ("source" carries its emit value), or
+//          "input" / "output" (the program's streams), "seed" (a token from
+//          nowhere: a seeded belt and nothing feeding it), or "fifo" (a
+//          queue: a belt of `cap` places between its pushes and its pops)
 //   edges  [{ from: [id, ch], to: [id, ch], seeds: [values], back? }]   back:
-//          a loop's edge into its entry Merge (a cycle is closed by these)
+//          an edge closing a cycle (a loop's way back, a gadget's state)
 //   ins, outs   node ids in declaration order
 
 import { CompileError } from "./parse.js";
@@ -34,6 +56,11 @@ import * as ops from "./ops.js";
 
 const f = Math.fround;
 const FUEL = 100000;          // iterations of a compile-time loop
+const UNROLL_FX = 64;         // ...of one with effects, before it is built instead
+const D = 1, E = -1;          // markers: a datum, the end of an execution
+const GO = "%go";
+const EMPTY = () => ({ pat: [] });
+const isEmpty = (x) => !x.dyn && !x.pat.length;
 
 // --- machine facts, read from types.json --------------------------------------
 
@@ -101,10 +128,11 @@ function exprReads(e, out = new Set()) {
 function stmtReads(s, out = new Set()) {
   if (!s) return out;
   switch (s.k) {
-    case "let": case "assign": exprReads(s.value, out); break;
+    case "let": case "assign": case "emit": exprReads(s.value, out); break;
     case "block": for (const t of s.body) stmtReads(t, out); break;
     case "if": exprReads(s.c, out); stmtReads(s.then, out); stmtReads(s.else, out); break;
     case "while": exprReads(s.c, out); stmtReads(s.body, out); break;
+    case "forever": stmtReads(s.body, out); break;
   }
   return out;
 }
@@ -114,7 +142,7 @@ function stmtAssigns(s, out = new Set()) {
     case "assign": out.add(s.name); break;
     case "block": for (const t of s.body) stmtAssigns(t, out); break;
     case "if": stmtAssigns(s.then, out); stmtAssigns(s.else, out); break;
-    case "while": stmtAssigns(s.body, out); break;
+    case "while": case "forever": stmtAssigns(s.body, out); break;
   }
   return out;
 }
@@ -129,6 +157,9 @@ export class Lowerer {
     this.nodes = [];
     this.stack = [];
     this.loopMemo = new Map();
+    this.fxE = new Map();     // the current region's effects, per stream
+    this.fxR = new Map();
+    this.readSites = [];      // every read's relay, to drain any whose value goes unused
   }
 
   node(type, nIn, nOut, extra = {}) {
@@ -222,6 +253,7 @@ export class Lowerer {
     switch (e.k) {
       case "cmp": return this.cmp(e.op, this.expr(e.l, env), this.expr(e.r, env));
       case "logic": {
+        if (this.exprLoops(e.r)) throw new CompileError(`a read or a loop on the right of '${e.op}' would always run here: use an if`, e.line, e.col);
         const a = this.cond(e.l, env), b = this.cond(e.r, env);
         return e.op === "&&" ? this.and(a, b) : this.or(a, b);
       }
@@ -248,11 +280,17 @@ export class Lowerer {
         if (!isWire(c.s)) return this.truth(c) ? this.expr(e.a, env) : this.expr(e.b, env);
         if (!this.exprLoops(e.a) && !this.exprLoops(e.b)) return this.mux(c, this.expr(e.a, env), this.expr(e.b, env));
         // A loop in an arm: steer, so only the arm chosen runs.
-        const reads = new Set([...exprReads(e.a), ...exprReads(e.b)]);
-        const [e1, e2] = this.steer(c, env, reads);
-        return this.join(c, this.expr(e.a, e1), this.expr(e.b, e2));
+        const reads = new Set([GO, ...exprReads(e.a), ...exprReads(e.b)]);
+        const [e1, e2] = this.steer(c, env, [...reads].filter(n => env.vars.has(n)));
+        let va, vb;
+        const fx1 = this.capture(() => { va = this.expr(e.a, e1); });
+        const fx2 = this.capture(() => { vb = this.expr(e.b, e2); });
+        env.vars.set(GO, this.join(c, e1.vars.get(GO), e2.vars.get(GO), "go"));
+        this.appendIf(c, fx1, fx2);
+        return this.join(c, va, vb);
       }
       case "call": return this.call(e, env);
+      case "read": return this.read(e, env);
     }
     throw new CompileError(`cannot compile a '${e.k}'`, e.line, e.col);
   }
@@ -271,14 +309,18 @@ export class Lowerer {
     const args = e.args.map(a => this.expr(a, env));
     const fenv = new Env();
     fn.params.forEach((p, i) => fenv.declare({ name: p, line: fn.line, col: fn.col }, args[i]));
+    fenv.vars.set(GO, env.vars.get(GO));      // effects inside go on in order
     this.stack.push(fn.name);
     try {
       for (const s of fn.body) this.stmt(s, fenv);
-      return this.expr(fn.ret, fenv);
+      const v = this.expr(fn.ret, fenv);
+      env.vars.set(GO, fenv.vars.get(GO));
+      return v;
     } finally { this.stack.pop(); }
   }
 
-  // Does running this need a loop (its own, or one in a function it calls)?
+  // Must running this be steered rather than computed on both sides: does it
+  // loop, or touch a stream (its own code, or a function it calls)?
   fnLoops(name, seen = new Set()) {
     if (this.loopMemo.has(name)) return this.loopMemo.get(name);
     const fn = this.prog.fns.get(name);
@@ -294,6 +336,7 @@ export class Lowerer {
       case "binary": case "cmp": case "logic": return this.exprLoops(e.l, seen) || this.exprLoops(e.r, seen);
       case "cond": return this.exprLoops(e.c, seen) || this.exprLoops(e.a, seen) || this.exprLoops(e.b, seen);
       case "call": return e.args.some(a => this.exprLoops(a, seen)) || this.fnLoops(e.name, seen);
+      case "read": return true;
     }
     return false;
   }
@@ -303,7 +346,7 @@ export class Lowerer {
       case "let": case "assign": return this.exprLoops(s.value, seen);
       case "block": return s.body.some(t => this.stmtLoops(t, seen));
       case "if": return this.exprLoops(s.c, seen) || this.stmtLoops(s.then, seen) || this.stmtLoops(s.else, seen);
-      case "while": return true;
+      case "while": case "forever": case "emit": return true;
     }
     return false;
   }
@@ -328,6 +371,189 @@ export class Lowerer {
     return this.out(this.gate("merge", c.n ? [v2, v1, c.s] : [v1, v2, c.s], name ? `join ${name}` : "join"), 0);
   }
 
+  // --- effects: reads and emits, put in program order ----------------------
+  //
+  // A region's effects on one stream: { pat: [slots] } -- a fixed number per
+  // execution, each slot a wire (emit: the value; read: a relay the value
+  // will be delivered to) -- or { dyn: true, v, f }: the data (emit: a wire;
+  // read: a relay port the values are delivered to; null if it never has
+  // any) and the markers f, a D per datum and an E closing each execution.
+
+  fxList(map, stream) {
+    if (!map.has(stream)) map.set(stream, []);
+    return map.get(stream);
+  }
+  relay(extra = {}) { return this.node("relay", 1, 1, extra); }
+  setRelay(r, w) {
+    if (r.ins[0]) throw new Error("internal: a relay fed twice");
+    r.ins[0] = this.slot(w);
+  }
+  // A constant, once per token of GO.
+  trigger(v, env) {
+    return this.out(this.gate("swap", [env.vars.get(GO), v, v], "const"), 1);
+  }
+
+  read(e, env) {
+    const r = this.relay({ read: e.stream });
+    this.readSites.push(r);
+    this.fxList(this.fxR, e.stream).push({ pat: [r] });
+    const w = this.out(r, 0);
+    env.vars.set(GO, w);          // what comes after waits for it
+    return w;
+  }
+  emit(s, env) {
+    let v = this.expr(s.value, env);
+    if (!isWire(v)) v = this.trigger(v, env);
+    this.fxList(this.fxE, s.stream).push({ pat: [v] });
+  }
+
+  // Run `fn` with fresh effect lists; return the region's effects per stream.
+  capture(fn) {
+    const saveE = this.fxE, saveR = this.fxR;
+    this.fxE = new Map(); this.fxR = new Map();
+    try {
+      fn();
+      const fold = (map, kind) => new Map([...map].map(([k, list]) => [k, list.reduce((a, b) => this.seqX(kind, a, b), EMPTY())]));
+      return { E: fold(this.fxE, "E"), R: fold(this.fxR, "R") };
+    } finally { this.fxE = saveE; this.fxR = saveR; }
+  }
+  // Append a region's effects to the current one, stream by stream.
+  append(fx) {
+    for (const [k, x] of fx.E) if (!isEmpty(x)) this.fxList(this.fxE, k).push(x);
+    for (const [k, x] of fx.R) if (!isEmpty(x)) this.fxList(this.fxR, k).push(x);
+  }
+  streamsOf(...fxs) {
+    const E = new Set(), R = new Set();
+    for (const fx of fxs) { for (const k of fx.E.keys()) E.add(k); for (const k of fx.R.keys()) R.add(k); }
+    return { E: [...E], R: [...R] };
+  }
+
+  // A pattern made dynamic. Emits: the slots taken in turn by a chain of
+  // Merges, each clocked by its own pass-through looped back with the
+  // pattern seeded on it. Reads: the same with Routes.
+  toDyn(kind, x) {
+    if (x.dyn) return x;
+    const n = x.pat.length;
+    const f = this.ringPattern([...Array(n).fill(D), E]);
+    if (!n) return { dyn: true, v: null, f };
+    return { dyn: true, v: kind === "E" ? this.serialize(x.pat) : this.deserialize(x.pat), f };
+  }
+  // An endless marker pattern: a Max whose first output loops back into it
+  // through a belt seeded with the pattern. One marker is just a constant.
+  ringPattern(pat) {
+    if (pat.length === 1) return pat[0];
+    const m = this.node("max", 2, 2, { label: "pattern" });
+    m.ins[0] = { w: this.out(m, 0), back: true, seeds: pat };
+    m.ins[1] = { c: ops.NEG_HUGE };
+    return this.out(m, 1);
+  }
+  serialize(ws) {
+    let acc = ws[ws.length - 1];
+    for (let i = ws.length - 2; i >= 0; i--) {
+      const rest = ws.length - 1 - i;
+      const m = this.node("merge", 3, 2, { label: "in turn" });
+      m.ins[0] = this.slot(ws[i]); m.ins[1] = this.slot(acc);
+      m.ins[2] = { w: this.out(m, 1), back: true, seeds: [D, ...Array(rest).fill(E)] };
+      acc = this.out(m, 0);
+    }
+    return acc;
+  }
+  deserialize(rs) {
+    if (rs.length === 1) return rs[0];
+    const port = this.relay();
+    let src = this.out(port, 0);
+    for (let i = 0; i < rs.length - 1; i++) {
+      const rest = rs.length - 1 - i;
+      const r = this.node("route", 2, 3, { label: "in turn" });
+      r.ins[0] = this.slot(src);
+      r.ins[1] = { w: this.out(r, 2), back: true, seeds: [D, ...Array(rest).fill(E)] };
+      this.setRelay(rs[i], this.out(r, 1));
+      src = this.out(r, 0);
+    }
+    this.setRelay(rs[rs.length - 1], src);
+    return port;
+  }
+  // Data from two sources in the order `ctl` gives (> 0: the first), or two
+  // destinations for one source.
+  pick(kind, a, b, ctl, aLater = false) {
+    if (!a || !b) return a || b;
+    if (kind === "E") {
+      const m = this.gate("merge", [a, b, ctl], "order");
+      if (aLater) m.ins[0].back = true;
+      return this.out(m, 0);
+    }
+    const port = this.relay();
+    const r = this.gate("route", [this.out(port, 0), ctl], "order");
+    this.setRelay(a, this.out(r, 1));
+    this.setRelay(b, this.out(r, 0));
+    return port;
+  }
+
+  // A then B. State sig: -1 while taking A's markers, +1 while taking B's.
+  // A's closing E is dropped (emit = max(sig, t)); B's ends the whole.
+  seqX(kind, A, B) {
+    if (!A.dyn && !B.dyn) return { pat: [...A.pat, ...B.pat] };
+    if (isEmpty(A)) return B;
+    if (isEmpty(B)) return A;
+    A = this.toDyn(kind, A); B = this.toDyn(kind, B);
+    // B's lanes are only taken after A's, and B's markers and data may well
+    // depend on A's (a read whose value bounds a later loop): edges back in
+    // program time, so marked as such for the ordering passes.
+    const tm = this.node("merge", 3, 2, { label: "seq" });
+    tm.ins[0] = this.slot(B.f, { back: true }); tm.ins[1] = this.slot(A.f);
+    const t = this.out(tm, 0), sig = this.out(tm, 1);
+    const keep = this.out(this.gate("max", [sig, t], "seq"), 0);
+    const f = this.out(this.gate("route", [t, keep], "seq"), 1);
+    const ctl = this.out(this.gate("route", [sig, t], "seq"), 1);
+    tm.ins[2] = { w: this.out(this.gate("mac", [sig, t, -0], "seq"), 2), back: true, seeds: [-1] };
+    return { dyn: true, v: this.pick(kind, B.v, A.v, ctl, true), f };
+  }
+
+  // The side condition c picks, once per execution. State: the side is
+  // fetched from c at each execution's start and held while its markers
+  // are D.
+  ifX(kind, c, A, B) {
+    if (!isWire(c.s)) return this.truth(c) ? A : B;
+    if (!A.dyn && !B.dyn && A.pat.length === B.pat.length) {
+      if (kind === "E") return { pat: A.pat.map((w, i) => this.join(c, w, B.pat[i], "emit")) };
+      return { pat: A.pat.map((ra, i) => {
+        const r = this.relay();
+        const rt = this.gate("route", [this.out(r, 0), c.s], "steer read");
+        this.setRelay(ra, this.out(rt, c.n ? 0 : 1));
+        this.setRelay(B.pat[i], this.out(rt, c.n ? 1 : 0));
+        return r;
+      }) };
+    }
+    if (isEmpty(A) && isEmpty(B)) return EMPTY();
+    A = this.toDyn(kind, A); B = this.toDyn(kind, B);
+    const sm = this.node("merge", 3, 2, { label: "if fx" });
+    sm.ins[1] = this.slot(c.s);
+    const [la, lb] = c.n ? [B, A] : [A, B];     // lane a is taken when > 0
+    const tm = this.gate("merge", [la.f, lb.f, this.out(sm, 0)], "if fx");
+    const t = this.out(tm, 0);
+    const hold = this.out(this.gate("route", [this.out(tm, 1), t], "if fx"), 1);
+    sm.ins[0] = { w: hold, back: true };
+    sm.ins[2] = { w: t, back: true, seeds: [-1] };
+    return { dyn: true, v: this.pick(kind, la.v, lb.v, hold), f: t };
+  }
+
+  // A loop: per event (each test of the condition) the header's effects,
+  // then -- if it continues -- the body's. Across events the E closing each
+  // event is dropped, except the exit's.
+  loopX(kind, p, H, Body) {
+    if (isEmpty(H) && isEmpty(Body)) return EMPTY();
+    const ev = this.toDyn(kind, this.seqX(kind, H, this.ifX(kind, p, Body, EMPTY())));
+    const pF = !isWire(p.s) ? (this.truth(p) ? -1 : 1)
+      : this.out(this.gate("swap", p.n ? [p.s, -1, 1] : [p.s, 1, -1], "exit?"), 1);
+    // The exit test is taken only at the E closing an event, after the
+    // header's effects (which it may depend on): a lane back in time.
+    const pm = this.gate("merge", [1, pF, ev.f], "loop fx");
+    if (pm.ins[1].w) pm.ins[1].back = true;
+    const pE = this.out(pm, 0);
+    const f = this.out(this.gate("route", [ev.f, pE], "loop fx"), 1);
+    return { dyn: true, v: ev.v, f };
+  }
+
   // --- statements ----------------------------------------------------------------
   scoped(s, env) { env.push(); this.stmt(s, env); env.pop(); }
 
@@ -335,6 +561,7 @@ export class Lowerer {
     switch (s.k) {
       case "let": env.declare(s, this.expr(s.value, env)); return;
       case "assign": env.set(s, this.expr(s.value, env)); return;
+      case "emit": return this.emit(s, env);
       case "block":
         env.push();
         for (const t of s.body) this.stmt(t, env);
@@ -342,6 +569,7 @@ export class Lowerer {
         return;
       case "if": return this.ifStmt(s, env);
       case "while": return this.whileStmt(s, env);
+      case "forever": return this.loop(s, { k: "num", v: 1, line: s.line, col: s.col }, s.body, env, true);
     }
     throw new CompileError(`cannot compile a '${s.k}' here`, s.line, s.col);
   }
@@ -361,110 +589,164 @@ export class Lowerer {
       for (const name of outer) env.vars.set(name, this.mux(c, e1.vars.get(name), e2.vars.get(name)));
       return;
     }
-    const touched = new Set([...stmtReads(s.then), ...stmtReads(s.else), ...stmtAssigns(s.then), ...stmtAssigns(s.else)]);
+    const touched = new Set([GO, ...stmtReads(s.then), ...stmtReads(s.else), ...stmtAssigns(s.then), ...stmtAssigns(s.else)]);
     const [e1, e2] = this.steer(c, env, [...touched].filter(n => env.vars.has(n)));
-    this.scoped(s.then, e1);
-    if (s.else) this.scoped(s.else, e2);
-    const assigned = new Set([...stmtAssigns(s.then), ...stmtAssigns(s.else)]);
+    const fx1 = this.capture(() => this.scoped(s.then, e1));
+    const fx2 = this.capture(() => { if (s.else) this.scoped(s.else, e2); });
+    const assigned = new Set([GO, ...stmtAssigns(s.then), ...stmtAssigns(s.else)]);
     for (const name of outer) {
       if (assigned.has(name)) env.vars.set(name, this.join(c, e1.vars.get(name), e2.vars.get(name), name));
     }
+    this.appendIf(c, fx1, fx2);
+  }
+  appendIf(c, fx1, fx2) {
+    const st = this.streamsOf(fx1, fx2);
+    for (const k of st.E) { const x = this.ifX("E", c, fx1.E.get(k) || EMPTY(), fx2.E.get(k) || EMPTY()); if (!isEmpty(x)) this.fxList(this.fxE, k).push(x); }
+    for (const k of st.R) { const x = this.ifX("R", c, fx1.R.get(k) || EMPTY(), fx2.R.get(k) || EMPTY()); if (!isEmpty(x)) this.fxList(this.fxR, k).push(x); }
   }
 
-  whileStmt(s, env) {
-    const outer = [...env.vars.keys()];
-    const assigned = stmtAssigns(s.body);
-    const reads = new Set([...stmtReads(s.body), ...exprReads(s.c)]);
-    const L = outer.filter(n => assigned.has(n) || (reads.has(n) && isWire(env.vars.get(n)))).sort();
-    if (!L.some(n => isWire(env.vars.get(n)))) {
-      // Nothing it touches varies at run time: run it now.
+  whileStmt(s, env) { this.loop(s, s.c, s.body, env, false); }
+
+  // while (cond) body, or forever body. Peeled at compile time for as long
+  // as nothing it touches varies; then built.
+  loop(s, cond, bodyStmt, env, forever) {
+    const effects = this.stmtLoops(bodyStmt) || this.exprLoops(cond);
+    const varying = (n) => n !== GO && isWire(env.vars.get(n));
+    if (!forever) {
       for (let i = 0; ; i++) {
-        const c = this.cond(s.c, env);
+        const assigned = stmtAssigns(bodyStmt);
+        const reads = new Set([...stmtReads(bodyStmt), ...exprReads(cond)]);
+        const touched = [...env.vars.keys()].filter(n => assigned.has(n) || reads.has(n));
+        if (touched.some(varying) || this.exprLoops(cond)) break;
+        if (effects && i >= UNROLL_FX) break;
+        const c = this.cond(cond, env);
         if (isWire(c.s)) throw new Error("internal: a constant loop has a varying condition");
         if (!this.truth(c)) return;
         if (i >= FUEL) throw new CompileError(`this loop does not end (it was run at compile time, ${FUEL} times)`, s.line, s.col);
-        this.scoped(s.body, env);
+        this.scoped(bodyStmt, env);
       }
     }
+    const outer = [...env.vars.keys()];
+    const entry = env.clone();             // the values on entry (the env changes below)
+    const assigned = stmtAssigns(bodyStmt);
+    const reads = new Set([...stmtReads(bodyStmt), ...exprReads(cond)]);
+    const L = outer.filter(n => n === GO || assigned.has(n) || (reads.has(n) && isWire(env.vars.get(n)))).sort();
     const merges = new Map(), inside = env.clone();
     for (const name of L) {
       const m = this.node("merge", 3, 2, { label: `loop ${name}` });
       merges.set(name, m);
       inside.vars.set(name, this.out(m, 0));
     }
-    const c = this.cond(s.c, inside);
-    if (!isWire(c.s)) {
-      if (this.truth(c)) throw new CompileError("this loop never ends: its condition is always true", s.line, s.col);
-      return;   // never runs; the merges are dead and dropped
+    let c;
+    const H = this.capture(() => { c = this.cond(cond, inside); });
+    if (!isWire(c.s) && !this.truth(c)) return;      // never runs; the merges are dead
+    if (!forever && !isWire(c.s)) throw new CompileError("this loop never ends: its condition is always true (write forever if that is meant)", s.line, s.col);
+    const body = forever ? inside : env.clone(), exits = new Map();
+    if (!forever) {
+      for (const name of L) {
+        const r = this.gate("route", [inside.vars.get(name), c.s], `loop ${name}`);
+        body.vars.set(name, this.out(r, c.n ? 0 : 1));
+        exits.set(name, this.out(r, c.n ? 1 : 0));
+      }
     }
-    const body = env.clone(), exits = new Map();
+    const B = this.capture(() => this.scoped(bodyStmt, body));
+    // The control: the predicate, one token per iteration, with a seed that
+    // selects the initial value. A forever loop's is a Source's endless "go
+    // round", after the same seed.
+    const ctl = forever ? this.out(this.node("source", 0, 3, { emit: 1, label: "forever" }), 0) : c.s;
+    const neg = forever ? false : c.n;
     for (const name of L) {
-      const r = this.gate("route", [inside.vars.get(name), c.s], `loop ${name}`);
-      body.vars.set(name, this.out(r, c.n ? 0 : 1));
-      exits.set(name, this.out(r, c.n ? 1 : 0));
+      const m = merges.get(name), back = body.vars.get(name);
+      let init = entry.vars.get(name);
+      if (!isWire(init)) init = this.trigger(init, entry);    // once per entry, not for ever
+      // back: "loop" -- an iteration boundary, unlike a gadget's back edges
+      // (see fanout()).
+      if (!neg) { m.ins[0] = this.slot(back, { back: "loop" }); m.ins[1] = this.slot(init); }
+      else { m.ins[0] = this.slot(init); m.ins[1] = this.slot(back, { back: "loop" }); }
+      m.ins[2] = { w: ctl, back: "loop", seeds: [neg ? 1 : 0] };
+      if (!forever) env.vars.set(name, exits.get(name));
     }
-    this.scoped(s.body, body);
-    for (const name of L) {
-      const m = merges.get(name), init = env.vars.get(name), back = body.vars.get(name);
-      // The control is the predicate, one token per iteration, plus a seed
-      // that selects the initial value. Lane a is taken when it is > 0.
-      if (!c.n) { m.ins[0] = this.slot(back, { back: true }); m.ins[1] = this.slot(init); }
-      else { m.ins[0] = this.slot(init); m.ins[1] = this.slot(back, { back: true }); }
-      m.ins[2] = { w: c.s, back: true, seeds: [c.n ? 1 : 0] };
-      env.vars.set(name, exits.get(name));
-    }
+    const p = forever ? { s: 1, n: false } : c;
+    const st = this.streamsOf(H, B);
+    for (const k of st.E) { const x = this.loopX("E", p, H.E.get(k) || EMPTY(), B.E.get(k) || EMPTY()); if (!isEmpty(x)) this.fxList(this.fxE, k).push(x); }
+    for (const k of st.R) { const x = this.loopX("R", p, H.R.get(k) || EMPTY(), B.R.get(k) || EMPTY()); if (!isEmpty(x)) this.fxList(this.fxR, k).push(x); }
   }
 
   // --- the whole program -------------------------------------------------------
   program() {
     const env = new Env();
-    const inputs = this.prog.ins.map((d, i) => {
-      const n = this.node("input", 0, 1, { name: d.name, index: i });
-      env.declare(d, this.out(n, 0));
-      return n;
-    });
-    for (const d of this.prog.outs) env.declare(d, 0);
-    for (const s of this.prog.body) this.stmt(s, env);
+    env.vars.set(GO, this.out(this.node("seed", 0, 1, { value: 1 }), 0));
+    const inputs = this.prog.ins.map((d, i) => this.node("input", 0, 1, { name: d.name, index: i }));
+    const top = this.capture(() => { for (const s of this.prog.body) this.stmt(s, env); });
     const outputs = this.prog.outs.map((d, i) => {
       const n = this.node("output", 1, 0, { name: d.name, index: i });
-      let v = env.vars.get(d.name);
-      if (!isWire(v)) v = this.constant(v, inputs);
-      n.ins[0] = this.slot(v);
+      const x = top.E.get(d.name);
+      if (!x || isEmpty(x)) throw new CompileError(`nothing is ever sent to the output '${d.name}'`, d.line, d.col);
+      n.ins[0] = this.slot(this.toDyn("E", x).v);
       return n;
     });
-    return { inputs, outputs };
-  }
-
-  // A constant output still needs one value per activation, not a Source's
-  // endless stream: a Swap passes it through once per token of the first
-  // input -- or, with no inputs, once, from a seed.
-  constant(v, inputs) {
-    const n = this.gate("swap", [null, v, v], "const");
-    if (inputs.length) n.ins[0] = { w: this.out(inputs[0], 0) };
-    else n.ins[0] = { w: this.out(this.node("seed", 0, 1), 0), seeds: [1] };
-    return this.out(n, 1);
+    const drains = [];
+    inputs.forEach((n, i) => {
+      const x = top.R.get(n.name);
+      if (!x || isEmpty(x)) {      // never read: drained, so it never backs up
+        drains.push(this.gate("floor", [this.out(n, 0)], `drain ${n.name}`));
+        return;
+      }
+      this.setRelay(this.toDyn("R", x).v, this.out(n, 0));
+    });
+    for (const q of this.prog.queues) {
+      const pushes = top.E.get(q.name), pops = top.R.get(q.name);
+      if (!pushes || isEmpty(pushes)) throw new CompileError(`nothing is ever pushed to the queue '${q.name}'`, q.line, q.col);
+      if (!pops || isEmpty(pops)) throw new CompileError(`nothing is ever popped from the queue '${q.name}'`, q.line, q.col);
+      const fifo = this.node("fifo", 1, 1, { cap: q.cap, name: q.name });
+      fifo.ins[0] = this.slot(this.toDyn("E", pushes).v);
+      this.setRelay(this.toDyn("R", pops).v, this.out(fifo, 0));
+    }
+    return { inputs, outputs, drains };
   }
 }
 
 // --- clean-up passes -------------------------------------------------------------
 
-// Keep only what an output depends on. An input nothing reads is drained by
-// a Floor with nowhere to send its result, so its stream never backs up.
-function prune(L, { inputs, outputs }) {
-  const live = new Set();
-  const stack = outputs.map(n => n.id);
-  while (stack.length) {
-    const id = stack.pop();
-    if (live.has(id)) continue;
-    live.add(id);
-    for (const s of L.nodes[id].ins) if (s && s.w) stack.push(s.w.n);
+// Relays (a read's placeholder for the value the stream networks deliver)
+// are resolved away, then only what an output depends on is kept. Every
+// read must still take its value, or its stream backs up: one whose value
+// nothing live uses is drained by a Floor with nowhere to send its result.
+function finalize(L, io) {
+  const resolve = (w) => {
+    for (let n = L.nodes[w.n], i = 0; n.type === "relay"; n = L.nodes[w.n], i++) {
+      if (!n.ins[0]) throw new Error("internal: a read was never connected");
+      if (i > L.nodes.length) throw new Error("internal: relays in a cycle");
+      w = n.ins[0].w;
+    }
+    return w;
+  };
+  for (const n of L.nodes) {
+    if (n.type === "relay") continue;
+    n.ins.forEach((sl, i) => { if (sl && sl.w) n.ins[i] = { ...sl, w: resolve(sl.w) }; });
   }
-  for (const n of inputs) {
-    if (live.has(n.id)) continue;
-    const d = L.gate("floor", [L.out(n, 0)], `drain ${n.name}`);
-    live.add(n.id); live.add(d.id);
+  const roots = [...io.outputs, ...io.drains].map(n => n.id);
+  for (;;) {
+    const live = new Set(), stack = [...roots];
+    while (stack.length) {
+      const id = stack.pop();
+      if (live.has(id)) continue;
+      live.add(id);
+      for (const sl of L.nodes[id].ins) if (sl && sl.w) stack.push(sl.w.n);
+    }
+    const used = new Set();
+    for (const id of live) for (const sl of L.nodes[id].ins) if (sl && sl.w) used.add(`${sl.w.n}:${sl.w.ch}`);
+    let added = false;
+    for (const r of L.readSites) {
+      const w = resolve({ n: r.id, ch: 0 });
+      if (used.has(`${w.n}:${w.ch}`)) continue;
+      const d = L.gate("floor", [w], `drain ${r.read}`);
+      roots.push(d.id);
+      used.add(`${w.n}:${w.ch}`);
+      added = true;
+    }
+    if (!added) return live;
   }
-  return live;
 }
 
 // Ancestors before descendants, ignoring the back edges of loops.
@@ -491,7 +773,20 @@ function topoOrder(L, live) {
       if (indeg.get(t) === 0) q.push(t);
     }
   }
-  if (order.size !== live.size) throw new Error("internal: the graph has a cycle without a back edge");
+  if (order.size !== live.size) {
+    // Name one cycle, for the error.
+    const left = [...live].filter(id => !order.has(id));
+    const lab = (id) => `${L.nodes[id].type}#${id}${L.nodes[id].label ? `(${L.nodes[id].label})` : ""}`;
+    let at = left[0], path = [];
+    const seen = new Map();
+    while (!seen.has(at)) {
+      seen.set(at, path.length); path.push(at);
+      const nx = L.nodes[at].ins.find(sl => sl && sl.w && !sl.back && !order.has(sl.w.n));
+      if (!nx) break;
+      at = nx.w.n;
+    }
+    throw new Error(`internal: the graph has a cycle without a back edge: ${path.slice(seen.get(at) ?? 0).map(lab).join(" <- ")}`);
+  }
   return order;
 }
 
@@ -507,7 +802,28 @@ function topoOrder(L, live) {
 // acyclic: each chain link runs forward in it, so their union does too.
 // Ordering each wire's uses on its own (by reachability) is not enough --
 // two chains can then point opposite ways and close a cycle.
+//
+// And a link is made only if the next use's machine cannot reach this one
+// over any edge but a loop's way back (an iteration boundary). The stream
+// gadgets have edges marked back that are real dependencies for some of
+// their tokens (a Merge lane taken later), so the order alone does not
+// see them: chaining an if-gadget's condition through the Merge that joins
+// the branches -- which fires only once the gadget has delivered the
+// branch's read -- deadlocked the first fuzzed stream programs.
 function fanout(L, live, order) {
+  const succ = new Map([...live].map(id => [id, new Set()]));
+  for (const id of live) {
+    for (const sl of L.nodes[id].ins) if (sl && sl.w && sl.back !== "loop" && succ.has(sl.w.n)) succ.get(sl.w.n).add(id);
+  }
+  const reaches = (from, to) => {
+    const seen = new Set([from]), stack = [from];
+    while (stack.length) {
+      const x = stack.pop();
+      if (x === to) return true;
+      for (const y of succ.get(x) || []) if (!seen.has(y)) { seen.add(y); stack.push(y); }
+    }
+    return false;
+  };
   const uses = new Map();
   const key = (w) => `${w.n}:${w.ch}`;
   for (const id of live) {
@@ -528,7 +844,7 @@ function fanout(L, live, order) {
     const prod = L.nodes[n];
     if (prod.type === "seed") {
       // A seed is not a machine: each use is its own seeded stub.
-      for (const u of list) edges.push({ from: [n, ch], to: [u.node, u.ch], seeds: u.seeds || [], back: u.back });
+      for (const u of list) edges.push({ from: [n, ch], to: [u.node, u.ch], seeds: [prod.value ?? 1], back: u.back });
       continue;
     }
     list.sort((a, b) => pos(a) - pos(b));
@@ -544,8 +860,12 @@ function fanout(L, live, order) {
       if (pool.length === 0 && more > 0) {
         const pch = cinfo?.pass[u.ch];
         const nextNode = list[i + 1].node;
-        if (pch !== undefined && !used({ n: u.node, ch: pch }) && nextNode !== u.node) {
+        // Every later copy will come through this machine, so none of their
+        // machines may lead back to it.
+        const later = list.slice(i + 1).map(v => v.node);
+        if (pch !== undefined && !used({ n: u.node, ch: pch }) && nextNode !== u.node && !later.some(v => v === u.node || reaches(v, u.node))) {
           pool.push({ w: { n: u.node, ch: pch }, carried: src.carried || !!u.seeds });
+          for (const v of later) succ.get(u.node).add(v);
         } else {
           const fk = L.gate("max", [null, ops.NEG_HUGE], "fork");
           forks.push(fk.id);
@@ -564,7 +884,7 @@ function fanout(L, live, order) {
 export function lower(T, prog) {
   const L = new Lowerer(T, prog);
   const io = L.program();
-  const live = prune(L, io);
+  const live = finalize(L, io);
   const order = topoOrder(L, live);
   const { edges, forks } = fanout(L, live, order);
   // Renumber densely, in creation order.
@@ -577,6 +897,8 @@ export function lower(T, prog) {
     const o = { id: id.get(old), type: n.type, consts };
     if (n.name !== undefined) o.name = n.name;
     if (n.label) o.label = n.label;
+    if (n.emit !== undefined) o.emit = n.emit;
+    if (n.cap !== undefined) o.cap = n.cap;
     return o;
   });
   return {
@@ -592,7 +914,7 @@ export function lower(T, prog) {
 export function census(net) {
   const by = {};
   for (const n of net.nodes) {
-    if (n.type === "input" || n.type === "output" || n.type === "seed") continue;
+    if (n.type === "input" || n.type === "output" || n.type === "seed" || n.type === "fifo") continue;
     by[n.type] = (by[n.type] || 0) + 1;
   }
   const consts = net.nodes.reduce((s, n) => s + Object.keys(n.consts).length, 0);

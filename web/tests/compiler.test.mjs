@@ -307,3 +307,180 @@ test("head-on tunnels: every entrance is fed straight along its axis", () => {
   assert.ok(entrances > 10, `only ${entrances} entrances: the check is vacuous`);
   assert.ok(sideFed > 0, "without the option nothing was side-fed, so the option was never tested");
 });
+
+// --- streams ------------------------------------------------------------------
+
+const STREAMS = {
+  count0: [`in a; out y; let c = 0; forever { let x = read(a); if (x == 1) { emit(y, c); c = 0; } else c += 1; }`, { a: [0, 0, 1, 0, 1, 1, 0, 0, 0, 1, 0] }],
+  latch: [`in reset, set; out y; let s = 0; forever { if (read(reset) > 0) s = 0; if (read(set) > 0) s = 1; emit(y, s); }`, { reset: [0, 0, 0, 1, 0, 0, 1], set: [0, 1, 0, 0, 0, 1, 0] }],
+  reverse4: [`in a; out y; forever { let a0 = read(a); let a1 = read(a); let a2 = read(a); let a3 = read(a); emit(y, a3); emit(y, a2); emit(y, a1); emit(y, a0); }`, { a: [1, 2, 3, 4, 5, 6, 7, 8] }],
+  repeat5: [`in a; out y; forever { let x = read(a); for (let i = 0; i < 5; i++) emit(y, x); }`, { a: [3, 9] }],
+  prefixed: [`in a; out y; forever { let n = read(a); let s = 0; for (let i = 0; i < n; i++) s += read(a); emit(y, s); }`, { a: [2, 5, 6, 0, 3, 1, 1, 1, 1, 7] }],
+  once: [`in a; out y; emit(y, read(a) + read(a));`, { a: [4, 5, 6] }],
+  generator: [`out y; let i = 0; forever { emit(y, i); i++; }`, {}],
+  sum_to_end: [`in a; out y; forever { let s = 0; let x = read(a); while (x != -1) { s += x; x = read(a); } emit(y, s); }`, { a: [1, 2, 3, -1, -1, 5, -1] }],
+  interleave: [`in a, b; out y; forever { emit(y, read(a)); emit(y, read(b)); }`, { a: [1, 2, 3], b: [10, 20, 30] }],
+  nested: [`in a; out y; forever { let n = read(a); for (let i = 0; i < n; i++) { for (let j = 0; j < i; j++) emit(y, j); } emit(y, -1); }`, { a: [3, 0, 4] }],
+  two_outs: [`in a; out lo, hi; forever { let x = read(a); if (x < 5) emit(lo, x); else { emit(hi, x); emit(hi, x * 10); } }`, { a: [1, 7, 3, 9, 9, 2] }],
+  ternary_read: [`in a, b; out y; forever { let c = read(a); emit(y, c > 0 ? read(b) : -c); }`, { a: [1, -2, 3, 0, 1], b: [10, 20, 30] }],
+  fn_effects: [`fn next2(dummy) { return read(a) * 10 + read(a); } in a; out y; forever emit(y, next2(0));`, { a: [1, 2, 3, 4, 5] }],
+  // A constant emitted after a read must wait for it (GO follows the read),
+  // or it is a Source's endless stream.
+  ticker: [`in a; out y; forever { let x = read(a); emit(y, 5); }`, { a: [1, 2, 3] }],
+  // A loop variable starting from a constant must start once per entry
+  // (triggered by GO), or the loop runs again and again on its own.
+  free_loop: [`in a; out y; forever { let s = read(a); let i = 0; while (i < 3) { s += 1; i++; } emit(y, i); }`, { a: [1, 2, 3] }],
+};
+
+// A stream program's outputs, from the interpreter.
+function streamExpect(prog, ins, maxOut = Infinity) {
+  return new Interpreter(prog, { fuel: 200000 }).runStreams(ins, { maxOut });
+}
+const counts = (outs) => Object.fromEntries(Object.entries(outs).map(([n, v]) => [n, v.length]));
+const prefixOf = (got, want, msg) => {
+  for (const k of Object.keys(want)) {
+    assert.ok(got[k].length >= want[k].length, `${msg}: '${k}' has ${got[k].length} values, expected ${want[k].length}`);
+    want[k].forEach((v, i) => assert.ok(Object.is(Math.fround(got[k][i]), Math.fround(v)), `${msg}: '${k}'[${i}] is ${got[k][i]}, expected ${v}`));
+  }
+};
+
+test("stream programs: the netlist does what the interpreter does", () => {
+  for (const [name, [src, ins]] of Object.entries(STREAMS)) {
+    const prog = parse(src);
+    assert.equal(prog.mode, "stream", name);
+    const I = streamExpect(prog, ins, name === "generator" ? 12 : Infinity);
+    const net = lower(T, prog);
+    for (const [cap, seed] of [[1, 0], [3, 1], [3, 2]]) {
+      const r = simulate(T, net, { inputs: ins, want: counts(I.outputs), cap, rnd: seed ? rng(seed) : null });
+      assert.ok(!r.stalled, `${name}: stalled (cap ${cap})`);
+      prefixOf(r.outputs, I.outputs, `${name} (cap ${cap})`);
+    }
+    // And no more than that, once the input is used up.
+    if (name !== "generator") {
+      const idle = simulate(T, net, { inputs: ins, untilIdle: true, maxTicks: 20000 });
+      for (const k of Object.keys(I.outputs)) assert.equal(idle.outputs[k].length, I.outputs[k].length, `${name}: '${k}' made more than the program does`);
+    }
+  }
+});
+
+test("stream programs on the board", () => {
+  for (const [name, [src, ins]] of Object.entries(STREAMS)) {
+    const prog = parse(src);
+    const I = streamExpect(prog, ins, name === "generator" ? 12 : Infinity);
+    const net = lower(T, prog);
+    const lay = layout(T, net);
+    const P = placeOnBoard(T, lay);
+    assert.deepEqual(lvs(T, net, lay, P), [], `${name}: layout vs schematic`);
+    const res = runOnBoard(T, net, lay, ins, { placed: P, want: counts(I.outputs), maxTicks: 100000 });
+    assert.ok(!res.stalled, `${name}: the board stalled after ${res.ticks} ticks`);
+    prefixOf(res.outputs, I.outputs, `${name} on the board`);
+  }
+});
+
+test("a queue: a sort that keeps its values on a belt", () => {
+  const src = `in a; out y; queue q[16];
+    forever {
+      let n = 0; let x = read(a);
+      while (x != -1) { push(q, x); n++; x = read(a); }
+      while (n > 0) {
+        let m = pop(q);
+        for (let i = 1; i < n; i++) { let v = pop(q); if (v < m) { push(q, m); m = v; } else push(q, v); }
+        emit(y, m); n--;
+      }
+      emit(y, -1);
+    }`;
+  const ins = { a: [5, 3, 9, 1, -1, 2, 2, 1, -1] };
+  const prog = parse(src);
+  const I = streamExpect(prog, ins);
+  assert.deepEqual(I.outputs.y, [1, 3, 5, 9, -1, 1, 2, 2, -1]);
+  const net = lower(T, prog);
+  assert.ok(net.nodes.some(n => n.type === "fifo" && n.cap === 16));
+  const r = simulate(T, net, { inputs: ins, want: counts(I.outputs), cap: 1 });
+  assert.ok(!r.stalled);
+  prefixOf(r.outputs, I.outputs, "sort");
+  const lay = layout(T, net);
+  const P = placeOnBoard(T, lay);
+  assert.deepEqual(lvs(T, net, lay, P), [], "sort: layout vs schematic");
+  const res = runOnBoard(T, net, lay, ins, { placed: P, want: counts(I.outputs), maxTicks: 100000 });
+  prefixOf(res.outputs, I.outputs, "sort on the board");
+});
+
+test("a single read and a single emit are plain belts", () => {
+  // No ordering machinery where the order cannot vary.
+  const net = lower(T, parse(`in a; out y; forever emit(y, read(a) + 1);`));
+  assert.deepEqual(census(net).by, { shear: 1 });
+});
+
+function randomStreamProgram(r) {
+  const pick = (a) => a[Math.floor(r() * a.length)];
+  const ins = ["a", "b"].slice(0, 1 + Math.floor(r() * 2));
+  const outs = ["x", "y"].slice(0, 1 + Math.floor(r() * 2));
+  let fresh = 0;
+  const num = () => String(pick([0, 1, 2, -1, 3]));
+  function expr(vars, d) {
+    if (d <= 0 || r() < 0.3) return r() < 0.15 ? `read(${pick(ins)})` : (vars.length && r() < 0.7 ? pick(vars) : num());
+    const e = () => expr(vars, d - 1);
+    switch (Math.floor(r() * 6)) {
+      case 0: return `(${e()} + ${e()})`;
+      case 1: return `(${e()} - ${e()})`;
+      case 2: return `(${e()} * ${e()})`;
+      case 3: return `max(${e()}, ${e()})`;
+      case 4: return `(${e()} < ${e()})`;
+      default: return `(${e()} % (abs(${e()}) + 1))`;
+    }
+  }
+  function block(vars, depth, n) {
+    const lines = [], local = [];
+    for (let i = 0; i < n; i++) {
+      const all = [...vars, ...local], k = r();
+      if (k < 0.25) { const v = `t${fresh++}`; lines.push(`let ${v} = ${expr(all, 2)};`); local.push(v); }
+      else if (k < 0.5) lines.push(`emit(${pick(outs)}, ${expr(all, 2)});`);
+      else if (k < 0.6 && all.length) lines.push(`${pick(all)} = ${expr(all, 2)};`);
+      else if (k < 0.8 && depth > 0) lines.push(`if (${expr(all, 2)} > 0) { ${block(all, depth - 1, 1 + Math.floor(r() * 2))} }${r() < 0.5 ? ` else { ${block(all, depth - 1, 1 + Math.floor(r() * 2))} }` : ""}`);
+      else if (depth > 0) {
+        const i = `i${fresh++}`;
+        const lim = r() < 0.5 ? String(Math.floor(r() * 3)) : `(abs(floor(${expr(all, 1)})) % 3)`;
+        lines.push(`for (let ${i} = 0; ${i} < ${lim}; ${i}++) { ${block(all, depth - 1, 1 + Math.floor(r() * 2))} }`);
+      } else lines.push(`emit(${pick(outs)}, ${expr(all, 1)});`);
+    }
+    return lines.join(" ");
+  }
+  const state = r() < 0.5 ? ["s"] : [];
+  return `in ${ins.join(", ")}; out ${outs.join(", ")}; ${state.map(v => `let ${v} = 0;`).join(" ")} forever { let z = read(${pick(ins)}); ${block([...state, "z"], 2, 2 + Math.floor(r() * 3))} ${outs.map(o => `emit(${o}, z);`).join(" ")} }`;
+}
+
+test("random stream programs: the netlist agrees with the interpreter", () => {
+  let reads = 0, dyn = 0;
+  for (let seed = 0; seed < 120; seed++) {
+    const r = rng(seed + 7000);
+    const src = randomStreamProgram(r);
+    const prog = parse(src);
+    const ins = Object.fromEntries(prog.ins.map(d => [d.name, Array.from({ length: 12 }, () => INPUTS[Math.floor(r() * 8)])]));
+    const I = streamExpect(prog, ins, 40);
+    let net;
+    try { net = lower(T, prog); } catch (e) { assert.fail(`seed ${seed}: ${e.message}\n${src}`); }
+    if (net.nodes.some(n => n.label === "seq" || n.label === "if fx" || n.label === "loop fx")) dyn++;
+    reads += (src.match(/read\(/g) || []).length;
+    const res = simulate(T, net, { inputs: ins, want: counts(I.outputs), cap: 2, rnd: r, maxTicks: 50000 });
+    assert.ok(!res.stalled, `seed ${seed}: stalled\n${src}\nwant ${JSON.stringify(I.outputs)}\ngot ${JSON.stringify(res.outputs)}`);
+    try { prefixOf(res.outputs, I.outputs, `seed ${seed}`); } catch (e) { e.message += `\n${src}`; throw e; }
+  }
+  assert.ok(dyn > 30, `only ${dyn} programs needed the ordering gadgets: the fuzzer is too tame`);
+});
+
+test("random stream programs on the board", () => {
+  for (let seed = 0; seed < 8; seed++) {
+    const r = rng(seed + 9000);
+    const src = randomStreamProgram(r);
+    const prog = parse(src);
+    const ins = Object.fromEntries(prog.ins.map(d => [d.name, Array.from({ length: 8 }, () => INPUTS[Math.floor(r() * 8)])]));
+    const I = streamExpect(prog, ins, 20);
+    const net = lower(T, prog);
+    const lay = layout(T, net);
+    const P = placeOnBoard(T, lay);
+    assert.deepEqual(lvs(T, net, lay, P), [], `seed ${seed}: layout vs schematic\n${src}`);
+    const res = runOnBoard(T, net, lay, ins, { placed: P, want: counts(I.outputs), maxTicks: 150000 });
+    assert.ok(!res.stalled, `seed ${seed}: the board stalled\n${src}`);
+    try { prefixOf(res.outputs, I.outputs, `seed ${seed} on the board`); } catch (e) { e.message += `\n${src}`; throw e; }
+  }
+});

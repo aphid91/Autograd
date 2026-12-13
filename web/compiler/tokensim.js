@@ -15,7 +15,7 @@
 import { evalOps } from "../sim.js";
 import { machineInfo } from "./lower.js";
 
-export function simulate(T, net, { inputs = {}, cap = 2, rnd = null, maxTicks = 100000, want = null } = {}) {
+export function simulate(T, net, { inputs = {}, cap = 2, rnd = null, maxTicks = 100000, want = null, untilIdle = false } = {}) {
   const M = machineInfo(T);
   const FS = T.sim.FIRE_SELECT;
   const byId = new Map(net.nodes.map(n => [n.id, n]));
@@ -24,7 +24,7 @@ export function simulate(T, net, { inputs = {}, cap = 2, rnd = null, maxTicks = 
   const outEdge = new Map(), inEdge = new Map();
   for (const e of edges) {
     const k = `${e.from[0]}:${e.from[1]}`;
-    if (outEdge.has(k)) throw new Error(`netlist: output ${k} drives two edges`);
+    if (outEdge.has(k) && byId.get(e.from[0]).type !== "seed") throw new Error(`netlist: output ${k} drives two edges`);
     outEdge.set(k, e);
     const k2 = `${e.to[0]}:${e.to[1]}`;
     if (inEdge.has(k2)) throw new Error(`netlist: input ${k2} is fed twice`);
@@ -48,17 +48,21 @@ export function simulate(T, net, { inputs = {}, cap = 2, rnd = null, maxTicks = 
     gates.push(g);
   }
   const gateOf = new Map(gates.map(g => [g.n.id, g]));
+  // A queue: its own FIFO of `cap` places between an in-edge and an out-edge.
+  const fifos = new Map(net.nodes.filter(n => n.type === "fifo").map(n => [n.id, { cap: n.cap, q: [] }]));
   const feed = new Map(), got = {};
   for (const id of net.ins) {
     const n = byId.get(id);
     feed.set(id, [...(inputs[n.name] || [])]);
   }
   for (const id of net.outs) got[byId.get(id).name] = [];
-  const target = want ?? (net.ins.length ? Math.min(...net.ins.map(id => (inputs[byId.get(id).name] || []).length)) : 1);
+  // How many values each output should get: `want` (a number, or one per
+  // output name); by default an activation program's count.
+  const target = (name) => (typeof want === "object" && want !== null ? (want[name] ?? 0) : want ?? (net.ins.length ? Math.min(...net.ins.map(id => (inputs[byId.get(id).name] || []).length)) : 1));
 
   let ticks = 0, idle = 0;
-  const done = () => net.outs.every(id => got[byId.get(id).name].length >= target);
-  while (ticks < maxTicks && !done()) {
+  const done = () => net.outs.every(id => got[byId.get(id).name].length >= target(byId.get(id).name));
+  while (ticks < maxTicks && (untilIdle || !done())) {
     let moved = false;
     // Structure phase: every machine that can fire, fires.
     for (const g of gates) {
@@ -70,7 +74,7 @@ export function simulate(T, net, { inputs = {}, cap = 2, rnd = null, maxTicks = 
       } else ready = g.inH.every(Boolean);
       if (!ready || g.drains.some(c => g.outH[c])) continue;
       const values = g.inV.map((v, c) => (g.inH[c] ? v : null));
-      const res = evalOps(T, g.ops, values, 0);
+      const res = evalOps(T, g.ops, values, g.n.emit ?? 0);
       for (let c = 0; c < res.length; c++) {
         if (res[c] === null || !g.drains.includes(c)) continue;   // nothing, or dangling: destroyed
         g.outH[c] = true; g.outV[c] = Math.fround(res[c]);
@@ -84,14 +88,20 @@ export function simulate(T, net, { inputs = {}, cap = 2, rnd = null, maxTicks = 
     // Belt phase: zones onto edges, edges into slots, streams in and out.
     for (const e of edges) {
       const dst = byId.get(e.to[0]);
-      if (dst.type === "output") {
+      if (dst.type === "fifo") {
+        const fq = fifos.get(dst.id);
+        if (e.q.length && fq.q.length < fq.cap) { fq.q.push(e.q.shift()); moved = true; }
+      } else if (dst.type === "output") {
         if (e.q.length) { got[dst.name].push(e.q.shift()); moved = true; }
       } else {
         const g = gateOf.get(e.to[0]);
         if (e.q.length && !g.inH[e.to[1]]) { g.inH[e.to[1]] = true; g.inV[e.to[1]] = e.q.shift(); moved = true; }
       }
       const src = byId.get(e.from[0]);
-      if (src.type === "input") {
+      if (src.type === "fifo") {
+        const fq = fifos.get(src.id);
+        if (fq.q.length && e.q.length < e.cap) { e.q.push(fq.q.shift()); moved = true; }
+      } else if (src.type === "input") {
         const pend = feed.get(src.id);
         if (pend.length && e.q.length < e.cap) { e.q.push(Math.fround(pend.shift())); moved = true; }
       } else if (src.type !== "seed") {

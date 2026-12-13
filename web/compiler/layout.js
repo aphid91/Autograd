@@ -45,7 +45,7 @@ function buildBlock(T, n, dir, flip, usedOut) {
   const M = machineInfo(T);
   const info = M.get(n.type);
   const o = orientOf(T, n.type, dir, flip);
-  const ents = [{ type: n.type, x: 0, y: 0, dir, flip, emit: null, node: n.id }];
+  const ents = [{ type: n.type, x: 0, y: 0, dir, flip, emit: n.type === "source" ? n.emit : null, node: n.id }];
   const body = new Map();          // cell -> entity index
   for (let x = 0; x < o.w; x++) for (let y = 0; y < o.h; y++) body.set(k2(x, y), 0);
   // Port neighbour cells: "pin" (a belt starts or ends here), "keep" (must
@@ -144,6 +144,36 @@ function buildBlock(T, n, dir, flip, usedOut) {
   };
 }
 
+// A queue: a serpentine of belts, rows back and forth, `cap` cells long --
+// with the belts the routes add, the run holds at least cap values. In
+// enters from the west at the bottom left; out leaves the last row's end.
+// Belts only ever point along their own run, so nothing beside it joins.
+function buildFifo(n) {
+  const len = Math.max(2, n.cap);
+  const w = Math.max(2, Math.min(16, Math.ceil(Math.sqrt(len * 2))));
+  const rows = Math.ceil(len / w);
+  const ents = [], body = [];
+  let k = 0;
+  for (let r = 0; r < rows && k < len; r++) {
+    const east = r % 2 === 0;
+    for (let i = 0; i < w && k < len; i++, k++) {
+      const x = east ? i : w - 1 - i, y = r;
+      const last = k === len - 1, rowEnd = i === w - 1;
+      const dir = last ? (east ? 0 : 2) : rowEnd ? 1 : (east ? 0 : 2);
+      ents.push({ type: "belt", x: x + 1, y, dir, flip: false, emit: null, node: n.id });
+      body.push([x + 1, y]);
+    }
+  }
+  const lastE = ents[ents.length - 1];
+  const outX = lastE.dir === 0 ? lastE.x + 1 : lastE.x - 1;
+  return {
+    node: n.id, dir: 0, flip: false, fifo: true,
+    w: w + 2, h: rows,
+    ents, body, keep: [],
+    pins: { in: { 0: { x: 0, y: 0, face: 0 } }, out: { 0: { x: outX, y: lastE.y } } },
+  };
+}
+
 // --- a binary heap for A* -------------------------------------------------------------
 
 class Heap {
@@ -235,6 +265,7 @@ function layoutOnce(T, net, scale, opts) {
   const blockFor = (n, dir, flip) => buildBlock(T, n, dir, flip, usedOut.get(n.id));
   for (const n of net.nodes) {
     if (!isMachine(n)) continue;
+    if (n.type === "fifo") { blocks.set(n.id, buildFifo(n)); continue; }
     let b = blockFor(n, 0, false);
     for (let d = 0; !b && d < 4; d++) for (const fl of [false, true]) { b = b || blockFor(n, d, fl); }
     if (!b) throw new Error(`cannot dock the constants of ${n.type} #${n.id}`);
@@ -320,7 +351,7 @@ function layoutOnce(T, net, scale, opts) {
   if (opts.turn !== false) {
     for (let pass = 0; pass < 2; pass++) {
       for (const n of net.nodes) {
-        if (!isMachine(n)) continue;
+        if (!isMachine(n) || n.type === "fifo") continue;
         const p = P.pos.get(n.id), cur = blocks.get(n.id);
         const ends = net.edges.filter(e => (e.from[0] === n.id || e.to[0] === n.id) && byId.get(e.from[0]).type !== "seed");
         let best = null;
@@ -363,7 +394,7 @@ function layoutOnce(T, net, scale, opts) {
     for (const [x, y] of b.keep) owner[idx(p.x + x, p.y + y)] = -2;
     for (const e of b.ents) {
       if (e === b.ents[0]) at.set(id, entries.length);
-      entries.push({ type: e.type, dx: p.x + e.x, dy: p.y + e.y, dir: e.dir, flip: e.flip, exit: false, partner: null, emit: e.type === "source" ? e.emit : null, seed: null, ...(e.type === "source" ? { constFor: [id, e.ch] } : { node: id }) });
+      entries.push({ type: e.type, dx: p.x + e.x, dy: p.y + e.y, dir: e.dir, flip: e.flip, exit: false, partner: null, emit: e.type === "source" ? e.emit : null, seed: null, ...(e.ch !== undefined ? { constFor: [id, e.ch] } : { node: id }) });
     }
   }
 
@@ -408,42 +439,50 @@ function layoutOnce(T, net, scale, opts) {
   const passable = (x, y, k) => inside(x, y) && !solid[idx(x, y)] && (owner[idx(x, y)] === -1 || owner[idx(x, y)] === k);
   const cost = (i, mine) => (1 + hist[i]) * (1 + pres * (occ[i] - (mine ? 1 : 0)));
 
-  function route(k) {
+  // One net's path. With `need` > 1 (an edge seeded with that many tokens)
+  // the path must hold that many belts: the state then also counts the
+  // cells so far (capped at need), and tunnels are off, since a seed sits
+  // on a belt.
+  function route(k, extra = null) {
     const nt = nets[k];
     const S = nt.from, D = nt.to;
     const sI = idx(S.x, S.y), dI = idx(D.x, D.y);
-    // State: cell * 5 + heading (4 = none yet).
-    const g = new Float64Array(N * 5).fill(Infinity);
-    const prev = new Int32Array(N * 5).fill(-1);
-    const how = new Int8Array(N * 5);      // 0 belt step, 1 underground jump
+    const need = Math.max(1, nt.e.seeds.length);
+    const LV = need;                       // levels: cells so far, 1..need (capped)
+    const SZ = N * 5 * LV;
+    const g = new Float64Array(SZ).fill(Infinity);
+    const prev = new Int32Array(SZ).fill(-1);
+    const how = new Int8Array(SZ);         // 0 belt step, j an underground jump of j
     const heap = new Heap();
-    const h = (x, y) => Math.abs(x - D.x) + Math.abs(y - D.y);
-    const s0 = sI * 5 + 4;
+    const hh = (x, y) => Math.abs(x - D.x) + Math.abs(y - D.y);
+    const enc = (ci, a, l) => (ci * 5 + a) * LV + (l - 1);
+    const s0 = enc(sI, 4, 1);
     g[s0] = 0;
-    heap.push(h(S.x, S.y), s0);
+    heap.push(hh(S.x, S.y), s0);
     let goal = -1;
+    const extraCost = (i) => (extra ? extra[i] : 0);
     while (heap.size) {
       const st = heap.pop();
-      const ci = Math.floor(st / 5), a = st % 5;
+      const l = (st % LV) + 1, rest = (st - (l - 1)) / LV;
+      const ci = Math.floor(rest / 5), a = rest % 5;
       const cx = ci % W, cy = Math.floor(ci / W);
       const gs = g[st];
       if (ci === dI) {
-        if (a === 4 || a !== opp(D.face)) { goal = st; break; }
+        if ((a === 4 || a !== opp(D.face)) && l >= need) { goal = st; break; }
         continue;                                   // the target ends the path
       }
       for (let d = 0; d < 4; d++) {
         if (a !== 4 && d === opp(a)) continue;
         if (ci === sI && S.input && d === 2) continue;      // an input stub never faces off the edge
         const turn = a !== 4 && d !== a ? TURN : 0;
-        // A belt step.
         const nx = cx + STEP[d][0], ny = cy + STEP[d][1];
         if (passable(nx, ny, k) && idx(nx, ny) !== sI) {
-          const ni = idx(nx, ny), ns = ni * 5 + d;
-          const ng = gs + cost(ni, false) + turn;
-          if (ng < g[ns]) { g[ns] = ng; prev[ns] = st; how[ns] = 0; heap.push(ng + h(nx, ny), ns); }
+          const ni = idx(nx, ny), ns = enc(ni, d, Math.min(need, l + 1));
+          const ng = gs + cost(ni, false) + turn + extraCost(ni);
+          if (ng < g[ns]) { g[ns] = ng; prev[ns] = st; how[ns] = 0; heap.push(ng + hh(nx, ny), ns); }
         }
         // An underground jump: entrance here, exit 2..5 on, then straight on.
-        if (ci === sI || ci === dI) continue;
+        if (ci === sI || ci === dI || need > 1) continue;
         // Head on (opts.headOn): the belt into an entrance runs along the
         // tunnel's own axis, never into its side.
         if (opts.headOn && d !== a) continue;
@@ -452,9 +491,9 @@ function layoutOnce(T, net, scale, opts) {
           const ax = ex + STEP[d][0], ay = ey + STEP[d][1];
           if (!inside(ax, ay)) break;
           if (idx(ex, ey) === dI || idx(ex, ey) === sI || idx(ax, ay) === sI || !passable(ex, ey, k) || !passable(ax, ay, k)) continue;
-          const ei = idx(ex, ey), ai = idx(ax, ay), ns = ai * 5 + d;
-          const ng = gs + cost(ei, false) + cost(ai, false) + UG + turn;
-          if (ng < g[ns]) { g[ns] = ng; prev[ns] = st; how[ns] = j; heap.push(ng + h(ax, ay), ns); }
+          const ei = idx(ex, ey), ai = idx(ax, ay), ns = enc(ai, d, 1);
+          const ng = gs + cost(ei, false) + cost(ai, false) + UG + turn + extraCost(ei) + extraCost(ai);
+          if (ng < g[ns]) { g[ns] = ng; prev[ns] = st; how[ns] = j; heap.push(ng + hh(ax, ay), ns); }
         }
       }
     }
@@ -464,21 +503,33 @@ function layoutOnce(T, net, scale, opts) {
     let st = goal;
     while (st !== -1) { rev.push(st); st = prev[st]; }
     rev.reverse();
+    const cellOf = (st) => Math.floor(Math.floor(st / LV) / 5);
     const path = [];
     for (let i = 0; i < rev.length; i++) {
-      const ci = Math.floor(rev[i] / 5), x = ci % W, y = Math.floor(ci / W);
+      const ci = cellOf(rev[i]), x = ci % W, y = Math.floor(ci / W);
       const nextSt = rev[i + 1];
       if (nextSt === undefined) { path.push({ x, y, kind: "belt", dir: D.face }); break; }
-      const d = nextSt % 5, j = how[nextSt];
+      const d = Math.floor(nextSt / LV) % 5, j = how[nextSt];
       if (j === 0) path.push({ x, y, kind: "belt", dir: d });
       else {
         path.push({ x, y, kind: "in", dir: d });
         path.push({ x: x + STEP[d][0] * j, y: y + STEP[d][1] * j, kind: "out", dir: d });
       }
     }
-    // A path may not use a surface cell twice.
+    // A path may not use a surface cell twice. (Mostly a long seeded ring
+    // spiralling to make up its length: try again with its own cells dear.)
     const seen = new Set();
-    for (const c of path) { const kk = idx(c.x, c.y); if (seen.has(kk)) return null; seen.add(kk); }
+    for (const c of path) {
+      const kk = idx(c.x, c.y);
+      if (seen.has(kk)) {
+        if ((extra?.tries ?? 0) >= 6) return null;
+        const e2 = extra ? extra : Object.assign(new Float32Array(N), { tries: 0 });
+        for (const q of path) e2[idx(q.x, q.y)] += 3;
+        e2.tries++;
+        return route(k, e2);
+      }
+      seen.add(kk);
+    }
     return path;
   }
 
@@ -504,12 +555,12 @@ function layoutOnce(T, net, scale, opts) {
   for (const nt of nets) {
     let pending = null;
     nt.path.forEach((c, i) => {
-      const seed = i === 0 && nt.e.seeds.length ? nt.e.seeds[0] : null;
+      const seed = i < nt.e.seeds.length ? nt.e.seeds[i] : null;
       if (c.kind === "belt") entries.push({ type: "belt", dx: c.x, dy: c.y, dir: c.dir, flip: false, exit: false, partner: null, emit: null, seed });
       else if (c.kind === "in") { pending = entries.length; entries.push({ type: "under", dx: c.x, dy: c.y, dir: c.dir, flip: false, exit: false, partner: null, emit: null, seed: null }); }
       else { entries[pending].partner = entries.length; entries.push({ type: "under", dx: c.x, dy: c.y, dir: c.dir, flip: false, exit: true, partner: pending, emit: null, seed: null }); }
     });
-    if (nt.e.seeds.length > 1) throw new Error("internal: an edge with more than one seed");
+    if (nt.e.seeds.length > nt.path.filter(c => c.kind === "belt").length) throw new Error("internal: more seeds than belts");
   }
   return { entries, w: W, h: H, at, pins, scale };
 }
