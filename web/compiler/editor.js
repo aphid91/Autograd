@@ -224,8 +224,8 @@ function syncScroll() {
 
 // --- highlighting: lexical, line by line, block comments carried over -------
 
-const KW = new Set(["in", "out", "fn", "if", "else", "while", "for", "return", "let", "var", "int", "float", "bool", "void"]);
-const BUILTIN = new Set(["floor", "abs", "min", "max"]);
+const KW = new Set(["in", "out", "fn", "if", "else", "while", "for", "return", "let", "var", "int", "float", "bool", "void", "forever", "queue"]);
+const BUILTIN = new Set(["floor", "abs", "min", "max", "read", "emit", "push", "pop"]);
 
 function highlightAll(text) {
   let inComment = false;
@@ -284,8 +284,8 @@ function netlistText(net) {
 }
 
 function update() {
-  let net = null, err = null;
-  try { net = lower(T, parse(state.text)); } catch (e) {
+  let net = null, err = null, mode = "";
+  try { const prog = parse(state.text); mode = prog.mode; net = lower(T, prog); } catch (e) {
     if (e instanceof CompileError) err = e;
     else err = { line: 0, msg: `internal error: ${e.message}` };
   }
@@ -301,7 +301,7 @@ function update() {
     ui.status.dataset.error = "false";
     const c = census(net);
     const parts = Object.entries(c.by).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${v} ${k}`);
-    ui.status.textContent = `${c.machines} machine${c.machines === 1 ? "" : "s"}${parts.length ? ` (${parts.join(", ")})` : ""} + ${c.consts} constant${c.consts === 1 ? "" : "s"} · ${net.ins.length} in, ${net.outs.length} out` +
+    ui.status.textContent = `${mode === "stream" ? "stream program · " : ""}${c.machines} machine${c.machines === 1 ? "" : "s"}${parts.length ? ` (${parts.join(", ")})` : ""} + ${c.consts} constant${c.consts === 1 ? "" : "s"} · ${net.ins.length} in, ${net.outs.length} out` +
       (dirty() ? " · unsaved" : state.loadedName ? " · saved" : "");
   }
   ui.saveBtn.dataset.dirty = String(dirty());

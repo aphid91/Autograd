@@ -3951,16 +3951,26 @@ source --parse.js--> AST --lower.js--> netlist --layout.js--> stamp
 | `layout.js` | blocks, placement, negotiated-congestion routing -> stamp entries |
 | `onboard.js` | the stamp on a real `Board` + `Sim`: `lvs()` and `runOnBoard()` |
 | `compile.js` | the front door: source -> `{ net, lay, stamp, pins, census }` |
-| `editor.js`, `store.js`, `examples.js` | the UI |
+| `editor.js`, `store.js`, `examples.js` | the UI (and the editor's options: head-on tunnels) |
 
-**The language.** `in a, b;` and `out y;` declare streams; each activation
-takes one value from every input and gives one to every output (outputs
-start each activation at 0). `let`/`var`/`int`/`float`, `= += -= *= /= %=
-++ --`, `if`/`else`, `while`, `for`, blocks, functions (`fn f(x)` or
-`float f(float x)`, always inlined, `return` last, no recursion), `+ - * /
-%`, comparisons, `&& || !`, `?:`, and `floor abs min max`. No break, no
-pointers, no arrays, no bitwise operators. A name may not shadow one already
-visible. A condition is true when not zero, as in C.
+**The language.** `in a, b;` and `out y;` declare streams. `let`/`var`/`int`/`float`, `= += -= *= /= %=
+++ --`, `if`/`else`, `while`, `for`, `forever`, blocks, functions (`fn f(x)`
+or `float f(float x)`, always inlined, `return` last, no recursion), `+ - *
+/ %`, comparisons, `&& || !`, `?:`, and `floor abs min max`; streams through
+`read(in)` and `emit(out, v)`, and queues (`queue q[16];`, `push(q, v)`,
+`pop(q)`). No break, no pointers, no arrays, no bitwise operators. A name
+may not shadow one already visible. A condition is true when not zero, as in
+C.
+
+**Two kinds of program, one compiler.** A program with no `read`, `emit`,
+`push`, `pop` or `forever` is an **activation** program: each activation
+takes one value from every input and gives one to every output (which starts
+the activation at 0). `normalize()` (parse.js) rewrites it into the
+**stream** form -- `forever { let a = read(a); let y = 0; body; emit(y, y); }`,
+or just once with no inputs -- so the interpreter and the lowering only ever
+see streams. In a stream program the top level runs once, `forever` keeps
+it going, and `in`/`out` names are streams, usable only through read and
+emit.
 
 **The arithmetic is the machines', not C's** (`ops.js`). `a / b` is
 `a * (1/b)`, `min` is `-max(-a, -b)`, `a % b` is `a - b*floor(a/b)` (sign of
@@ -4023,6 +4033,77 @@ the first seeded edge only**: a loop's Merges chain their control through each
 other's pass-through, so the token the first one received is already in
 every later copy. Seeding each would start the loop twice (mutation-tested).
 
+### Streams: effects in program order
+
+Every `read`, `emit`, `push` and `pop` is an **effect** on a stream, and the
+effects on one stream must happen in program order wherever the control flow
+puts them -- a read in a loop header, another after the loop, a third in one
+branch. The lowering keeps, per region and per stream, one of two things:
+
+- **A pattern**: a fixed number of slots per execution, one wire each (an
+  emit's value; a read's relay, the placeholder its value is delivered to).
+  Sequence concatenates and an if with equal counts joins slot by slot, like
+  variables -- so wherever the order is fixed at compile time there is **no
+  machinery at all**. A single read and a single emit are plain belts
+  (`forever emit(y, read(a) + 1)` is one Shear).
+- **A dynamic stream**: the data and a **marker** stream, `D` (+1) per datum
+  and `E` (-1) closing each execution. Three gadgets put markers in order:
+  **seq** (A then B: a state, -1 then +1, flips on each E, and A's E is
+  dropped), **if** (the side the condition picks, fetched at each
+  execution's start and held while the markers are D), and **loop** (per
+  event -- each test of the condition -- the header's effects then, if it
+  continues, the body's; every event's E is dropped but the exit's). Each
+  is a few Merges, Routes, a Max and a Mac with one seeded state belt. The
+  data follows the markers: a Merge (emits) or a Route (reads), controlled by
+  which side each D came from.
+
+Reads run the same gadgets **backwards**: the markers say where the next
+input value must go. The markers for a read come from the control flow
+(the patterns' are free-running rings), never from the value, so a loop
+whose condition reads its own bound is causal.
+
+A pattern meets a dynamic stream through a **ring**: a Merge (or Route, or
+Max for markers) whose own pass-through output loops back into its control
+on a belt seeded with the pattern -- `[D, E]`, `[D, E, E]` -- so it takes its
+lanes in turn for ever, clocked by nothing but its own consumption.
+
+**GO** is a hidden variable carrying one token per execution of wherever it
+is. A constant is emitted through a Swap triggered by GO, and a loop
+variable starting from a constant starts from one so triggered -- without
+either, a constant is a Source's endless stream and the loop restarts on its
+own, emitting more than the program does (each mutation-tested: they show
+only as **extra** outputs, so the tests check that the token simulator, run
+until idle, makes exactly what the interpreter does). After a read, the
+value read is the GO, so what comes after waits for it.
+
+**A queue** is a `fifo` node, laid out as a **serpentine** of `cap` belts
+between the gadget that orders its pushes and the one that splits its pops:
+one run on the board. The interpreter refuses to overflow it; a pop from an
+empty queue stops the run (the board would wait for ever).
+
+**A forever loop's control is a Source** ("go round") on a belt seeded with
+the one token that selects the initial values; it has no exit Routes.
+Nothing may follow it in a block (`unreachable()` in parse.js).
+
+#### Back edges that are not loops
+
+The gadgets close cycles that never block at run time but that the ordering
+passes must not follow: a Merge lane taken only later (seq's B side, the
+loop gadget's exit test) and every seeded state. Those are marked `back`;
+a loop's own way back is `back: "loop"`. The difference matters to
+**copy chaining** (fanout): a chain through a pass-through makes every later
+copy wait for that machine, and a gadget's back-marked lane can be a real
+dependency for some tokens -- chaining an if-gadget's condition through the
+Merge that joins the branches, which fires only once the gadget has
+delivered the branch's read, deadlocked. So a link is made only if none of
+the later uses' machines can reach the chained one over any edge but a
+loop's way back. Checking only the next use was the first fix, and wrong:
+a fork's other copy also derives from the chained machine.
+
+Found by the stream fuzzer, reduced by deleting statements while it still
+failed (a throwaway script; worth rebuilding if this regresses):
+`forever { let z = read(b); if (z > 0) {} else emit(x, read(b)); emit(x, 9); }`.
+
 ### Layout
 
 `layout.js`: **blocks** (a machine with a Source docked against each
@@ -4069,11 +4150,22 @@ compiler.md §8).
   tails and takes from the output stubs' heads, as belts joined to them
   would, and compares with the interpreter: the corpus, 12 fuzzed programs
   and every editor example.
-- Errors with their lines, folding, the arithmetic, the stubs' geometry.
+- **Stream programs**: 15 hand-written ones (count zeros, a latch, reversal,
+  length-prefixed sums, emits in nested loops, a read in a ternary arm, reads
+  inside a function...) and **120 fuzzed** (reads in expressions, emits in
+  branches and bounded loops, state across iterations), through the token
+  simulator at capacities 1-3 and run until idle, and on the board; a sort
+  through a queue; and every editor example on the board.
+- Errors with their lines, folding, the arithmetic, the stubs' geometry,
+  head-on tunnels both ways.
 
 Mutation-tested: the loop seed's value, the steered Route's sides, seeding
 every chained edge, chaining a node into itself (`Mac(a, a)`), the kept-empty
-port cells and the `!A && !B` rule each fail it. One rule is **defensive**:
+port cells and the `!A && !B` rule each fail it; for streams, the seq
+state's seed, its E-dropping Max, the loop gadget's exit polarity, the if
+gadget's hold, the chain check reduced to the next use, and dropping GO's
+trigger or its update after a read (these last two only once the corpus had
+programs whose failure is an extra output). One rule is **defensive**:
 an input stub never faces off the stamp's west edge -- inputs sit at x = 0
 and everything they feed is east, so the router never picks west anyway.
 

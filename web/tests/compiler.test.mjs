@@ -253,16 +253,26 @@ test("compile() makes a stamp the board accepts", () => {
 
 test("every example in the editor compiles and runs on the board", async () => {
   const { EXAMPLES } = await import("../compiler/examples.js");
+  // Inputs that exercise each one; anything else gets a short list.
+  const special = {
+    "Run-length encode (stream)": { a: [5, 5, 5, 2, 7, 7, -1, 1, -1] },
+    "Sort (stream, queue)": { a: [5, 3, 9, 1, -1, 2, 2, 1, -1] },
+    "Find and replace (stream)": { text: [120, 97, 98, 97, 97, 98, 99, 97, 10, 98] },
+    "Bits to number (stream)": { bits: [1, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 1, 0, 1] },
+    "Count zeros (stream)": { a: [0, 0, 1, 0, 1, 1, 0, 0, 0, 1] },
+  };
   for (const ex of EXAMPLES) {
     const prog = parse(ex.text);
     const net = lower(T, prog);
     const lay = layout(T, net);
     const P = placeOnBoard(T, lay);
     assert.deepEqual(lvs(T, net, lay, P), [], ex.name);
-    const ins = Object.fromEntries(prog.ins.map(d => [d.name, [3, 7, 0, 12]]));
-    const res = runOnBoard(T, net, lay, ins, { placed: P, maxTicks: 60000 });
+    const ins = special[ex.name] || Object.fromEntries(prog.ins.map(d => [d.name, [3, 7, 0, 12, 1, 0, 1, 1]]));
+    const I = streamExpect(prog, ins);
+    for (const k of Object.keys(I.outputs)) assert.ok(I.outputs[k].length > 0, `${ex.name}: '${k}' gets nothing from these inputs`);
+    const res = runOnBoard(T, net, lay, ins, { placed: P, want: counts(I.outputs), maxTicks: 200000 });
     assert.ok(!res.stalled, `${ex.name}: stalled`);
-    sameStreams(res.outputs, expected(prog, ins), ex.name);
+    prefixOf(res.outputs, I.outputs, ex.name);
   }
 });
 
