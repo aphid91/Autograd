@@ -3948,7 +3948,9 @@ source --parse.js--> AST --lower.js--> netlist --layout.js--> stamp
 | `interp.js` | the reference interpreter, one activation at a time |
 | `lower.js` | AST -> netlist: symbolic execution, folding, the dataflow schemas, `prune`, `fanout`, `census` |
 | `tokensim.js` | runs a netlist as machines joined by bounded FIFOs, no layout |
-| `layout.js` | blocks, placement, negotiated-congestion routing -> stamp entries |
+| `layout.js` | blocks, placement, annealing, negotiated-congestion routing -> stamp entries |
+| `force.js` | the spring pre-placement (opt-in, an experiment): rigid bodies settled off the grid |
+| `bench.js` | the layout benchmark's corpus: bigger programs, with inputs (`tests/bench_layout.mjs`) |
 | `onboard.js` | the stamp on a real `Board` + `Sim`: `lvs()` and `runOnBoard()` |
 | `compile.js` | the front door: source -> `{ net, lay, stamp, pins, census }`, each module type's entries tagged with its layer |
 | `modules.js` | the module library: the idioms' descriptions, layer names and colours, the weighted cost, the search-driven rewrite |
@@ -4207,7 +4209,21 @@ test:
    edge's pin-to-pin distance plus a little of the box's area (the area
    weight), with every two units a gap apart so belts can pass. This is the
    big lever: half the total area over the examples, and the sort's belts
-   from 8,162 to 2,390.
+   from 8,162 to 2,390. Two things were added later, each measured below:
+   - **It turns lone machines too** (a quarter of the moves, about the
+     middle). The turn pass before it picks each machine's orientation
+     against the *column* positions, and the annealer then moves machines
+     far from there, so a frozen orientation left pins facing away from
+     partners that had moved. Units of several machines keep theirs (their
+     docking fixes it), and so do queues.
+   - **The gap is soft for the first half** (`opts.soft`, on by default):
+     a move that intrudes on another unit's box plus the gap is allowed at
+     a cost of `mu` per cell of intrusion, `mu` growing ×1.25 a round from
+     0.05. Halfway, `legalize()` moves every unit that still intrudes,
+     biggest first, to the nearest legal place, and the rest of the rounds
+     are hard as before. A hard rule from the start rejects almost every
+     move once the units are packed, so the search froze early; letting
+     units pass through each other while hot is what let it reorder them.
 3. **The squeeze.** After routing, every column (row) that is only slack --
    empty cells, or belts running straight across it inside their path,
    unseeded -- is deleted and its neighbours joined. Nothing that points
@@ -4221,6 +4237,48 @@ The shapes stay wide -- the stubs sit on the left and right edges and
 the columns' order survives the annealing's local moves -- and raising the
 area weight only flattens them further; a target width and a more global
 placer are the next steps if wanted.
+
+A routing failure retries the same spacing once with another seed
+(`opts.retries`, 1) before widening every gap: most failures are one
+unlucky placement. **`opts.tries`** lays out with that many seeds and keeps
+the best by belt cells plus `areaWeight` (0.25) per cell of the box -- the
+cheap way to buy a better layout, and what a future "effort" control would
+turn.
+
+#### Measuring layout
+
+[tests/bench_layout.mjs](tests/bench_layout.mjs) lays out the 15 examples
+and the 8 bigger programs in [compiler/bench.js](compiler/bench.js) (a
+sorting network, a 3×3 matrix product, an 8-tap FIR filter, Mandelbrot,
+Newton's square root, primes, an opcode calculator, Zeller's day of the
+week; `compiler.test.mjs` runs each on the board against the
+interpreter) and reports area, belts, tunnels and total path length,
+holding every layout to LVS. **Compare with `--avg 4`, never one run**:
+the seed alone moves the totals by 15-20%, more than most changes being
+measured. Means of 4 seeds over the 23 programs:
+
+| variant | area | belts | tunnels | time |
+|---|---|---|---|---|
+| before (hard gap, no turning in the annealer) | 36,948 | 11,401 | 1,119 | 11.8 s |
+| turning in the annealer | 37,776 | 10,827 | 965 | 9.8 s |
+| **turning + soft gap (the default)** | **31,950** | **9,470** | **965** | 18.4 s |
+| ...with `tries: 4` | 30,200 | 9,102 | 944 | 66 s |
+| ...with area weight 0.05 | 29,780 | 9,924 | 1,131 | 27 s |
+| ...with `force` (springs start) | 31,429 | 9,355 | 1,212 | 40 s |
+
+What did not help, measured the same way: more annealing rounds (60 to
+120: no change; 600 on the old annealer: 1%), re-routing each net after
+convergence with the others fixed (nothing: the router is not where length
+is lost), the soft phase's own knobs (`mu0`, `muGrow`, `softFrac`: all
+within noise), and a cooler, narrower anneal from the springs' start
+(worse). The **spring settle** (`force.js`) is kept opt-in as an
+experiment: it does make the boards square instead of strips (the sort,
+393×54 from the columns, settles to about 70×55), but a square blob is
+congested in the middle, so it routes with more tunnels and fails the
+tight spacing more often, and comes out level on area and belts at twice
+the time. A congestion-aware spread (whitespace where the pins are dense)
+is what it would need.
+
 
 ### Checking it
 
@@ -4244,7 +4302,8 @@ placer are the next steps if wanted.
   inside a function...) and **120 fuzzed** (reads in expressions, emits in
   branches and bounded loops, state across iterations), through the token
   simulator at capacities 1-3 and run until idle, and on the board; a sort
-  through a queue; and every editor example on the board.
+  through a queue; every editor example on the board; and every program in
+  `compiler/bench.js` on the board with its own inputs.
 - Errors with their lines, folding, the arithmetic, the stubs' geometry,
   head-on tunnels both ways.
 

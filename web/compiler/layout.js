@@ -10,6 +10,9 @@
 //            ignored), rows ordered by barycentre; the inputs' belt stubs on
 //            the left edge, the outputs' on the right; each machine turned
 //            to whichever of its eight orientations shortens its wires
+//   anneal   units moved and lone machines turned by simulated annealing
+//            on wire length plus area; the gap between units is a rising
+//            penalty for the first half (soft), then legalised and hard
 //   route    every edge is a two-pin net. A* over (cell, heading) with an
 //            underground jump (2..5 cells, straight on after) as one move,
 //            inside PathFinder's negotiated congestion: route all, price the
@@ -25,8 +28,16 @@
 //                     pins: { ins: [{ name, x, y }], outs: [...] } }
 //   opts.headOn   every underground entrance is fed straight along its axis
 //                 (legal either way; side-loading is an aesthetic choice)
+//   opts.tries    lay out with that many seeds, keep the best (see layout())
+//   opts.seed     the annealer's seed
+//   opts.soft     false: the gap is a hard rule from the start (the old way)
+//   opts.annealTurn  false: the annealer moves units but never turns them
+//   opts.force    start the annealer from a spring settle (force.js), not
+//                 the columns: an experiment, neutral today (CLAUDE.md)
+// Measure any change with tests/bench_layout.mjs, over several seeds.
 
 import { machineInfo } from "./lower.js";
+import { forceSettle } from "./force.js";
 
 const STEP = [[1, 0], [0, 1], [-1, 0], [0, -1]];
 const opp = (d) => (d + 2) % 4;
@@ -369,13 +380,37 @@ function columns(net) {
 // --- the whole layout -----------------------------------------------------------------
 
 export function layout(T, net, opts = {}) {
+  // opts.tries: lay out with that many seeds and keep the best, by belt cells
+  // (surface belts and underground ends) plus areaWeight per cell of the box.
+  // The annealer's answer varies a lot from seed to seed (15-20% on the
+  // benchmark's totals), so this is the cheap way to buy a better layout.
+  const tries = opts.tries ?? 1;
+  if (tries > 1) {
+    let best = null, bestScore = Infinity, err = null;
+    for (let t = 0; t < tries; t++) {
+      let lay;
+      try { lay = layout(T, net, { ...opts, tries: 1, seed: (opts.seed ?? 0) + 104729 * t }); }
+      catch (e) { if (!e.routing) throw e; err = e; continue; }
+      const score = lay.entries.filter(e => e.type === "belt" || e.type === "under").length + (opts.areaWeight ?? 0.25) * lay.w * lay.h;
+      if (score < bestScore) { best = lay; bestScore = score; }
+    }
+    if (!best) throw err;
+    return best;
+  }
   let err = null;
+  // A routing failure is usually one unlucky placement rather than too
+  // little room: retry the same spacing with another seed (opts.retries
+  // times) before widening every gap.
+  const retries = opts.retries ?? 1;
+  let attempt = 0;
   for (const scale of opts.scales || [0.5, 0.75, 1, 1.6, 2.4, 3.5]) {
-    try {
-      return layoutOnce(T, net, scale, opts);
-    } catch (e) {
-      if (!e.routing) throw e;
-      err = e;
+    for (let r = 0; r <= retries; r++, attempt++) {
+      try {
+        return layoutOnce(T, net, scale, attempt ? { ...opts, seed: (opts.seed ?? 0) + 7919 * attempt } : opts);
+      } catch (e) {
+        if (!e.routing) throw e;
+        err = e;
+      }
     }
   }
   throw err;
@@ -389,16 +424,25 @@ function layoutOnce(T, net, scale, opts) {
   const col = columns(net);
   const nCols = Math.max(...net.nodes.map(n => col.get(n.id))) + 1;
 
-  // Blocks at the authored orientation first; turned later.
+  // Blocks at the authored orientation first; turned later. Memoised: the
+  // turn pass and the annealer's turn moves ask for each orientation often.
+  const blockMemo = new Map();
   const blockFor = (n, dir, flip) => {
-    const b = buildBlock(T, n, dir, flip, usedOut.get(n.id));
-    if (!b) return null;
+    const mk = `${n.id}/${dir}/${flip ? 1 : 0}`;
+    if (blockMemo.has(mk)) return blockMemo.get(mk);
+    const b0 = buildBlock(T, n, dir, flip, usedOut.get(n.id));
+    const b = b0 && withPins(n, b0);
+    blockMemo.set(mk, b);
+    return b;
+  };
+  const withPins = (n, b) => {
     const pinMap = new Map();
     for (const [c, pin] of Object.entries(b.pins.in)) pinMap.set(pk(n.id, "in", +c), pin);
     for (const [c, pin] of Object.entries(b.pins.out)) pinMap.set(pk(n.id, "out", +c), pin);
     return { ...b, pinMap };
   };
   const units = new Map();      // rep node id -> { nodes: [ids], block }
+  const unitsMap = units;       // (forcePlace shadows the name)
   const unitOf = new Map();     // node id -> rep
   for (const n of net.nodes) {
     if (!isMachine(n)) continue;
@@ -565,17 +609,23 @@ function layoutOnce(T, net, scale, opts) {
     return { pos, W, H };
   };
 
+  // Simulated annealing over unit positions and, for a lone machine, its
+  // orientation (one of eight). The cost is every routed edge's pin-to-pin
+  // distance plus lambda times the box's area; units keep a gap apart so
+  // belts can pass. Turning happens here as well as before the annealing:
+  // the turn pass chooses against the column placement, and a machine the
+  // annealer then moves wants its pins facing where its partners went.
   function annealPlace(P0) {
     const gap = Math.max(1, Math.round(1.5 * scale));
     const reps = [...blocks.keys()];
     const pos = new Map(reps.map(r => [r, { ...P0.pos.get(r) }]));
     const ioY = new Map([...net.ins, ...net.outs].map(id => [id, P0.pos.get(id).y]));
-    // Edges as two ends: { r, dx, dy } on a unit, or { io, side }.
+    // Edges as two ends: { r, key } on a unit (the pin is looked up, so a
+    // turned block moves it), or { io, side }.
     const end = (id, kind, ch) => {
       const n = byId.get(id);
       if (n.type === "input" || n.type === "output") return { io: id, side: n.type };
-      const r = repOf(id), pin = blocks.get(r).pinMap.get(pk(id, kind, ch));
-      return { r, dx: pin.x, dy: pin.y };
+      return { r: repOf(id), key: pk(id, kind, ch) };
     };
     const es = [];
     for (const e of net.edges) {
@@ -585,11 +635,17 @@ function layoutOnce(T, net, scale, opts) {
     const inc = new Map();
     const touch = (k, i) => { if (!inc.has(k)) inc.set(k, []); inc.get(k).push(i); };
     es.forEach(([a, b], i) => { for (const t of [a, b]) touch(t.r ?? `io${t.io}`, i); });
+    // Edges to outputs hang off the right edge, so they move with it.
+    const outEdges = [...ioY.keys()].filter(id => byId.get(id).type === "output").flatMap(id => inc.get(`io${id}`) || []);
     let right = 0;
     const recompute = () => { right = 0; for (const r of reps) right = Math.max(right, pos.get(r).x + blocks.get(r).w); };
     recompute();
-    const at = (t) => (t.r !== undefined ? [pos.get(t.r).x + t.dx, pos.get(t.r).y + t.dy] : [t.side === "input" ? 0 : right + gap, ioY.get(t.io)]);
+    const at = (t) => {
+      if (t.r !== undefined) { const p = pos.get(t.r), pin = blocks.get(t.r).pinMap.get(t.key); return [p.x + pin.x, p.y + pin.y]; }
+      return [t.side === "input" ? 0 : right + gap, ioY.get(t.io)];
+    };
     const len = (i) => { const [a, b] = es[i]; const [ax, ay] = at(a), [bx, by] = at(b); return Math.abs(ax - bx) + Math.abs(ay - by); };
+    const sumLen = (ids) => { let s = 0; for (const i of ids) s += len(i); return s; };
     const clash = (r, x, y) => {
       const b = blocks.get(r);
       if (x < gap) return true;
@@ -600,6 +656,21 @@ function layoutOnce(T, net, scale, opts) {
       }
       return false;
     };
+    // How far unit r at (x, y) intrudes on the others, gap included: zero
+    // exactly when clash() is false (but for the left margin).
+    const overlap = (r, x, y) => {
+      const b = blocks.get(r);
+      let s = 0;
+      for (const o of reps) {
+        if (o === r) continue;
+        const ob = blocks.get(o), op = pos.get(o);
+        const ox = Math.min(x + b.w, op.x + ob.w) + gap - Math.max(x, op.x);
+        if (ox <= 0) continue;
+        const oy = Math.min(y + b.h, op.y + ob.h) + gap - Math.max(y, op.y);
+        if (oy > 0) s += ox * oy;
+      }
+      return s;
+    };
     const bbox = () => {
       let y0 = Infinity, y1 = -Infinity;
       for (const r of reps) { const p = pos.get(r); y0 = Math.min(y0, p.y); y1 = Math.max(y1, p.y + blocks.get(r).h); }
@@ -607,14 +678,47 @@ function layoutOnce(T, net, scale, opts) {
       return (right + gap + 1) * (y1 - y0);
     };
     const lambda = (opts.weights?.area ?? 0.02) * 2;
-    let s = 0x9e3779b9;
+    let s = (opts.seed ?? 0) + 0x9e3779b9 >>> 0;
     const rnd = () => ((s = (s * 1664525 + 1013904223) >>> 0) / 2 ** 32);
     const ioIds = [...ioY.keys()];
+    // Which units may turn: a lone machine (a unit's orientation is fixed by
+    // its docking; a queue's serpentine has one).
+    const turnable = opts.annealTurn === false ? [] : reps.filter(r => units.get(r)?.nodes.length === 1 && byId.get(r).type !== "fifo");
+    const pTurn = turnable.length ? 0.25 * turnable.length / reps.length : 0;
     let cost = es.reduce((a, _, i) => a + len(i), 0) + lambda * bbox();
-    let T = Math.max(2, cost / Math.max(1, es.length) / 2);
+    let T = Math.max(2, cost / Math.max(1, es.length) / 2) * (opts.t0Scale ?? 1);
     const rounds = opts.annealRounds ?? 60, per = 30 * (reps.length + ioIds.length);
-    let R = Math.max(4, Math.ceil(Math.sqrt(reps.length)) * 4);
+    let R = Math.max(4, Math.round(Math.ceil(Math.sqrt(reps.length)) * 4 * (opts.r0Scale ?? 1)));
+    // Make a soft placement legal: each unit that intrudes, biggest first,
+    // moves to the nearest place (in rings of growing Manhattan radius) where
+    // it clashes with nothing.
+    function legalize() {
+      const order = [...reps].sort((a, b) => blocks.get(b).w * blocks.get(b).h - blocks.get(a).w * blocks.get(a).h);
+      for (const r of order) {
+        const p = pos.get(r);
+        if (!clash(r, p.x, p.y)) continue;
+        let done = false;
+        for (let rad = 1; !done && rad < 1000; rad++) {
+          for (let dx = -rad; dx <= rad && !done; dx++) {
+            const dy = rad - Math.abs(dx);
+            for (const sy of dy ? [dy, -dy] : [0]) {
+              if (!clash(r, p.x + dx, p.y + sy)) { p.x += dx; p.y += sy; done = true; break; }
+            }
+          }
+        }
+      }
+      recompute();
+    }
+    const accept = (d) => d <= 0 || rnd() < Math.exp(-d / T);
+    // Soft placement (on unless opts.soft is false): for the first softRounds the gap rule is a
+    // penalty, mu per cell of intrusion, rising each round; then everything
+    // is legalised and the rest of the rounds are hard as usual.
+    const softRounds = opts.soft !== false ? Math.round(rounds * (opts.softFrac ?? 0.5)) : 0;
+    let mu = opts.mu0 ?? 0.05;
+    if (!softRounds) legalize();       // a start from forcePlace may overlap
     for (let round = 0; round < rounds; round++) {
+      const soft = round < softRounds;
+      if (round === softRounds && softRounds) legalize();
       for (let m = 0; m < per; m++) {
         const pickIo = ioIds.length && rnd() < ioIds.length / (reps.length + ioIds.length);
         if (pickIo) {
@@ -623,31 +727,54 @@ function layoutOnce(T, net, scale, opts) {
           const side = byId.get(id).type;
           if ([...ioY].some(([o, oy]) => o !== id && byId.get(o).type === side && Math.abs(oy - y) < 2)) continue;
           const ids = inc.get(`io${id}`) || [];
-          const before = ids.reduce((a, i) => a + len(i), 0), bb = lambda * bbox();
+          const before = sumLen(ids), bb = lambda * bbox();
           ioY.set(id, y);
-          const d = ids.reduce((a, i) => a + len(i), 0) - before + lambda * bbox() - bb;
-          if (d <= 0 || rnd() < Math.exp(-d / T)) cost += d; else ioY.set(id, y0);
+          const d = sumLen(ids) - before + lambda * bbox() - bb;
+          if (accept(d)) cost += d; else ioY.set(id, y0);
+          continue;
+        }
+        if (pTurn && rnd() < pTurn) {
+          // Turn a lone machine about its middle.
+          const r = turnable[Math.floor(rnd() * turnable.length)];
+          const nb = blockFor(byId.get(r), Math.floor(rnd() * 4), rnd() < 0.5);
+          const ob = blocks.get(r);
+          if (!nb || nb === ob) continue;
+          const p = pos.get(r), ox = p.x, oy = p.y;
+          const nx = ox + Math.floor((ob.w - nb.w) / 2), ny = oy + Math.floor((ob.h - nb.h) / 2);
+          let ov0 = 0, ov1 = 0;
+          if (soft) { if (nx < gap) continue; ov0 = overlap(r, ox, oy); blocks.set(r, nb); ov1 = overlap(r, nx, ny); }
+          else {
+            blocks.set(r, nb);
+            if (clash(r, nx, ny)) { blocks.set(r, ob); continue; }
+          }
+          blocks.set(r, ob);
+          const ids = inc.get(r) || [];
+          const before = sumLen(ids) + sumLen(outEdges), bb = lambda * bbox();
+          blocks.set(r, nb); p.x = nx; p.y = ny; recompute();
+          const d = sumLen(ids) + sumLen(outEdges) - before + lambda * bbox() - bb + mu * (ov1 - ov0);
+          if (accept(d)) { cost += d; units.get(r).block = nb; }
+          else { blocks.set(r, ob); p.x = ox; p.y = oy; recompute(); }
           continue;
         }
         const r = reps[Math.floor(rnd() * reps.length)];
         const p = pos.get(r), x = p.x + Math.round((rnd() * 2 - 1) * R), y = p.y + Math.round((rnd() * 2 - 1) * R);
-        if (clash(r, x, y)) continue;
+        let ov0 = 0, ov1 = 0;
+        if (soft) { if (x < gap) continue; ov0 = overlap(r, p.x, p.y); ov1 = overlap(r, x, y); }
+        else if (clash(r, x, y)) continue;
         const ids = inc.get(r) || [];
-        const oldRight = right, bb = lambda * bbox();
-        const before = ids.reduce((a, i) => a + len(i), 0) + (oldRight !== right ? 0 : 0);
-        // Edges to outputs depend on `right` too: count them all when it moves.
-        const outIds = [...ioY.keys()].filter(id => byId.get(id).type === "output").flatMap(id => inc.get(`io${id}`) || []);
-        const beforeOut = outIds.reduce((a, i) => a + len(i), 0);
+        const before = sumLen(ids) + sumLen(outEdges), bb = lambda * bbox();
         const ox = p.x, oy = p.y;
         p.x = x; p.y = y;
         recompute();
-        const d = ids.reduce((a, i) => a + len(i), 0) - before + outIds.reduce((a, i) => a + len(i), 0) - beforeOut + lambda * bbox() - bb;
-        if (d <= 0 || rnd() < Math.exp(-d / T)) cost += d;
+        const d = sumLen(ids) + sumLen(outEdges) - before + lambda * bbox() - bb + mu * (ov1 - ov0);
+        if (accept(d)) cost += d;
         else { p.x = ox; p.y = oy; recompute(); }
       }
       T *= 0.9;
       R = Math.max(1, Math.round(R * 0.93));
+      if (soft) mu *= opts.muGrow ?? 1.25;
     }
+    if (softRounds >= rounds) legalize();
     // Normalise: units from x = gap + 1, everything from y = gap.
     let y0 = Infinity, x0 = Infinity;
     for (const r of reps) { y0 = Math.min(y0, pos.get(r).y); x0 = Math.min(x0, pos.get(r).x); }
@@ -658,6 +785,84 @@ function layoutOnce(T, net, scale, opts) {
     for (const r of reps) { const p = pos.get(r); out.set(r, { x: p.x + dx, y: p.y + dy }); W = Math.max(W, p.x + dx + blocks.get(r).w); H = Math.max(H, p.y + dy + blocks.get(r).h); }
     W += gap + 1;
     for (const [id, y] of ioY) { out.set(id, { x: byId.get(id).type === "input" ? 0 : W - 1, y: y + dy }); H = Math.max(H, y + dy + 1); }
+    H += gap;
+    return { pos: out, W, H };
+  }
+
+  // The springs (opts.force): settle the units as rigid bodies off the grid
+  // (force.js), then snap each to the cell nearest its centre, turned to the
+  // orientation whose pins sit nearest their partners there. The result may
+  // overlap; the annealer (soft) or its legaliser sorts that out.
+  function forcePlace(P0) {
+    const reps = [...blocks.keys()];
+    const ri = new Map(reps.map((r, i) => [r, i]));
+    const units = reps.map(r => {
+      const b = blocks.get(r), p = P0.pos.get(r);
+      return { w: b.w, h: b.h, x: p.x + b.w / 2, y: p.y + b.h / 2, turn: unitsMap.get(r)?.nodes.length === 1 && byId.get(r).type !== "fifo" };
+    });
+    const pins = [], edges = [], ioPin = new Map();
+    const pinOf = (id, kind, ch) => {
+      const n = byId.get(id);
+      if (n.type === "input" || n.type === "output") {
+        if (!ioPin.has(id)) { const p = P0.pos.get(id); ioPin.set(id, pins.length); pins.push({ u: -1, qx: p.x, qy: p.y, side: n.type === "input" ? -1 : 1, io: id }); }
+        return ioPin.get(id);
+      }
+      const r = repOf(id), b = blocks.get(r), pin = b.pinMap.get(pk(id, kind, ch));
+      pins.push({ u: ri.get(r), qx: pin.x + 0.5 - b.w / 2, qy: pin.y + 0.5 - b.h / 2, key: pk(id, kind, ch) });
+      return pins.length - 1;
+    };
+    for (const e of net.edges) {
+      if (direct.has(e) || byId.get(e.from[0]).type === "seed") continue;
+      edges.push([pinOf(e.from[0], "out", e.from[1]), pinOf(e.to[0], "in", e.to[1])]);
+    }
+    const gap = Math.max(1, Math.round(1.5 * scale));
+    const res = forceSettle({ units, pins, edges }, { gap, seed: opts.seed, steps: opts.forceSteps, gravity: opts.gravity, repel: opts.repel });
+    // Partner positions, continuous, for choosing each unit's orientation.
+    const where = (i) => {
+      const p = pins[i];
+      if (p.u < 0) return [res.io[i].x, res.io[i].y];
+      const c = Math.cos(res.th[p.u]), sn = Math.sin(res.th[p.u]);
+      return [res.x[p.u] + c * p.qx - sn * p.qy, res.y[p.u] + sn * p.qx + c * p.qy];
+    };
+    const partners = new Map();     // unit index -> [[key, [x, y]]]
+    for (const [a, b] of edges) for (const [m, o] of [[a, b], [b, a]]) {
+      const u = pins[m].u;
+      if (u < 0) continue;
+      if (!partners.has(u)) partners.set(u, []);
+      partners.get(u).push([pins[m].key, where(o)]);
+    }
+    const pos = new Map();
+    reps.forEach((r, i) => {
+      let b = blocks.get(r);
+      if (units[i].turn) {
+        let best = null;
+        for (let d = 0; d < 4; d++) for (const fl of [false, true]) {
+          const nb = blockFor(byId.get(r), d, fl);
+          if (!nb) continue;
+          const x0 = res.x[i] - nb.w / 2, y0 = res.y[i] - nb.h / 2;
+          let c = 0;
+          for (const [key, [ox, oy]] of partners.get(i) || []) { const pin = nb.pinMap.get(key); c += Math.abs(x0 + pin.x + 0.5 - ox) + Math.abs(y0 + pin.y + 0.5 - oy); }
+          if (!best || c < best.c) best = { c, nb };
+        }
+        if (best) { b = best.nb; blocks.set(r, b); unitsMap.get(r).block = b; }
+      }
+      pos.set(r, { x: Math.round(res.x[i] - b.w / 2), y: Math.round(res.y[i] - b.h / 2) });
+    });
+    let x0 = Infinity, y0 = Infinity, W = 0, H = 0;
+    for (const r of reps) { x0 = Math.min(x0, pos.get(r).x); y0 = Math.min(y0, pos.get(r).y); }
+    for (const p of pins) if (p.u < 0) y0 = Math.min(y0, Math.round(res.io[pins.indexOf(p)].y));
+    const dx = gap + 1 - x0, dy = gap - y0;
+    const out = new Map();
+    for (const r of reps) { const p = pos.get(r); out.set(r, { x: p.x + dx, y: p.y + dy }); W = Math.max(W, p.x + dx + blocks.get(r).w); H = Math.max(H, p.y + dy + blocks.get(r).h); }
+    W += gap + 1;
+    // Stubs: their settled heights, kept two apart on each side.
+    for (const side of ["input", "output"]) {
+      const ids = (side === "input" ? net.ins : net.outs).filter(id => ioPin.has(id));
+      const ys = ids.map(id => [id, Math.round(res.io[ioPin.get(id)].y) + dy]).sort((a, b) => a[1] - b[1]);
+      let last = -Infinity;
+      for (const [id, y] of ys) { const yy = Math.max(y, last + 2); out.set(id, { x: side === "input" ? 0 : W - 1, y: yy }); last = yy; H = Math.max(H, yy + 1); }
+    }
+    for (const id of [...net.ins, ...net.outs]) if (!out.has(id)) out.set(id, P0.pos.get(id));
     H += gap;
     return { pos: out, W, H };
   }
@@ -706,6 +911,7 @@ function layoutOnce(T, net, scale, opts) {
   // Pack the units in 2D: simulated annealing from the column placement,
   // on wire length (each routed edge's pin-to-pin distance) plus the box's
   // area, with every two units at least a gap apart so belts can pass.
+  if (opts.force && blocks.size > 1) P = forcePlace(P);
   if (opts.anneal !== false && blocks.size > 1) P = annealPlace(P);
 
   // --- the routing grid ---

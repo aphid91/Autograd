@@ -276,6 +276,23 @@ test("every example in the editor compiles and runs on the board", async () => {
   }
 });
 
+test("every layout benchmark program runs on the board", async () => {
+  // compiler/bench.js: bigger than the examples, each with its own inputs.
+  const { BENCH } = await import("../compiler/bench.js");
+  for (const b of BENCH) {
+    const prog = parse(b.text);
+    const net = lower(T, prog);
+    const lay = layout(T, net);
+    const P = placeOnBoard(T, lay);
+    assert.deepEqual(lvs(T, net, lay, P), [], b.name);
+    const I = streamExpect(prog, b.inputs);
+    for (const k of Object.keys(I.outputs)) assert.ok(I.outputs[k].length > 0, `${b.name}: '${k}' gets nothing from these inputs`);
+    const res = runOnBoard(T, net, lay, b.inputs, { placed: P, want: counts(I.outputs), maxTicks: 400000 });
+    assert.ok(!res.stalled, `${b.name}: stalled`);
+    prefixOf(res.outputs, I.outputs, b.name);
+  }
+});
+
 test("the stubs are where the player wires to them", () => {
   // Inputs: a belt on the stamp's left edge whose tail is open to the west.
   // Outputs: a belt on the right edge facing east, off the stamp.
