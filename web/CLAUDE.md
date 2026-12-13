@@ -3953,6 +3953,7 @@ source --parse.js--> AST --lower.js--> netlist --layout.js--> stamp
 | `bench.js` | the layout benchmark's corpus: bigger programs, with inputs (`tests/bench_layout.mjs`) |
 | `onboard.js` | the stamp on a real `Board` + `Sim`: `lvs()` and `runOnBoard()` |
 | `compile.js` | the front door: source -> `{ net, lay, stamp, pins, census }`, each module type's entries tagged with its layer; `opts.domain` |
+| `library.js` | the module library: signatures, a module laid out alone, macros' entries, the board round trip (`entryStamp`, `captureEntry`), export/import |
 | `domain.js` | the integer and boolean modes: wire types, how each wire is read, the rewrite they allow, `lowerIn()` |
 | `modules.js` | the module library: the idioms' descriptions, layer names and colours, the weighted cost, the search-driven rewrite |
 | `search.js` | the systematic search for smallest circuits, and the corpus measurement |
@@ -4423,6 +4424,76 @@ own table in the worker.
 The editor's live machine count stays the float lowering's: a mode's tables
 take seconds to build the first time, too long for a keystroke. The status
 line says so while a mode is on.
+
+### The module library
+
+Every module instance has a **signature** (library.js `instances()`): its
+members' types and constants in creation order, its internal edges and its
+ports. Instances built by the same code path list their members in the same
+order, so this needs no graph matching (isomorphic instances built otherwise
+just do not share a layout). Over the corpus' 29 programs: 193 instances
+fall into 64 signatures, six of them with 10 instances or more (`abs`,
+`equals`, `min` and `branch order` among them).
+
+**An entry is a signature's layout**, placed by `layout()` as one rigid
+block (`opts.library`, a Map from signature to entry): its machines, docked
+Sources, belts and tunnels exactly as laid out, its internal edges never
+routed or annealed, and a pin per port where the main layout's run ends (an
+input, facing `face`) or starts (an output). `macroBlock()` keeps each
+dangling output's cell empty, refuses an entry whose pins are walled in, and
+marks the internal edges that are hand-offs, since LVS reads `lay.direct` as
+exactly the hand-offs and a macro's other internal edges are runs. A macro's
+tunnels count as fixed spans in the no-overlap rule.
+
+**Laid out alone** (`layoutModule()`): the instance's subnet through
+`layout()`, its stub runs then dropped so the pins sit right at the ports.
+Compiling with **modules as blocks** (`opts.blocks`, a checkbox in the
+Modules view) uses the library's entry for each signature, or one laid out
+alone on the spot. Measured over two seeds on the 29 programs: **27,970 to
+the flat layout's 28,173** -- level. Rigid blocks cost the annealer nothing
+it could not recover, and every program passed LVS and ran right on the
+board; a hand-tightened module can only improve on that.
+
+**By hand, on the board.** The Modules view lists this program's
+signatures. **Edit on board** pastes one (the library's, or laid out alone)
+with a label on each pin, "in 0" / "out 1" -- the port's index in the
+signature. The player reworks it with the ordinary tools, box-selects it
+*with its labels* (View > labels must be on: hidden labels are not
+selectable, and the refusal says so), reopens the compiler and presses
+**Save selection**. `captureEntry()` then:
+
+- finds the pins from the labels (each label's centre cell), and which
+  machine port each is against, so an input pin's belt faces the port;
+- places the selection on a blank board with a belt on every pin and reads
+  the runs and hand-offs its own simulation derives;
+- matches machines to the module's members by backtracking, by type, every
+  internal edge and every docked constant (with its value) present;
+- runs `lvs()` against the module's subnet, and keeps the entry only if
+  nothing is wrong.
+
+An output pin's belt points at a free cell, not straight on, when straight
+on is another pin: two belts pointing on would make one run there, which in
+a real layout -- each run's belt pointing along its own path -- never
+happens. Found by the round trip of every signature in the corpus, as laid
+out, turned and mirrored: 192 of 192 now.
+
+The library lives in the browser (`store.js`, `gates.web.cc.library.v1`)
+as the same JSON **Export** writes and **Import** reads, so a library moves
+between devices like the other browser-only saves. JSON has no -0 and no
+NaN and the lowering uses both (a multiply is `Mac(a, b, -0)`), so they
+travel as strings; an import that met that as a plain 0 would have put a
+wrong constant in every multiply. A malformed entry costs only itself.
+
+The library view lists the **float** lowering's modules; a program compiled
+in the integer or boolean mode may have other signatures, which are laid
+out alone when compiled.
+
+Tests: every signature of three programs round-trips (turned and mirrored)
+and the whole program then compiles with those blocks, passes LVS and the
+interpreter's answers on the board; a turned machine, a changed constant
+and a missing label are refused; export/import round-trips; every program
+compiles with modules as blocks and passes LVS. Checked in Chromium: Edit
+on board, place, box-select, Save selection saved the layout.
 
 ### Checking it
 

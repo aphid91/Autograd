@@ -14,10 +14,12 @@ import { IDIOMS, DEFAULT_WEIGHTS, rewriter } from "./modules.js";
 import { compile } from "./compile.js";
 import { EFFORTS, DOMAINS } from "./effort.js";
 import { EXAMPLES } from "./examples.js";
-import { listPrograms, getProgram, putProgram, deleteProgram, getDraft, putDraft, getOptions, putOptions } from "./store.js";
+import { listPrograms, getProgram, putProgram, deleteProgram, getDraft, putDraft, getOptions, putOptions, getLibrary, putLibrary } from "./store.js";
+import { instances, layoutModule, entryStamp, captureEntry, exportLibrary, importLibrary } from "./library.js";
 import { toast } from "../toast.js";
 
-let root = null, ui = null, state = null, T = null, onCloseCb = null, onCompileCb = null;
+let root = null, ui = null, state = null, T = null, onCloseCb = null, onCompileCb = null, getSelectionCb = null;
+let lastNet = null;          // the last good lowering, for the Modules view's library actions
 let TABLE = null;            // search.js's table of smallest circuits, built on first need
 let REPORT = null;           // the last corpus measurement, for the Modules view
 
@@ -26,10 +28,11 @@ const span = (cls, s) => (s ? `<span class="${cls}">${esc(s)}</span>` : "");
 
 export function isCompilerOpen() { return !!root && root.dataset.open === "true"; }
 
-export function openCompiler(types, { onClose, onCompile } = {}) {
+export function openCompiler(types, { onClose, onCompile, getSelection } = {}) {
   T = types;
   onCloseCb = onClose || null;
   onCompileCb = onCompile || null;
+  getSelectionCb = getSelection || null;
   if (!root) build();
   const d = getDraft();
   state = d
@@ -240,6 +243,8 @@ function compileOptions() {
     layout: { headOn: !!o.headOn, weights: weights(), tries: effort.tries },
     simplify: !!o.simplify && !(o.domain && o.domain !== "float"),
     weights: weights(),
+    blocks: !!o.blocks,
+    library: o.blocks ? getLibrary() : null,
   };
 }
 const fmtTime = (ms) => (ms < 1000 ? `${Math.round(ms / 100) / 10 || 0.1} s` : ms < 60000 ? `${Math.round(ms / 100) / 10} s` : `${Math.round(ms / 6000) / 10} min`);
@@ -416,6 +421,7 @@ function modulesView(net) {
     for (const [k, n] of types) row && out.push(row(`${n} × ${k}`, esc(IDIOMS[k] || "")));
     if (!types.length) out.push(`<div class="asm-bin-msg">No module here has two machines or more.</div>`);
   } else out.push(`<div class="asm-bin-msg">Fix the error to see its modules.</div>`);
+  out.push(libraryView(net));
   out.push(`<div class="asm-bin-msg"><b>Weights</b> -- what the compiler minimises:
     <label class="asm-check">subunits <input type="range" min="0" max="4" step="0.25" data-w="subunits" value="${w.subunits}"> ${w.subunits}</label>
     <label class="asm-check">machines <input type="range" min="0" max="4" step="0.25" data-w="machines" value="${w.machines}"> ${w.machines}</label>
@@ -432,6 +438,89 @@ function modulesView(net) {
   return out.join("");
 }
 
+// The module library: this program's module layouts (one per signature --
+// instances built the same way, library.js), hand-made or laid out alone,
+// placed as blocks when "modules as blocks" is on. A layout is reworked on
+// the board: Edit on board pastes it with a label on each port ("in 0",
+// "out 1"); select it all, labels too, reopen the compiler and press Save
+// selection, which matches it to the module and checks it on a board of its
+// own before keeping it. Export/Import move the library between devices.
+function libraryView(net) {
+  const o = getOptions(), lib = getLibrary();
+  const out = [`<div class="asm-bin-msg"><b>Module library</b>: ${lib.size} layout${lib.size === 1 ? "" : "s"}, ${[...lib.values()].filter(e => e.hand).length} by hand.
+    <label class="asm-check"><input type="checkbox" data-o="blocks" ${o.blocks ? "checked" : ""}> modules as blocks when compiling (the library's layout, or one laid out alone)</label>
+    <button type="button" class="b asm-btn" data-act2="lib-export">Export</button>
+    <button type="button" class="b asm-btn" data-act2="lib-import">Import</button></div>`];
+  if (net) {
+    const bySig = new Map();
+    for (const inst of instances(net)) { if (!bySig.has(inst.sig)) bySig.set(inst.sig, { inst, n: 0 }); bySig.get(inst.sig).n++; }
+    if (bySig.size) out.push(`<div class="asm-bin-msg">This program's modules -- Edit on board pastes one to rework; select it with its labels, come back, and Save selection.</div>`);
+    let i = 0;
+    for (const [sig, { inst, n }] of bySig) {
+      const e = lib.get(sig);
+      const status = e ? `${e.hand ? "yours" : "in the library"}, ${e.w} × ${e.h}` : "laid out when compiled";
+      out.push(`<div class="asm-row cc-row"><span class="asm-word">${n} × ${esc(inst.type)}</span><span class="asm-src">${inst.members.length} machines, ${inst.ins.length} in, ${inst.outs.length} out · ${status}
+        <button type="button" class="b asm-btn" data-act2="mod-edit" data-i="${i}">Edit on board</button>
+        <button type="button" class="b asm-btn" data-act2="mod-save" data-i="${i}">Save selection</button>
+        ${e ? `<button type="button" class="b asm-btn danger" data-act2="mod-del" data-i="${i}">Remove</button>` : ""}</span></div>`);
+      i++;
+    }
+  }
+  return out.join("");
+}
+const sigsOf = (net) => [...new Map(instances(net).map(inst => [inst.sig, inst])).values()];
+
+function libraryAction(act, i) {
+  const lib = getLibrary();
+  const save = () => { try { putLibrary(lib); } catch (e) { alert(e.message); } };
+  if (act === "lib-export") {
+    const url = URL.createObjectURL(new Blob([exportLibrary(lib)], { type: "application/json" }));
+    const a = document.createElement("a");
+    a.href = url; a.download = "gates-modules.json";
+    document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    return;
+  }
+  if (act === "lib-import") {
+    const inp = document.createElement("input");
+    inp.type = "file"; inp.accept = ".json,application/json";
+    inp.onchange = async () => {
+      const f = inp.files?.[0];
+      if (!f) return;
+      try {
+        const before = lib.size;
+        importLibrary(await f.text(), lib);
+        save();
+        toast(`Imported: ${lib.size - before} new layout${lib.size - before === 1 ? "" : "s"}, ${lib.size} in the library.`);
+      } catch (e) { toast(`Not a module library: ${e.message}`); }
+      update();
+    };
+    inp.click();
+    return;
+  }
+  if (!lastNet) return;
+  const inst = sigsOf(lastNet)[i];
+  if (!inst) return;
+  if (act === "mod-del") { lib.delete(inst.sig); save(); update(); return; }
+  if (act === "mod-edit") {
+    const entry = lib.get(inst.sig) || layoutModule(T, lastNet, inst, { tries: 4 });
+    const stamp = entryStamp(T, entry);
+    close();
+    onCompileCb?.({ stamp, name: `module: ${inst.type}`, census: { machines: inst.members.length }, w: stamp.w, h: stamp.h,
+      hint: "Rework it, select it with its labels, then Save selection in the compiler's Modules view." });
+    return;
+  }
+  if (act === "mod-save") {
+    const st = getSelectionCb?.();
+    if (!st || !st.entries.length) { toast("Select the module on the board first, its labels too."); return; }
+    const r = captureEntry(T, lastNet, inst, st);
+    if (r.error) { toast(`Not saved: ${r.error}.${/no label/.test(r.error) ? " (Labels are only selected while View > labels is on.)" : ""}`); return; }
+    lib.set(inst.sig, r.entry); save();
+    toast(`Saved your ${inst.type} layout (${r.entry.w} × ${r.entry.h}).`);
+    update();
+  }
+}
+
 function wireModulesView() {
   ui.bin.addEventListener("input", (e) => {
     const k = e.target.dataset?.w;
@@ -442,9 +531,12 @@ function wireModulesView() {
   });
   ui.bin.addEventListener("change", (e) => {
     if (e.target.dataset?.o === "simplify") { putOptions({ ...getOptions(), simplify: e.target.checked }); update(); }
+    if (e.target.dataset?.o === "blocks") { putOptions({ ...getOptions(), blocks: e.target.checked }); update(); }
   });
   ui.bin.addEventListener("click", (e) => {
-    if (e.target.dataset?.act2 !== "measure") return;
+    const act = e.target.dataset?.act2;
+    if (act && act !== "measure") { libraryAction(act, Number(e.target.dataset.i)); return; }
+    if (act !== "measure") return;
     e.target.textContent = "Measuring...";
     e.target.disabled = true;
     setTimeout(() => { measureCorpus(); update(); }, 30);
@@ -453,7 +545,7 @@ function wireModulesView() {
 
 function update() {
   let net = null, err = null, mode = "";
-  try { const prog = parse(state.text); mode = prog.mode; net = lower(T, prog); } catch (e) {
+  try { const prog = parse(state.text); mode = prog.mode; net = lower(T, prog); lastNet = net; } catch (e) {
     if (e instanceof CompileError) err = e;
     else err = { line: 0, msg: `internal error: ${e.message}` };
   }

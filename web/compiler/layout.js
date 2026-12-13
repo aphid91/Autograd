@@ -38,6 +38,7 @@
 
 import { machineInfo } from "./lower.js";
 import { forceSettle } from "./force.js";
+import { instances } from "./library.js";
 
 const STEP = [[1, 0], [0, 1], [-1, 0], [0, -1]];
 const opp = (d) => (d + 2) % 4;
@@ -500,15 +501,88 @@ function layoutOnce(T, net0, scale, opts) {
     unitOf.set(n.id, n.id);
   }
 
-  // Direct connections: a consumer docked against its producer's output
-  // face, no belt between -- preferred wherever it fits (opts.direct). A
-  // seeded edge keeps its belt (the seed sits on one).
+  // Library modules (opts.library: Map signature -> entry, library.js):
+  // every instance whose signature has an entry becomes one rigid block,
+  // its machines, docked Sources, belts and tunnels as laid out there. Its
+  // internal edges are made inside it, so they join `direct` (never routed
+  // or annealed); its ports' pins are on a ring of cells just outside it,
+  // where the entry's stubs point (in) or end (out).
   const direct = new Set();
+  const macroOf = new Map();          // node id -> instance, for members of a placed macro
+  const macroInside = new Set(), macroDirect = new Set();   // their internal edges; those made by docking
+  if (opts.library?.size) {
+    const M = machineInfo(T);
+    for (const inst of instances(net)) {
+      const entry = opts.library.get(inst.sig);
+      if (!entry) continue;
+      const b = macroBlock(inst, entry, M);
+      if (!b) continue;
+      for (const id of inst.members) { units.delete(id); macroOf.set(id, inst); unitOf.set(id, inst.members[0]); }
+      units.set(inst.members[0], { nodes: [...inst.members], block: b });
+      for (const e of [...inst.internal, ...inst.seeds]) { direct.add(e); macroInside.add(e); }
+    }
+  }
+  function macroBlock(inst, entry, M) {
+    const ents = [], cells = new Set(), keep = new Set();
+    for (const e of entry.ents) {
+      const base = { type: e.type, x: e.x, y: e.y, dir: e.dir, flip: e.flip, emit: e.emit ?? null };
+      if (e.m !== undefined) ents.push({ ...base, node: inst.members[e.m] });
+      else if (e.dockFor) ents.push({ ...base, type: "source", node: inst.members[e.dockFor[0]], forCh: e.dockFor[1], dock: inst.members[e.dockFor[0]] });
+      else ents.push({ ...base, macro: true, seed: e.seed ?? null, exit: !!e.exit, partner: e.partner ?? null });
+      if (e.type === "belt" || e.type === "under") cells.add(k2(e.x, e.y));
+      else {
+        const o = M.get(e.type).td.orient[`${e.dir}${e.flip ? 1 : 0}`];
+        for (let x = 0; x < o.w; x++) for (let y = 0; y < o.h; y++) cells.add(k2(e.x + x, e.y + y));
+      }
+    }
+    const pinMap = new Map(), pinCells = new Set();
+    for (const p of entry.pins) {
+      const k = Number(p.port.slice(1));
+      if (p.port[0] === "i") { const e = inst.ins[k]; if (!e) return null; pinMap.set(pk(e.to[0], "in", e.to[1]), { x: p.x, y: p.y, face: p.face }); }
+      else { const e = inst.outs[k]; if (!e) return null; pinMap.set(pk(e.from[0], "out", e.from[1]), { x: p.x, y: p.y }); }
+      pinCells.add(k2(p.x, p.y));
+    }
+    if (pinMap.size !== inst.ins.length + inst.outs.length) return null;
+    // Dangling outputs keep their cell empty.
+    for (const e of ents) {
+      if (e.type === "belt" || e.type === "under") continue;
+      const info = M.get(e.type), o = info.td.orient[`${e.dir}${e.flip ? 1 : 0}`];
+      o.outputs.forEach(([x, y, f], j) => {
+        const ch = info.td.sim.out_ch[j];
+        const used = e.dock === undefined && usedOut.get(e.node).has(ch);
+        const nx = e.x + x + STEP[f][0], ny = e.y + y + STEP[f][1];
+        if (!used && !cells.has(k2(nx, ny)) && !pinCells.has(k2(nx, ny))) keep.add(k2(nx, ny));
+      });
+    }
+    // Every pin must be reachable from outside the box, over free cells.
+    let x0 = 0, y0 = 0, x1 = entry.w - 1, y1 = entry.h - 1;
+    for (const k of [...keep, ...pinCells, ...cells]) { const [x, y] = k.split(",").map(Number); x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y); }
+    const wall = (x, y) => cells.has(k2(x, y)) || keep.has(k2(x, y)) || pinCells.has(k2(x, y));
+    const seen = new Set(), q = [];
+    for (let x = x0 - 1; x <= x1 + 1; x++) for (const y of [y0 - 1, y1 + 1]) { seen.add(k2(x, y)); q.push([x, y]); }
+    for (let y = y0; y <= y1; y++) for (const x of [x0 - 1, x1 + 1]) { seen.add(k2(x, y)); q.push([x, y]); }
+    while (q.length) {
+      const [x, y] = q.pop();
+      for (const [dx, dy] of STEP) {
+        const nx = x + dx, ny = y + dy, kk = k2(nx, ny);
+        if (nx < x0 || ny < y0 || nx > x1 || ny > y1 || seen.has(kk) || wall(nx, ny)) continue;
+        seen.add(kk); q.push([nx, ny]);
+      }
+    }
+    for (const k of pinCells) { const [x, y] = k.split(",").map(Number); if (!STEP.some(([dx, dy]) => seen.has(k2(x + dx, y + dy)))) return null; }
+    const xy = (k) => k.split(",").map(Number).map((v, i) => v - (i ? y0 : x0));
+    const sh = (o) => ({ ...o, x: o.x - x0, y: o.y - y0 });
+    const pm = new Map([...pinMap].map(([k, v]) => [k, sh(v)]));
+    const insideDirect = new Set(entry.direct || []);
+    const ix = new Map(inst.members.map((id, i) => [id, i]));
+    for (const e of inst.internal) if (insideDirect.has(`${ix.get(e.from[0])}.${e.from[1]}>${ix.get(e.to[0])}.${e.to[1]}`)) macroDirect.add(e);
+    return { macro: true, unit: true, w: x1 - x0 + 1, h: y1 - y0 + 1, ents: ents.map(sh), body: [...cells].map(xy), keep: [...keep].map(xy), pinMap: pm };
+  }
   const dkey = (e) => `${e.from[0]}:${e.from[1]}>${e.to[0]}:${e.to[1]}`;
   if (opts.direct !== false) {
     const M = machineInfo(T);
     const plain = (n) => isMachine(n) && n.type !== "fifo";
-    const cand = net.edges.filter(e => !e.seeds.length && e.from[0] !== e.to[0] && plain(byId.get(e.from[0])) && plain(byId.get(e.to[0])));
+    const cand = net.edges.filter(e => !e.seeds.length && e.from[0] !== e.to[0] && plain(byId.get(e.from[0])) && plain(byId.get(e.to[0])) && !macroOf.has(e.from[0]) && !macroOf.has(e.to[0]));
     const sameMod = (e) => byId.get(e.from[0]).mod !== undefined && byId.get(e.from[0]).mod === byId.get(e.to[0]).mod;
     cand.sort((a, b) => (sameMod(b) - sameMod(a)) || (a.from[0] - b.from[0]));
     const role = (dset) => (node, kind, ch) => {
@@ -890,11 +964,21 @@ function layoutOnce(T, net0, scale, opts) {
       if (soft) mu *= opts.muGrow ?? 1.25;
     }
     if (softRounds >= rounds) legalize();
-    // Normalise: the box from (0, 0).
+    // Normalise: the box from (0, 0). Stubs on one side are spread two
+    // apart first: clamping to a box that shrank under them can stack two
+    // on one cell. Past the end of the side, the box grows.
     recompute();
+    for (let sd = 0; sd < 4; sd++) {
+      const on = [...io.values()].filter(v => v.side === sd).sort((a, b) => clampT(sd, a.t) - clampT(sd, b.t));
+      let last = -Infinity;
+      for (const v of on) { v.t = Math.max(clampT(sd, v.t), last + 2); last = v.t; }
+      if (on.length) {
+        if (sd === 0 || sd === 2) by1 = Math.max(by1, last + 1); else bx1 = Math.max(bx1, last + 1);
+      }
+    }
     const out = new Map(), side = new Map();
     for (const r of reps) { const p = pos.get(r); out.set(r, { x: p.x - bx0, y: p.y - by0 }); }
-    for (const [id, v] of io) { const [x, y] = ioAt(v); out.set(id, { x: x - bx0, y: y - by0 }); side.set(id, v.side); }
+    for (const [id, v] of io) { const t = v.t, [x, y] = v.side === 0 ? [bx1, t] : v.side === 2 ? [bx0, t] : v.side === 1 ? [t, by1] : [t, by0]; out.set(id, { x: x - bx0, y: y - by0 }); side.set(id, v.side); }
     return { pos: out, W: bx1 - bx0 + 1, H: by1 - by0 + 1, side };
   }
 
@@ -1030,12 +1114,19 @@ function layoutOnce(T, net0, scale, opts) {
   const inside = (x, y) => x >= 0 && y >= 0 && x < W && y < H;
   const solid = new Uint8Array(N);       // a machine's body
   const owner = new Int32Array(N).fill(-1);   // -1 free, -2 kept empty, k: net k's pin
-  const entries = [], at = new Map();
+  const entries = [], at = new Map(), macroTunnels = [];
   for (const [id, b] of blocks) {
     const p = P.pos.get(id);
     for (const [x, y] of b.body) solid[idx(p.x + x, p.y + y)] = 1;
     for (const [x, y] of b.keep) owner[idx(p.x + x, p.y + y)] = -2;
+    const base = entries.length;
     for (const e of b.ents) {
+      if (e.macro) {
+        // A macro's own belt or tunnel end; partners index its ents.
+        entries.push({ type: e.type, dx: p.x + e.x, dy: p.y + e.y, dir: e.dir, flip: false, exit: e.exit, partner: e.partner === null ? null : base + e.partner, emit: null, seed: e.seed });
+        if (e.type === "under" && e.exit) macroTunnels.push([entries[base + e.partner], entries[entries.length - 1]]);
+        continue;
+      }
       const dock = e.dock !== undefined || (e.ch !== undefined && !b.unit);
       if (!dock && e.type !== "belt") at.set(e.node, entries.length);
       const forCh = e.forCh ?? e.ch;
@@ -1105,6 +1196,12 @@ function layoutOnce(T, net0, scale, opts) {
     for (let t = 0; t <= j; t++) { const u = idx(x + STEP[d][0] * t, y + STEP[d][1] * t) * 4 + L; c += (1 + ugHist[u]) * pres * ugOcc[u] * 4 + ugHist[u]; }
     return c;
   };
+  // A macro's tunnels are fixed: external tunnels on their lines must keep
+  // clear of them too.
+  for (const [a, b] of macroTunnels) {
+    const L = ugLayer(b.dir);
+    for (let x = a.dx, y = a.dy; ; x += STEP[b.dir][0], y += STEP[b.dir][1]) { ugOcc[idx(x, y) * 4 + L]++; if (x === b.dx && y === b.dy) break; }
+  }
   let pres = 0.5;
   // A tunnel costs more than the belts it replaces, so the router uses one
   // to cross something, not to save belts on an open straight run.
@@ -1264,7 +1361,9 @@ function layoutOnce(T, net0, scale, opts) {
   });
   const at2 = new Map([...at].map(([id, i]) => [id, newIdx[i]]));
   for (const p of [...pins.ins, ...pins.outs]) delete p.e;
-  return { entries: out, w: sq.w, h: sq.h, at: at2, pins, scale, direct, net };
+  // `direct` as LVS reads it: hand-offs. A macro's internal runs are runs.
+  const handOffs = new Set([...direct].filter(e => !macroInside.has(e) || macroDirect.has(e)));
+  return { entries: out, w: sq.w, h: sq.h, at: at2, pins, scale, direct: handOffs, net };
 }
 
 // --- the squeeze: delete every column (row) that is only slack ----------------

@@ -672,3 +672,78 @@ test("random programs in the integer and boolean modes agree with the interprete
     }
   }
 });
+
+// --- the module library (library.js) --------------------------------------------
+
+test("module layouts go to the board and back, turned and mirrored, and are used as blocks", async () => {
+  const L = await import("../compiler/library.js");
+  const { rotated, mirrored } = await import("../stamp.js");
+  const { BENCH } = await import("../compiler/bench.js");
+  for (const name of ["Primes (stream)", "4-bit compare (bool)", "Calculator (stream)"]) {
+    const b = BENCH.find(x => x.name === name), prog = parse(b.text), net = lower(T, prog);
+    const lib = new Map();
+    for (const inst of L.instances(net)) {
+      if (lib.has(inst.sig)) continue;
+      const entry = L.layoutModule(T, net, inst);
+      for (const [how, f] of [["turned", s => rotated(T, s, true)], ["mirrored", s => mirrored(T, s)]]) {
+        const r = L.captureEntry(T, net, inst, f(L.entryStamp(T, entry)));
+        assert.equal(r.error, undefined, `${name}: ${inst.type} ${how}: ${r.error}`);
+        lib.set(inst.sig, r.entry);
+      }
+    }
+    assert.ok(lib.size > 0, `${name} has modules`);
+    // The whole program with every module a captured block: LVS, and the
+    // interpreter's answers on the board.
+    const lay = layout(T, net, { library: lib });
+    const P = placeOnBoard(T, lay);
+    assert.deepEqual(lvs(T, net, lay, P), [], `${name} as blocks`);
+    assert.deepEqual(tunnelClashes(lay), [], `${name} as blocks: tunnels`);
+    const I = new Interpreter(prog, { fuel: 200000 }).runStreams(b.inputs);
+    const res = runOnBoard(T, net, lay, b.inputs, { placed: P, want: counts(I.outputs), maxTicks: 400000 });
+    assert.ok(!res.stalled, `${name} as blocks: stalled`);
+    prefixOf(res.outputs, I.outputs, `${name} as blocks`);
+  }
+});
+
+test("a module layout that does not do what the module does is refused", async () => {
+  const L = await import("../compiler/library.js");
+  const net = lower(T, parse(`in a, b; out x, y; x = min(a, b) * 3; y = abs(a - b);`));
+  const inst = L.instances(net).find(i => i.type === "min");
+  const st = L.entryStamp(T, L.layoutModule(T, net, inst));
+  assert.equal(L.captureEntry(T, net, inst, st).error, undefined, "the untouched stamp is accepted");
+  // A machine turned half round.
+  const m = st.entries.findIndex(e => e.type === "max");
+  const turned = { ...st, entries: st.entries.map((e, i) => (i === m ? { ...e, dir: (e.dir + 2) % 4 } : e)) };
+  assert.ok(L.captureEntry(T, net, inst, turned).error, "a turned machine");
+  // A docked constant with another value.
+  const k = st.entries.findIndex(e => e.type === "source");
+  if (k >= 0) {
+    const off = { ...st, entries: st.entries.map((e, i) => (i === k ? { ...e, emit: 5 } : e)) };
+    assert.ok(L.captureEntry(T, net, inst, off).error, "a constant changed");
+  }
+  // A port's label missing.
+  assert.match(L.captureEntry(T, net, inst, { ...st, notes: st.notes.slice(1) }).error, /no label/);
+});
+
+test("the module library exports and imports, and a bad entry costs only itself", async () => {
+  const L = await import("../compiler/library.js");
+  const net = lower(T, parse(CORPUS.gcd));
+  const lib = new Map();
+  assert.ok(L.fillLibrary(T, net, lib) > 0);
+  const back = L.importLibrary(L.exportLibrary(lib));
+  assert.deepEqual([...back.keys()], [...lib.keys()]);
+  assert.deepEqual(back.get([...lib.keys()][0]), lib.get([...lib.keys()][0]));
+  const j = JSON.parse(L.exportLibrary(lib));
+  j.entries.push({ sig: 3 }, null, { sig: "x", ents: "no" });
+  assert.equal(L.importLibrary(JSON.stringify(j)).size, lib.size);
+});
+
+test("every program compiles with its modules as blocks", async () => {
+  const { EXAMPLES } = await import("../compiler/examples.js");
+  const { BENCH } = await import("../compiler/bench.js");
+  for (const p of [...EXAMPLES, ...BENCH]) {
+    const out = compile(T, p.text, { blocks: true });
+    const net = out.lay.net;
+    assert.deepEqual(lvs(T, net, out.lay, placeOnBoard(T, out.lay)), [], p.name);
+  }
+});

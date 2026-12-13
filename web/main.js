@@ -21,7 +21,7 @@ import { Panel, STATUS_COLOUR_DEFAULTS } from "./panel.js";
 import { ROUTE_NAMES, ROUTE_H_FIRST, ROUTE_V_FIRST, chooseRoute, planRun, routeWorks, turnTip } from "./planner.js";
 import { originFor } from "./placer.js";
 import { VALUE_CHOICES, hasValue, toolValue, toolWait } from "./tools.js";
-import { makeStamp, mirrored, noteTouches, reversedGate, rotated, shiftNote, stampCells, subset } from "./stamp.js";
+import { copyStamp, makeStamp, mirrored, noteTouches, reversedGate, rotated, shiftNote, stampCells, subset } from "./stamp.js";
 import { emitMask, emitsWith, stampGhost } from "./ghost.js";
 import { traceRun } from "./segtrace.js";
 import { TUNE, setTune } from "./tune.js";
@@ -5356,7 +5356,8 @@ function openCc() {
   if (wasPlaying) document.getElementById("btn-play").click();
   openCompiler(T, {
     onClose: () => { if (wasPlaying && clock.paused) document.getElementById("btn-play").click(); redraw(); },
-    onCompile: ({ stamp, name, census, w, h }) => {
+    getSelection: () => (sel ? copyStamp(sel.stamp) : null),
+    onCompile: ({ stamp, name, census, w, h, hint }) => {
       if (!board) return;
       const id = shell.addStamp(stamp);
       const st = shell.state.stamps.find(t => t.id === id);
@@ -5365,7 +5366,7 @@ function openCc() {
       if (run) cancelRun();
       if (place) endPlace();
       enterPaste(id);
-      toast(`"${name}": ${census.machines} machines, ${w} x ${h} cells. Tap the board to place it.`);
+      toast(`"${name}": ${census.machines} machines, ${w} x ${h} cells. Tap the board to place it.${hint ? ` ${hint}` : ""}`);
     },
   });
 }

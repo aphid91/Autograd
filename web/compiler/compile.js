@@ -15,6 +15,7 @@ import { parse } from "./parse.js";
 import { lower, census } from "./lower.js";
 import { layout } from "./layout.js";
 import { lowerIn } from "./domain.js";
+import { fillLibrary } from "./library.js";
 import { makeStamp } from "../stamp.js";
 import { layerName, layerColour } from "./modules.js";
 
@@ -39,7 +40,15 @@ function label(text, x, y, colour, side) {
 export function compile(T, source, opts = {}) {
   const prog = parse(source);
   const net = opts.domain && opts.domain !== "float" ? lowerIn(T, prog, opts.domain) : lower(T, prog, opts.lower);
-  const lay = layout(T, net, opts.layout);
+  // opts.blocks: every module a block -- the library's layout of its
+  // signature (opts.library, a Map), or one laid out alone now.
+  let layOpts = opts.layout;
+  if (opts.blocks) {
+    const lib = new Map(opts.library || []);
+    fillLibrary(T, net, lib, { tries: 2 });
+    layOpts = { ...opts.layout, library: lib };
+  }
+  const lay = layout(T, net, layOpts);
   // Each module type on a layer of its own name: a machine (and the
   // constants docked on it) by its module, a belt when both its ends are in
   // the same one. Everything else goes on whatever layer is current.

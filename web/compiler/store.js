@@ -59,3 +59,17 @@ export function getOptions() {
 export function putOptions(o) {
   try { localStorage.setItem(OPTS_KEY, JSON.stringify(o)); } catch { /* not persisted */ }
 }
+
+// The module library (library.js): the player's module layouts, by
+// signature, as the same JSON its export writes -- so a file exported on one
+// device imports on another, like the other browser-only saves.
+import { exportLibrary, importLibrary } from "./library.js";
+const LIB_KEY = "gates.web.cc.library.v1";
+export function getLibrary() {
+  try { return importLibrary(localStorage.getItem(LIB_KEY) || '{"entries":[]}'); } catch { return new Map(); }
+}
+export function putLibrary(lib) {
+  try { localStorage.setItem(LIB_KEY, exportLibrary(lib)); } catch (e) {
+    throw new Error(`The browser refused to save the module library (${e.name || "storage error"}).`);
+  }
+}
