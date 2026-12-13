@@ -55,8 +55,15 @@ export function lvs(T, net, lay, { board, sim, ox, oy }) {
   const seedsOf = (seg) => { const v = []; for (let k = seg.head; k < seg.tail; k++) v.push(seg.payload[k % seg.cap]); return v; };
   const name = (id) => (id === undefined ? "an unlisted machine" : `${byId.get(id)?.type ?? "node"} #${id}`);
 
+  const directs = new Set();       // "srcRow:ch>dstRow:ch" a hand-off the layout made on purpose
   for (const e of net.edges) {
     const src = byId.get(e.from[0]), dst = byId.get(e.to[0]);
+    if (lay.direct?.has(e)) {
+      const k = `${rowOf.get(e.from[0])}:${e.from[1]}>${rowOf.get(e.to[0])}:${e.to[1]}`;
+      directs.add(k);
+      if (!sim.edges.some(([r1, c1, r2, c2]) => `${r1}:${c1}>${r2}:${c2}` === k)) bad.push(`${name(src.id)} ch ${e.from[1]} does not hand straight to ${name(dst.id)} input ${e.to[1]}`);
+      continue;
+    }
     let seg;
     if (dst.type === "output") {
       seg = pinAt(outPin.get(dst.id));
@@ -94,7 +101,8 @@ export function lvs(T, net, lay, { board, sim, ox, oy }) {
     docks.set(key(rowOf.get(id), ch), { srow: board.entityAt(ox + e.dx, oy + e.dy), v: e.emit, id });
   });
   const seen = new Set();
-  for (const [r1, , r2, c2] of sim.edges) {
+  for (const [r1, c1, r2, c2] of sim.edges) {
+    if (directs.has(`${r1}:${c1}>${r2}:${c2}`)) continue;
     const d = docks.get(key(r2, c2));
     if (!d || d.srow !== r1) { bad.push(`a stray hand-off into ${nodeOfRow.has(r2) ? name(nodeOfRow.get(r2)) : `row ${r2}`} input ${c2}`); continue; }
     seen.add(key(r2, c2));

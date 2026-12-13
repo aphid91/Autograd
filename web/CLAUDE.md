@@ -3950,7 +3950,9 @@ source --parse.js--> AST --lower.js--> netlist --layout.js--> stamp
 | `tokensim.js` | runs a netlist as machines joined by bounded FIFOs, no layout |
 | `layout.js` | blocks, placement, negotiated-congestion routing -> stamp entries |
 | `onboard.js` | the stamp on a real `Board` + `Sim`: `lvs()` and `runOnBoard()` |
-| `compile.js` | the front door: source -> `{ net, lay, stamp, pins, census }` |
+| `compile.js` | the front door: source -> `{ net, lay, stamp, pins, census }`, each module type's entries tagged with its layer |
+| `modules.js` | the module library: the idioms' descriptions, layer names and colours, the weighted cost, the search-driven rewrite |
+| `search.js` | the systematic search for smallest circuits, and the corpus measurement |
 | `editor.js`, `store.js`, `examples.js` | the UI (and the editor's options: head-on tunnels) |
 
 **The language.** `in a, b;` and `out y;` declare streams. `let`/`var`/`int`/`float`, `= += -= *= /= %=
@@ -4104,6 +4106,54 @@ Found by the stream fuzzer, reduced by deleting statements while it still
 failed (a throwaway script; worth rebuilding if this regresses):
 `forever { let z = read(b); if (z > 0) {} else emit(x, read(b)); emit(x, 9); }`.
 
+### Modules
+
+A **module** is a named group of machines. The first ones are the
+lowering's own idioms -- `abs`, `min`, `mod`, `divide`, `equals`, `and`,
+`or`, `loop variable`, `loop go`, and the stream gadgets `sequence order`,
+`branch order`, `loop order`, `in turn` -- built inside `Lowerer.group()`,
+so every machine carries the instance it belongs to (`mod`). The netlist
+lists the instances left with two machines or more (`net.modules`); a copy
+fork made between two members of one joins it. The census counts
+**subunits**: each module once, each machine outside one once.
+
+**On the board each module type is a layer named after it.** `compile()`
+tags a machine (and its docked constants) with its module's `layerRef`,
+and a belt when both its ends are in the same instance; a paste's
+`resolveLayers()` then merges into a layer of that name or makes one --
+the stamp machinery the app already had, nothing new in it.
+
+**The systematic search** (`search.js`) enumerates every circuit of one or
+two *pure* machines (Shear, Mac, Max, Floor, Reciprocal, Swap: they fire on
+every input and emit on every output, so swapping one circuit for another
+changes values, never tokens) over two inputs and eight constants, and
+keeps the smallest per function. A function is its **fingerprint**: the
+float32 bits it gives on a set of test vectors -- special values (-0, NaN,
+the clamps, 3e38) and random ones. It screens with ~130 vectors (5 s for
+the two-machine table) and **confirms on ~460** before calling two
+circuits equal. `measure()` cuts the corpus's value graphs (before copies)
+into **pieces** -- pure machines with one result leaving, internal values
+used only inside, at most two outside wires -- and reports every piece the
+table knows a smaller circuit for. `rewriter()` puts the smaller circuit in
+wherever the weighted cost drops.
+
+**What it found: nothing to shrink, on today's examples.** At exact
+semantics the idioms are already the smallest circuits for their
+functions; even with NaN and -0 relaxed it found one machine. That is a
+result rather than a disappointment -- the lowering's arithmetic was
+already right -- and it moves the value of modules to grouping and to
+layout. The rewrite is tested on a program that is not minimal
+(`-(-a) + floor(floor(b)) + max(a, a)`: 8 machines to 3, same outputs), on
+the whole corpus (rewritten, still the interpreter's answers), and
+mutation-tested (swapping the rewrite's x and y fails it).
+
+**The editor's Modules view** (the view button cycles Code, Netlist,
+Modules): this program's modules with their descriptions, the **weights**
+(subunits, machines, area; kept with the editor's options) that the
+rewrite and the placer minimise, a switch to compile with the search's
+circuits, and **Measure / Re-measure the corpus** -- the examples and every
+saved program, against the search's table (built on first use).
+
 ### Layout
 
 `layout.js`: **blocks** (a machine with a Source docked against each
@@ -4129,9 +4179,48 @@ tunnelled down every open straight run, since a 5-cell jump was cheaper than
 90, and 15% less area. Back edges no longer widen the column gaps either
 (they route round the margins).
 
-The layout is **big but correct and legible**: compaction is deliberately
-future work (a dedicated pass, or the module library's pre-laid stamps; see
-compiler.md §8).
+The layout started **big but correct and legible**; see "Compaction" below
+for what now shrinks it.
+
+### Compaction
+
+Three steps, after the columns, each checked by the same layout-vs-schematic
+test:
+
+1. **Units: direct connections.** A consumer is docked against its
+   producer's output face where the netlist connects them -- no belt -- and
+   the pair (with their docked constants) becomes one block. Tried for
+   every unseeded machine-to-machine edge, same-module edges first, by
+   turning the newcomer through its eight orientations. `assembleUnit()`
+   checks an arrangement whole: every face against a body is a connection
+   the netlist wants (a face that happens to meet another wanted edge is
+   made direct too), every port with a belt to come has a free cell, every
+   unused output's cell is kept empty, nothing is claimed twice, and **every
+   pin can be reached from outside the box** -- the first version let a
+   unit wall a pin in, and the router then failed. In practice few edges
+   dock: these 2×1 machines have ports on several faces, so touching one
+   usually covers another. Seeded edges keep their belts (a seed sits on
+   one); the LVS check accepts an intended hand-off where it would have
+   wanted a run.
+2. **Annealing placement.** From the column placement, simulated annealing
+   moves units (and the stubs, along their edges) to shorten every routed
+   edge's pin-to-pin distance plus a little of the box's area (the area
+   weight), with every two units a gap apart so belts can pass. This is the
+   big lever: half the total area over the examples, and the sort's belts
+   from 8,162 to 2,390.
+3. **The squeeze.** After routing, every column (row) that is only slack --
+   empty cells, or belts running straight across it inside their path,
+   unseeded -- is deleted and its neighbours joined. Nothing that points
+   across it is lost (a belt only points along its own path; a machine's
+   port cells are pins or kept empty), and a tunnel passing under just gets
+   shorter. Queue serpentines, pins and seeded belts stay.
+
+Tighter spacings are tried first (`scales` from 0.5), looser ones if
+routing fails. Measured over the 15 examples: **38,917 cells to 20,455**.
+The shapes stay wide -- the stubs sit on the left and right edges and
+the columns' order survives the annealing's local moves -- and raising the
+area weight only flattens them further; a target width and a more global
+placer are the next steps if wanted.
 
 ### Checking it
 

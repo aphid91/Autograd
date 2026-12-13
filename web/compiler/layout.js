@@ -118,12 +118,13 @@ function buildBlock(T, n, dir, flip, usedOut) {
         for (const k of [...body.keys(), ...res.keys()]) { const [x, y] = k.split(",").map(Number); x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y); }
         for (const [x, y] of [...cells, ...keeps]) { x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y); }
         const score = (x1 - x0 + 1) * (y1 - y0 + 1);
-        if (!best || score < best.score) best = { score, d, fl, ox, oy, cells, keeps };
+        if (!best || score < best.score) best = { score, d, fl, ox, oy, cells, keeps, j };
       });
     }
     if (!best) return null;
     const ei = ents.length;
-    ents.push({ type: "source", x: best.ox, y: best.oy, dir: best.d, flip: best.fl, emit: v, node: n.id, ch: p.ch });
+    ents.push({ type: "source", x: best.ox, y: best.oy, dir: best.d, flip: best.fl, emit: v, node: n.id, ch: p.ch,
+      dockCh: M.get("source").td.sim.out_ch[best.j] });
     for (const [x, y] of best.cells) { body.set(k2(x, y), ei); res.delete(k2(x, y)); }
     for (const [x, y] of best.keeps) res.set(k2(x, y), "keep");
   }
@@ -142,6 +143,134 @@ function buildBlock(T, n, dir, flip, usedOut) {
       out: Object.fromEntries(Object.entries(pins.out).map(([c, p]) => [c, sh(p)])),
     },
   };
+}
+
+// --- units: machines joined directly, no belt between -----------------------
+//
+// A unit is a set of machines (with their docked constants) whose ports
+// touch where the netlist says they connect: an output face against the
+// input it feeds. assembleUnit() checks a candidate arrangement whole --
+// every face against a body is a connection the netlist wants, every port
+// with a belt to come has its cell free (a pin), every unused output's cell
+// kept empty, nothing claimed twice -- and returns the block, or null.
+
+const pk = (node, kind, ch) => `${node}/${kind}/${ch}`;
+
+// `allowed`: further netlist edges that may be made direct if the faces
+// happen to meet (they are then reported in `edges`).
+function assembleUnit(T, ents, role, intended, allowed = null) {
+  const madeEdges = new Set();
+  const M = machineInfo(T);
+  const body = new Map();
+  const ports = [];          // { e, x, y, f, kind, ch, role }
+  for (let i = 0; i < ents.length; i++) {
+    const e = ents[i];
+    const info = M.get(e.type), o = info.td.orient[`${e.dir}${e.flip ? 1 : 0}`];
+    for (let x = 0; x < o.w; x++) for (let y = 0; y < o.h; y++) {
+      const k = k2(e.x + x, e.y + y);
+      if (body.has(k)) return null;
+      body.set(k, i);
+    }
+    o.inputs.forEach(([x, y, f], j) => {
+      const ch = info.td.sim.in_ch[j];
+      ports.push({ i, x: e.x + x, y: e.y + y, f, kind: "in", ch, role: e.dock !== undefined ? "unused" : role(e.node, "in", ch) });
+    });
+    o.outputs.forEach(([x, y, f], j) => {
+      const ch = info.td.sim.out_ch[j];
+      ports.push({ i, x: e.x + x, y: e.y + y, f, kind: "out", ch, role: e.dock !== undefined ? (ch === e.dockCh ? "dock" : "unused") : role(e.node, "out", ch) });
+    });
+  }
+  const claims = new Map();    // cell -> "keep" | pin key
+  const claim = (x, y, what) => {
+    const k = k2(x, y), had = claims.get(k);
+    if (had === undefined) { claims.set(k, what); return true; }
+    return had === "keep" && what === "keep";
+  };
+  const made = new Set();
+  for (const p of ports) {
+    const nx = p.x + STEP[p.f][0], ny = p.y + STEP[p.f][1];
+    const other = body.get(k2(nx, ny));
+    if (other !== undefined) {
+      // Facing a body: a connection if a port there faces back.
+      const q = ports.find(q => q.i === other && q.x === nx && q.y === ny && q.f === opp(p.f) && q.kind !== p.kind);
+      if (q) {
+        const [o, i2] = p.kind === "out" ? [p, q] : [q, p];
+        const eo = ents[o.i], ei = ents[i2.i];
+        const ekey = `${eo.node}:${o.ch}>${ei.node}:${i2.ch}`;
+        const want = o.role === "dock" ? (eo.dock === ei.node && eo.dockCh === i2.ch && i2.role === "const")
+          : intended.has(ekey) || (allowed && allowed.has(ekey));
+        if (!want) return null;
+        made.add(`${o.i}:${o.ch}>${i2.i}:${i2.ch}`);
+        if (o.role !== "dock") madeEdges.add(ekey);
+        continue;
+      }
+      if (p.role === "unused") continue;      // an unused output against a body: harmless
+      return null;                             // a port that needs its cell, covered
+    }
+    if (p.role === "routed") {
+      if (!claim(nx, ny, pk(ents[p.i].node, p.kind, p.ch))) return null;
+    } else if (p.role === "unused" && p.kind === "out") {
+      if (!claim(nx, ny, "keep")) return null;
+    } else if (p.role === "unused" && p.kind === "in") {
+      continue;     // a dock Source's side: it has no inputs
+    } else return null;                        // direct, dock or const, not made
+  }
+  // Every intended connection inside is made.
+  for (const key of intended) {
+    const [a, b] = key.split(">");
+    const [an, ac] = a.split(":").map(Number), [bn, bc] = b.split(":").map(Number);
+    const ia = ents.findIndex(e => e.node === an && e.dock === undefined), ib = ents.findIndex(e => e.node === bn && e.dock === undefined);
+    if (ia < 0 || ib < 0) continue;            // not both in this unit
+    if (!made.has(`${ia}:${ac}>${ib}:${bc}`)) return null;
+  }
+  for (const e of ents) {
+    if (e.dock === undefined) continue;
+    const owner = ents.findIndex(x => x.node === e.dock && x.dock === undefined);
+    if (!made.has(`${ents.indexOf(e)}:${e.dockCh}>${owner}:${e.forCh}`)) return null;
+  }
+  // Normalise to a box from (0, 0).
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (const k of [...body.keys(), ...claims.keys()]) { const [x, y] = k.split(",").map(Number); x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y); }
+  // Every pin must be reachable from outside the box, over cells nothing
+  // claims: a belt has to get there.
+  const wall = (x, y) => body.has(k2(x, y)) || claims.has(k2(x, y));
+  const seen = new Set(), q = [];
+  for (let x = x0 - 1; x <= x1 + 1; x++) for (const y of [y0 - 1, y1 + 1]) { seen.add(k2(x, y)); q.push([x, y]); }
+  for (let y = y0; y <= y1; y++) for (const x of [x0 - 1, x1 + 1]) { seen.add(k2(x, y)); q.push([x, y]); }
+  while (q.length) {
+    const [x, y] = q.pop();
+    for (const [dx, dy] of STEP) {
+      const nx = x + dx, ny = y + dy, k = k2(nx, ny);
+      if (nx < x0 || ny < y0 || nx > x1 || ny > y1 || seen.has(k) || wall(nx, ny)) continue;
+      seen.add(k); q.push([nx, ny]);
+    }
+  }
+  for (const [k, v] of claims) {
+    if (v === "keep") continue;
+    const [x, y] = k.split(",").map(Number);
+    if (!STEP.some(([dx, dy]) => seen.has(k2(x + dx, y + dy)))) return null;
+  }
+  const pinMap = new Map();
+  for (const p of ports) {
+    if (p.role !== "routed") continue;
+    const nx = p.x + STEP[p.f][0] - x0, ny = p.y + STEP[p.f][1] - y0;
+    pinMap.set(pk(ents[p.i].node, p.kind, p.ch), p.kind === "in" ? { x: nx, y: ny, face: opp(p.f) } : { x: nx, y: ny });
+  }
+  return {
+    w: x1 - x0 + 1, h: y1 - y0 + 1,
+    ents: ents.map(e => ({ ...e, x: e.x - x0, y: e.y - y0 })),
+    body: [...body.keys()].map(k => { const [x, y] = k.split(",").map(Number); return [x - x0, y - y0]; }),
+    keep: [...claims].filter(([, v]) => v === "keep").map(([k]) => { const [x, y] = k.split(",").map(Number); return [x - x0, y - y0]; }),
+    pinMap,
+    edges: madeEdges,
+  };
+}
+
+// A machine's entities from buildBlock(), in assembleUnit()'s terms.
+function entsOf(b) {
+  return b.ents.map(e => (e.ch !== undefined
+    ? { type: e.type, x: e.x, y: e.y, dir: e.dir, flip: e.flip, emit: e.emit, node: e.node, dock: e.node, dockCh: e.dockCh, forCh: e.ch }
+    : { type: e.type, x: e.x, y: e.y, dir: e.dir, flip: e.flip, emit: e.emit, node: e.node }));
 }
 
 // A queue: a serpentine of belts, rows back and forth, `cap` cells long --
@@ -241,7 +370,7 @@ function columns(net) {
 
 export function layout(T, net, opts = {}) {
   let err = null;
-  for (const scale of opts.scales || [1, 1.6, 2.4, 3.5]) {
+  for (const scale of opts.scales || [0.5, 0.75, 1, 1.6, 2.4, 3.5]) {
     try {
       return layoutOnce(T, net, scale, opts);
     } catch (e) {
@@ -261,25 +390,122 @@ function layoutOnce(T, net, scale, opts) {
   const nCols = Math.max(...net.nodes.map(n => col.get(n.id))) + 1;
 
   // Blocks at the authored orientation first; turned later.
-  const blocks = new Map();
-  const blockFor = (n, dir, flip) => buildBlock(T, n, dir, flip, usedOut.get(n.id));
+  const blockFor = (n, dir, flip) => {
+    const b = buildBlock(T, n, dir, flip, usedOut.get(n.id));
+    if (!b) return null;
+    const pinMap = new Map();
+    for (const [c, pin] of Object.entries(b.pins.in)) pinMap.set(pk(n.id, "in", +c), pin);
+    for (const [c, pin] of Object.entries(b.pins.out)) pinMap.set(pk(n.id, "out", +c), pin);
+    return { ...b, pinMap };
+  };
+  const units = new Map();      // rep node id -> { nodes: [ids], block }
+  const unitOf = new Map();     // node id -> rep
   for (const n of net.nodes) {
     if (!isMachine(n)) continue;
-    if (n.type === "fifo") { blocks.set(n.id, buildFifo(n)); continue; }
-    let b = blockFor(n, 0, false);
-    for (let d = 0; !b && d < 4; d++) for (const fl of [false, true]) { b = b || blockFor(n, d, fl); }
-    if (!b) throw new Error(`cannot dock the constants of ${n.type} #${n.id}`);
-    blocks.set(n.id, b);
+    let b;
+    if (n.type === "fifo") {
+      b = buildFifo(n);
+      b.pinMap = new Map([[pk(n.id, "in", 0), b.pins.in[0]], [pk(n.id, "out", 0), b.pins.out[0]]]);
+    } else {
+      b = blockFor(n, 0, false);
+      for (let d = 0; !b && d < 4; d++) for (const fl of [false, true]) { b = b || blockFor(n, d, fl); }
+      if (!b) throw new Error(`cannot dock the constants of ${n.type} #${n.id}`);
+    }
+    units.set(n.id, { nodes: [n.id], block: b });
+    unitOf.set(n.id, n.id);
+  }
+
+  // Direct connections: a consumer docked against its producer's output
+  // face, no belt between -- preferred wherever it fits (opts.direct). A
+  // seeded edge keeps its belt (the seed sits on one).
+  const direct = new Set();
+  const dkey = (e) => `${e.from[0]}:${e.from[1]}>${e.to[0]}:${e.to[1]}`;
+  if (opts.direct !== false) {
+    const M = machineInfo(T);
+    const plain = (n) => isMachine(n) && n.type !== "fifo";
+    const cand = net.edges.filter(e => !e.seeds.length && e.from[0] !== e.to[0] && plain(byId.get(e.from[0])) && plain(byId.get(e.to[0])));
+    const sameMod = (e) => byId.get(e.from[0]).mod !== undefined && byId.get(e.from[0]).mod === byId.get(e.to[0]).mod;
+    cand.sort((a, b) => (sameMod(b) - sameMod(a)) || (a.from[0] - b.from[0]));
+    const role = (dset) => (node, kind, ch) => {
+      const n = byId.get(node);
+      if (kind === "in") {
+        if (n.consts[ch] !== undefined) return "const";
+        return [...dset].some(e => e.to[0] === node && e.to[1] === ch) ? "direct" : "routed";
+      }
+      if ([...dset].some(e => e.from[0] === node && e.from[1] === ch)) return "direct";
+      return usedOut.get(node).has(ch) ? "routed" : "unused";
+    };
+    const portOf = (e, kind, node, ch) => {
+      const info = M.get(e.type), o = info.td.orient[`${e.dir}${e.flip ? 1 : 0}`];
+      const list = kind === "in" ? o.inputs : o.outputs, chs = kind === "in" ? info.td.sim.in_ch : info.td.sim.out_ch;
+      const j = chs.indexOf(ch);
+      const [x, y, f] = list[j];
+      return { x: e.x + x, y: e.y + y, f };
+    };
+    const MAX_NODES = opts.unitMax ?? 12, MAX_SIDE = 16;
+    for (const e of cand) {
+      const ra = unitOf.get(e.from[0]), rb = unitOf.get(e.to[0]);
+      if (ra === rb) continue;
+      const A = units.get(ra), B = units.get(rb);
+      let fixed, moverId, fixedRep, moverRep, moverIsConsumer;
+      if (B.nodes.length === 1) { fixed = A; fixedRep = ra; moverId = e.to[0]; moverRep = rb; moverIsConsumer = true; }
+      else if (A.nodes.length === 1) { fixed = B; fixedRep = rb; moverId = e.from[0]; moverRep = ra; moverIsConsumer = false; }
+      else continue;
+      if (fixed.nodes.length >= MAX_NODES) continue;
+      const fixedEnts = entsOf(fixed.block);
+      const fe = fixedEnts.find(x => x.node === (moverIsConsumer ? e.from[0] : e.to[0]) && x.dock === undefined);
+      const fport = portOf(fe, moverIsConsumer ? "out" : "in", fe.node, moverIsConsumer ? e.from[1] : e.to[1]);
+      const tx = fport.x + STEP[fport.f][0], ty = fport.y + STEP[fport.f][1];
+      const dset = new Set([...direct, e]);
+      const intended = new Set([...dset].map(dkey));
+      const allowed = new Set(cand.filter(x => !dset.has(x)).map(dkey));
+      let best = null;
+      for (let d = 0; d < 4; d++) for (const fl of [false, true]) {
+        const bm = blockFor(byId.get(moverId), d, fl);
+        if (!bm) continue;
+        const ments = entsOf(bm);
+        const me = ments.find(x => x.dock === undefined);
+        const mport = portOf(me, moverIsConsumer ? "in" : "out", moverId, moverIsConsumer ? e.to[1] : e.from[1]);
+        if (mport.f !== opp(fport.f)) continue;
+        const dx = tx - mport.x, dy = ty - mport.y;
+        const merged = [...fixedEnts, ...ments.map(x => ({ ...x, x: x.x + dx, y: x.y + dy }))];
+        const blk = assembleUnit(T, merged, role(dset), intended, allowed);
+        if (!blk || blk.w > MAX_SIDE || blk.h > MAX_SIDE) continue;
+        if (!best || blk.w * blk.h < best.w * best.h) best = blk;
+      }
+      if (!best) continue;
+      direct.add(e);
+      // Other connections that came for free, faces meeting.
+      for (const k of best.edges) { const x = cand.find(c => dkey(c) === k); if (x) direct.add(x); }
+      const nodes = [...fixed.nodes, moverId];
+      units.delete(moverRep);
+      units.set(fixedRep, { nodes, block: { ...best, unit: true } });
+      for (const id of nodes) unitOf.set(id, fixedRep);
+    }
+  }
+  // An edge between two machines of one unit that was not made direct has
+  // its two pins inside the unit's box, which is fine: it is routed.
+  const blocks = new Map([...units].map(([rep, u]) => [rep, u.block]));
+  const repOf = (id) => unitOf.get(id) ?? id;
+
+  // Columns per unit: the earliest of its machines'.
+  const ucol = new Map();
+  for (const n of net.nodes) {
+    if (n.type === "seed") continue;
+    const r = repOf(n.id);
+    ucol.set(r, Math.min(ucol.get(r) ?? Infinity, col.get(n.id)));
   }
 
   // Order within columns by barycentre of neighbours, a few sweeps.
   const cols = Array.from({ length: nCols }, () => []);
-  for (const n of net.nodes) if (n.type !== "seed") cols[col.get(n.id)].push(n.id);
+  for (const [r, c] of ucol) cols[c].push(r);
   for (const c of cols) c.sort((a, b) => a - b);
-  const nbrs = new Map(net.nodes.map(n => [n.id, []]));
+  const nbrs = new Map([...ucol.keys()].map(r => [r, []]));
   for (const e of net.edges) {
     if (byId.get(e.from[0]).type === "seed") continue;
-    nbrs.get(e.from[0]).push(e.to[0]); nbrs.get(e.to[0]).push(e.from[0]);
+    const a = repOf(e.from[0]), b = repOf(e.to[0]);
+    if (a === b) continue;
+    nbrs.get(a).push(b); nbrs.get(b).push(a);
   }
   // Inputs and outputs keep their declaration order.
   cols[0].sort((a, b) => (byId.get(a).type === "input" ? byId.get(a).index : 1e9) - (byId.get(b).type === "input" ? byId.get(b).index : 1e9));
@@ -297,8 +523,8 @@ function layoutOnce(T, net, scale, opts) {
   // Edges crossing each gap, to size the channels.
   const cross = new Array(nCols).fill(0);
   for (const e of net.edges) {
-    if (byId.get(e.from[0]).type === "seed") continue;
-    const a = col.get(e.from[0]), b = col.get(e.to[0]);
+    if (byId.get(e.from[0]).type === "seed" || direct.has(e)) continue;
+    const a = ucol.get(repOf(e.from[0])), b = ucol.get(repOf(e.to[0]));
     // A back edge runs round the outside (the margins), so it does not
     // widen the channels it passes.
     if (e.back) continue;
@@ -339,19 +565,116 @@ function layoutOnce(T, net, scale, opts) {
     return { pos, W, H };
   };
 
-  // Turn each machine to the orientation that shortens its wires, against
-  // the others' first positions.
+  function annealPlace(P0) {
+    const gap = Math.max(1, Math.round(1.5 * scale));
+    const reps = [...blocks.keys()];
+    const pos = new Map(reps.map(r => [r, { ...P0.pos.get(r) }]));
+    const ioY = new Map([...net.ins, ...net.outs].map(id => [id, P0.pos.get(id).y]));
+    // Edges as two ends: { r, dx, dy } on a unit, or { io, side }.
+    const end = (id, kind, ch) => {
+      const n = byId.get(id);
+      if (n.type === "input" || n.type === "output") return { io: id, side: n.type };
+      const r = repOf(id), pin = blocks.get(r).pinMap.get(pk(id, kind, ch));
+      return { r, dx: pin.x, dy: pin.y };
+    };
+    const es = [];
+    for (const e of net.edges) {
+      if (direct.has(e) || byId.get(e.from[0]).type === "seed") continue;
+      es.push([end(e.from[0], "out", e.from[1]), end(e.to[0], "in", e.to[1])]);
+    }
+    const inc = new Map();
+    const touch = (k, i) => { if (!inc.has(k)) inc.set(k, []); inc.get(k).push(i); };
+    es.forEach(([a, b], i) => { for (const t of [a, b]) touch(t.r ?? `io${t.io}`, i); });
+    let right = 0;
+    const recompute = () => { right = 0; for (const r of reps) right = Math.max(right, pos.get(r).x + blocks.get(r).w); };
+    recompute();
+    const at = (t) => (t.r !== undefined ? [pos.get(t.r).x + t.dx, pos.get(t.r).y + t.dy] : [t.side === "input" ? 0 : right + gap, ioY.get(t.io)]);
+    const len = (i) => { const [a, b] = es[i]; const [ax, ay] = at(a), [bx, by] = at(b); return Math.abs(ax - bx) + Math.abs(ay - by); };
+    const clash = (r, x, y) => {
+      const b = blocks.get(r);
+      if (x < gap) return true;
+      for (const o of reps) {
+        if (o === r) continue;
+        const ob = blocks.get(o), op = pos.get(o);
+        if (x < op.x + ob.w + gap && op.x < x + b.w + gap && y < op.y + ob.h + gap && op.y < y + b.h + gap) return true;
+      }
+      return false;
+    };
+    const bbox = () => {
+      let y0 = Infinity, y1 = -Infinity;
+      for (const r of reps) { const p = pos.get(r); y0 = Math.min(y0, p.y); y1 = Math.max(y1, p.y + blocks.get(r).h); }
+      for (const y of ioY.values()) { y0 = Math.min(y0, y); y1 = Math.max(y1, y + 1); }
+      return (right + gap + 1) * (y1 - y0);
+    };
+    const lambda = (opts.weights?.area ?? 0.02) * 2;
+    let s = 0x9e3779b9;
+    const rnd = () => ((s = (s * 1664525 + 1013904223) >>> 0) / 2 ** 32);
+    const ioIds = [...ioY.keys()];
+    let cost = es.reduce((a, _, i) => a + len(i), 0) + lambda * bbox();
+    let T = Math.max(2, cost / Math.max(1, es.length) / 2);
+    const rounds = opts.annealRounds ?? 60, per = 30 * (reps.length + ioIds.length);
+    let R = Math.max(4, Math.ceil(Math.sqrt(reps.length)) * 4);
+    for (let round = 0; round < rounds; round++) {
+      for (let m = 0; m < per; m++) {
+        const pickIo = ioIds.length && rnd() < ioIds.length / (reps.length + ioIds.length);
+        if (pickIo) {
+          const id = ioIds[Math.floor(rnd() * ioIds.length)];
+          const y0 = ioY.get(id), y = y0 + Math.round((rnd() * 2 - 1) * R);
+          const side = byId.get(id).type;
+          if ([...ioY].some(([o, oy]) => o !== id && byId.get(o).type === side && Math.abs(oy - y) < 2)) continue;
+          const ids = inc.get(`io${id}`) || [];
+          const before = ids.reduce((a, i) => a + len(i), 0), bb = lambda * bbox();
+          ioY.set(id, y);
+          const d = ids.reduce((a, i) => a + len(i), 0) - before + lambda * bbox() - bb;
+          if (d <= 0 || rnd() < Math.exp(-d / T)) cost += d; else ioY.set(id, y0);
+          continue;
+        }
+        const r = reps[Math.floor(rnd() * reps.length)];
+        const p = pos.get(r), x = p.x + Math.round((rnd() * 2 - 1) * R), y = p.y + Math.round((rnd() * 2 - 1) * R);
+        if (clash(r, x, y)) continue;
+        const ids = inc.get(r) || [];
+        const oldRight = right, bb = lambda * bbox();
+        const before = ids.reduce((a, i) => a + len(i), 0) + (oldRight !== right ? 0 : 0);
+        // Edges to outputs depend on `right` too: count them all when it moves.
+        const outIds = [...ioY.keys()].filter(id => byId.get(id).type === "output").flatMap(id => inc.get(`io${id}`) || []);
+        const beforeOut = outIds.reduce((a, i) => a + len(i), 0);
+        const ox = p.x, oy = p.y;
+        p.x = x; p.y = y;
+        recompute();
+        const d = ids.reduce((a, i) => a + len(i), 0) - before + outIds.reduce((a, i) => a + len(i), 0) - beforeOut + lambda * bbox() - bb;
+        if (d <= 0 || rnd() < Math.exp(-d / T)) cost += d;
+        else { p.x = ox; p.y = oy; recompute(); }
+      }
+      T *= 0.9;
+      R = Math.max(1, Math.round(R * 0.93));
+    }
+    // Normalise: units from x = gap + 1, everything from y = gap.
+    let y0 = Infinity, x0 = Infinity;
+    for (const r of reps) { y0 = Math.min(y0, pos.get(r).y); x0 = Math.min(x0, pos.get(r).x); }
+    for (const y of ioY.values()) y0 = Math.min(y0, y);
+    const dx = gap + 1 - x0, dy = gap - y0;
+    const out = new Map();
+    let W = 0, H = 0;
+    for (const r of reps) { const p = pos.get(r); out.set(r, { x: p.x + dx, y: p.y + dy }); W = Math.max(W, p.x + dx + blocks.get(r).w); H = Math.max(H, p.y + dy + blocks.get(r).h); }
+    W += gap + 1;
+    for (const [id, y] of ioY) { out.set(id, { x: byId.get(id).type === "input" ? 0 : W - 1, y: y + dy }); H = Math.max(H, y + dy + 1); }
+    H += gap;
+    return { pos: out, W, H };
+  }
+
+  // Turn each lone machine to the orientation that shortens its wires,
+  // against the others' first positions.
   let P = place();
   const pinXY = (id, kind, ch) => {
-    const n = byId.get(id), p = P.pos.get(id);
+    const n = byId.get(id), r = repOf(id), p = P.pos.get(r);
     if (!isMachine(n)) return [p.x, p.y];
-    const pin = blocks.get(id).pins[kind][ch];
+    const pin = blocks.get(r).pinMap.get(pk(id, kind, ch));
     return pin ? [p.x + pin.x, p.y + pin.y] : [p.x, p.y];
   };
   if (opts.turn !== false) {
     for (let pass = 0; pass < 2; pass++) {
       for (const n of net.nodes) {
-        if (!isMachine(n) || n.type === "fifo") continue;
+        if (!isMachine(n) || n.type === "fifo" || units.get(repOf(n.id)).nodes.length > 1) continue;
         const p = P.pos.get(n.id), cur = blocks.get(n.id);
         const ends = net.edges.filter(e => (e.from[0] === n.id || e.to[0] === n.id) && byId.get(e.from[0]).type !== "seed");
         let best = null;
@@ -363,7 +686,7 @@ function layoutOnce(T, net, scale, opts) {
           for (const e of ends) {
             const mine = e.from[0] === n.id ? ["out", e.from[1]] : ["in", e.to[1]];
             const other = e.from[0] === n.id ? pinXY(e.to[0], "in", e.to[1]) : pinXY(e.from[0], "out", e.from[1]);
-            const pin = b.pins[mine[0]][mine[1]];
+            const pin = b.pinMap.get(pk(n.id, mine[0], mine[1]));
             if (!pin) continue;
             const ax = cx + pin.x, ay = cy + pin.y;
             // Distance, plus a little for the pin facing away from the other end.
@@ -374,11 +697,16 @@ function layoutOnce(T, net, scale, opts) {
           cost += (b.w * b.h) * 0.05;
           if (!best || cost < best.cost - 1e-9) best = { cost, b };
         }
-        if (best) blocks.set(n.id, best.b);
+        if (best) { blocks.set(n.id, best.b); units.get(n.id).block = best.b; }
       }
       P = place();
     }
   }
+
+  // Pack the units in 2D: simulated annealing from the column placement,
+  // on wire length (each routed edge's pin-to-pin distance) plus the box's
+  // area, with every two units at least a gap apart so belts can pass.
+  if (opts.anneal !== false && blocks.size > 1) P = annealPlace(P);
 
   // --- the routing grid ---
   const W = P.W, H = P.H;
@@ -393,8 +721,10 @@ function layoutOnce(T, net, scale, opts) {
     for (const [x, y] of b.body) solid[idx(p.x + x, p.y + y)] = 1;
     for (const [x, y] of b.keep) owner[idx(p.x + x, p.y + y)] = -2;
     for (const e of b.ents) {
-      if (e === b.ents[0]) at.set(id, entries.length);
-      entries.push({ type: e.type, dx: p.x + e.x, dy: p.y + e.y, dir: e.dir, flip: e.flip, exit: false, partner: null, emit: e.type === "source" ? e.emit : null, seed: null, ...(e.ch !== undefined ? { constFor: [id, e.ch] } : { node: id }) });
+      const dock = e.dock !== undefined || (e.ch !== undefined && !b.unit);
+      if (!dock && e.type !== "belt") at.set(e.node, entries.length);
+      const forCh = e.forCh ?? e.ch;
+      entries.push({ type: e.type, dx: p.x + e.x, dy: p.y + e.y, dir: e.dir, flip: e.flip, exit: false, partner: null, emit: e.type === "source" ? e.emit : null, seed: null, ...(dock ? { constFor: [e.node, forCh] } : { node: e.node }) });
     }
   }
 
@@ -408,11 +738,12 @@ function layoutOnce(T, net, scale, opts) {
     const src = byId.get(e.from[0]), dst = byId.get(e.to[0]);
     let to;
     if (dst.type === "output") { const p = P.pos.get(dst.id); to = { x: W - 1, y: p.y, face: 0 }; }
-    else { const p = P.pos.get(dst.id), pin = blocks.get(dst.id).pins.in[e.to[1]]; to = { x: p.x + pin.x, y: p.y + pin.y, face: pin.face }; }
+    else if (direct.has(e)) continue;
+    else { const r = repOf(dst.id), p = P.pos.get(r), pin = blocks.get(r).pinMap.get(pk(dst.id, "in", e.to[1])); to = { x: p.x + pin.x, y: p.y + pin.y, face: pin.face }; }
     if (src.type === "seed") { seedBelts.push({ ...to, seeds: e.seeds }); continue; }
     let from;
     if (src.type === "input") { const p = P.pos.get(src.id); from = { x: 0, y: p.y, input: true }; }
-    else { const p = P.pos.get(src.id), pin = blocks.get(src.id).pins.out[e.from[1]]; from = { x: p.x + pin.x, y: p.y + pin.y }; }
+    else { const r = repOf(src.id), p = P.pos.get(r), pin = blocks.get(r).pinMap.get(pk(src.id, "out", e.from[1])); from = { x: p.x + pin.x, y: p.y + pin.y }; }
     nets.push({ e, from, to, path: null });
   }
   nets.forEach((nt, k) => {
@@ -554,14 +885,97 @@ function layoutOnce(T, net, scale, opts) {
   // --- entries for the paths ---
   for (const nt of nets) {
     let pending = null;
+    const pathEntries = [];
     nt.path.forEach((c, i) => {
       const seed = i < nt.e.seeds.length ? nt.e.seeds[i] : null;
       const edge = nt.e;
       if (c.kind === "belt") entries.push({ type: "belt", dx: c.x, dy: c.y, dir: c.dir, flip: false, exit: false, partner: null, emit: null, seed, edge });
       else if (c.kind === "in") { pending = entries.length; entries.push({ type: "under", dx: c.x, dy: c.y, dir: c.dir, flip: false, exit: false, partner: null, emit: null, seed: null, edge }); }
       else { entries[pending].partner = entries.length; entries.push({ type: "under", dx: c.x, dy: c.y, dir: c.dir, flip: false, exit: true, partner: pending, emit: null, seed: null, edge }); }
+      pathEntries.push(entries[entries.length - 1]);
     });
+    pathEntries.forEach((e, i) => { e.prevE = pathEntries[i - 1] || null; e.nextE = pathEntries[i + 1] || null; e.pinEnd = i === 0 || i === pathEntries.length - 1; });
+    nt.first = pathEntries[0]; nt.last = pathEntries[pathEntries.length - 1];
     if (nt.e.seeds.length > nt.path.filter(c => c.kind === "belt").length) throw new Error("internal: more seeds than belts");
   }
-  return { entries, w: W, h: H, at, pins, scale };
+  // Pins follow their belts through the squeeze.
+  for (const p of pins.ins) p.e = nets.find(nt => nt.from.input && nt.from.x === p.x && nt.from.y === p.y)?.first;
+  for (const p of pins.outs) p.e = nets.find(nt => nt.to.x === p.x && nt.to.y === p.y)?.last;
+  const keep = [];
+  for (let i = 0; i < N; i++) if (owner[i] === -2) keep.push({ x: i % W, y: Math.floor(i / W) });
+  const sq = opts.squeeze === false ? { entries, w: W, h: H } : squeeze(T, entries, keep, W, H);
+  for (const p of [...pins.ins, ...pins.outs]) if (p.e) { p.x = p.e.dx; p.y = p.e.dy; }
+  // Drop the squeezed-out entries, renumbering the partner links and `at`.
+  const alive = sq.entries.map(e => !e.gone);
+  const newIdx = [];
+  let k = 0;
+  for (let i = 0; i < sq.entries.length; i++) newIdx.push(alive[i] ? k++ : -1);
+  const out = [];
+  sq.entries.forEach((e, i) => {
+    if (!alive[i]) return;
+    const { prevE, nextE, pinEnd, gone, ...rest } = e;
+    if (rest.partner !== null && rest.partner !== undefined) rest.partner = newIdx[rest.partner];
+    out.push(rest);
+  });
+  const at2 = new Map([...at].map(([id, i]) => [id, newIdx[i]]));
+  for (const p of [...pins.ins, ...pins.outs]) delete p.e;
+  return { entries: out, w: sq.w, h: sq.h, at: at2, pins, scale, direct };
+}
+
+// --- the squeeze: delete every column (row) that is only slack ----------------
+//
+// A column can go when every cell in it is empty (and not kept empty for a
+// dangling port) or a belt running straight across it -- unseeded, inside
+// its path (not a pin), with its path's cells on both sides in the same
+// row. Deleting it joins those neighbours; everything to its right moves
+// one left. Nothing that points across it is lost: only a path's own cells
+// point at each other, and a machine's port cells are kept or pins. A
+// tunnel passing under the column just gets one shorter. Rows likewise.
+function squeeze(T, entries, keep, W, H) {
+  const M = machineInfo(T);
+  const fixedCells = (e) => {
+    if (e.type === "belt" || e.type === "under") return [[e.dx, e.dy]];
+    const o = M.get(e.type).td.orient[`${e.dir}${e.flip ? 1 : 0}`];
+    const cs = [];
+    for (let x = 0; x < o.w; x++) for (let y = 0; y < o.h; y++) cs.push([e.dx + x, e.dy + y]);
+    return cs;
+  };
+  const passes = (e, axis) => {
+    if (e.type !== "belt" || e.seed !== null || e.pinEnd || !e.prevE || !e.nextE || e.node !== undefined) return false;
+    const a = e.prevE, b = e.nextE;
+    if (axis === 0) return a.dy === e.dy && b.dy === e.dy && Math.abs(a.dx - e.dx) === 1 && Math.abs(b.dx - e.dx) === 1 && a.dx !== b.dx;
+    return a.dx === e.dx && b.dx === e.dx && Math.abs(a.dy - e.dy) === 1 && Math.abs(b.dy - e.dy) === 1 && a.dy !== b.dy;
+  };
+  for (let guard = 0; guard < 4000; guard++) {
+    let did = false;
+    for (const axis of [0, 1]) {
+      const size = axis === 0 ? W : H;
+      // What occupies each line.
+      const ok = new Array(size).fill(true), removable = Array.from({ length: size }, () => []);
+      for (const e of entries) {
+        if (e.gone) continue;
+        if (passes(e, axis)) { removable[axis === 0 ? e.dx : e.dy].push(e); continue; }
+        for (const [x, y] of fixedCells(e)) ok[axis === 0 ? x : y] = false;
+      }
+      for (const c of keep) ok[axis === 0 ? c.x : c.y] = false;
+      // Never the outer lines: the stubs live there.
+      ok[0] = false; ok[size - 1] = false;
+      for (let line = size - 2; line >= 1; line--) {
+        if (!ok[line]) continue;
+        for (const e of removable[line]) { e.gone = true; e.prevE.nextE = e.nextE; e.nextE.prevE = e.prevE; }
+        for (const e of entries) {
+          if (e.gone) continue;
+          if (axis === 0 && e.dx > line) e.dx--;
+          if (axis === 1 && e.dy > line) e.dy--;
+        }
+        for (const c of keep) { if (axis === 0 && c.x > line) c.x--; if (axis === 1 && c.y > line) c.y--; }
+        if (axis === 0) W--; else H--;
+        did = true;
+        break;
+      }
+      if (did) break;
+    }
+    if (!did) break;
+  }
+  return { entries, w: W, h: H };
 }

@@ -3,10 +3,12 @@
 Status: **steps 1-3 and 7 of the plan (§12) are built, and streams**: the
 netlist and token simulator, layout with place-and-route and the LVS check,
 the front end through `while`, `read`/`emit`/`forever` and queues (the
-ordering mechanism §7.3 sketched for memory, built for streams), and the
-editor. See "The compiler" in
-[CLAUDE.md](CLAUDE.md) for what was built and what it taught. Not yet:
-the module library, memory, compaction. This is the
+ordering mechanism §7.3 sketched for memory, built for streams), the
+module library (§8: the lowering's idioms as modules and layers, the
+systematic search and the rewrite, the weights), compaction (direct
+docking, annealing placement, the squeeze), and the editor. See "The compiler" in
+[CLAUDE.md](CLAUDE.md) for what was built and what it taught. Not yet: the
+LLM judge, the memory peripheral, and a global placer. This is the
 outline of how a high-level program could become a static graph of our
 machines joined by belts, and then a valid board.
 
