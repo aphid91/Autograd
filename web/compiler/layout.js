@@ -34,6 +34,11 @@
 //   opts.annealTurn  false: the annealer moves units but never turns them
 //   opts.force    start the annealer from a spring settle (force.js), not
 //                 the columns: an experiment, neutral today (CLAUDE.md)
+//   opts.polish   false: skip the finishing pass (polishFinal(): every run
+//                 rerouted at its shortest on the squeezed layout, stubs
+//                 free to slide along the edge, then a second squeeze)
+//   opts.ugCost, opts.turnCost  the router's price of a tunnel (5) and a
+//                 turn (0.15) on top of their tiles
 // Measure any change with tests/bench_layout.mjs, over several seeds.
 
 import { machineInfo } from "./lower.js";
@@ -1294,7 +1299,10 @@ function layoutOnce(T, net0, scale, opts) {
   let pres = 0.5;
   // A tunnel costs more than the belts it replaces, so the router uses one
   // to cross something, not to save belts on an open straight run.
-  const TURN = 0.15, UG = 7;
+  // UG 5 measured best (7 before: -1.6% over 12 seeds; 4 and below lose
+  // area, since tunnel ends block the squeeze). See CLAUDE.md, "Experiments
+  // on the score".
+  const TURN = opts.turnCost ?? 0.15, UG = opts.ugCost ?? 5;
   const passable = (x, y, k) => inside(x, y) && !solid[idx(x, y)] && (owner[idx(x, y)] === -1 || owner[idx(x, y)] === k);
   const cost = (i, mine) => (1 + hist[i]) * (1 + pres * (occ[i] - (mine ? 1 : 0)));
 
@@ -1422,6 +1430,7 @@ function layoutOnce(T, net0, scale, opts) {
   }
   if (!ok) { const e = new Error("routing did not converge"); e.routing = true; throw e; }
 
+
   // --- entries for the paths ---
   for (const nt of nets) {
     let pending = null;
@@ -1457,11 +1466,183 @@ function layoutOnce(T, net0, scale, opts) {
     if (rest.partner !== null && rest.partner !== undefined) rest.partner = newIdx[rest.partner];
     out.push(rest);
   });
-  const at2 = new Map([...at].map(([id, i]) => [id, newIdx[i]]));
+  let at2 = new Map([...at].map(([id, i]) => [id, newIdx[i]]));
   for (const p of [...pins.ins, ...pins.outs]) delete p.e;
+  if (opts.polish !== false) {
+    const pr = polishFinal(T, out, sq.w, sq.h, keep, opts, net, pins);
+    out.length = 0; out.push(...pr.entries);
+    at2 = new Map([...at2].map(([id, i]) => [id, pr.idx[i]]));
+  }
+  let W2 = sq.w, H2 = sq.h;
+  if (opts.polish !== false) {
+    // Squeeze again: shorter runs may leave more lines that are only slack.
+    // The runs' links are rebuilt from the entries (each run's in path
+    // order); pins follow their end cells.
+    const runs = new Map();
+    out.forEach(e => { if (e.edge && (e.type === "belt" || e.type === "under")) { if (!runs.has(e.edge)) runs.set(e.edge, []); runs.get(e.edge).push(e); } });
+    for (const run of runs.values()) run.forEach((e, i) => { e.prevE = run[i - 1] || null; e.nextE = run[i + 1] || null; e.pinEnd = i === 0 || i === run.length - 1; });
+    const firstAt = new Map(), lastAt = new Map();
+    for (const run of runs.values()) { firstAt.set(`${run[0].dx},${run[0].dy}`, run[0]); lastAt.set(`${run[run.length - 1].dx},${run[run.length - 1].dy}`, run[run.length - 1]); }
+    for (const p of pins.ins) p.e = firstAt.get(`${p.x},${p.y}`);
+    for (const p of pins.outs) p.e = lastAt.get(`${p.x},${p.y}`);
+    const sq2 = squeeze(T, out, keep, W2, H2);
+    W2 = sq2.w; H2 = sq2.h;
+    for (const p of [...pins.ins, ...pins.outs]) { if (p.e) { p.x = p.e.dx; p.y = p.e.dy; } delete p.e; }
+    const map = [], kept = [];
+    out.forEach((e, i) => { if (e.gone) { map.push(-1); return; } map.push(kept.length); const { prevE, nextE, pinEnd, gone, ...rest } = e; kept.push(rest); });
+    for (const e of kept) if (e.partner !== null && e.partner !== undefined) e.partner = map[e.partner];
+    out.length = 0; out.push(...kept);
+    at2 = new Map([...at2].map(([id, i]) => [id, map[i]]));
+  }
   // `direct` as LVS reads it: hand-offs. A macro's internal runs are runs.
   const handOffs = new Set([...direct].filter(e => !macroInside.has(e) || macroDirect.has(e)));
-  return { entries: out, w: sq.w, h: sq.h, at: at2, pins, scale, direct: handOffs, net };
+  return { entries: out, w: W2, h: H2, at: at2, pins, scale, direct: handOffs, net };
+}
+
+// --- the polish: every run at its shortest, on the finished layout -----------
+//
+// After the squeeze the box is fixed, so a shorter run is a lower score and
+// nothing else. Each unseeded run is ripped up and routed again between its
+// own first and last cells -- the first left any way, the last facing as it
+// did -- at its score's length (a belt 1, a tunnel its span plus the cell it
+// lands on), every other cell, span and kept cell a wall. Kept if shorter.
+// Safe on the board for the router's reasons: a belt faces only its own next
+// cell, a port's cell is a pin or kept empty, and a span may not overlap
+// another on its line and facing.
+function polishFinal(T, entries, W, H, keep, opts, net, pins) {
+  const byId = new Map(net.nodes.map(n => [n.id, n]));
+  // Stubs: a program input's run may start, and an
+  // output's end, on any free cell of the box's edge (not a corner, and a
+  // cell clear of every other stub), not only where the annealer put it.
+  const pinOf = new Map([...pins.ins, ...pins.outs].map(p => [p.node, p]));
+  const stubAt = new Set([...pins.ins, ...pins.outs].map(p => `${p.x},${p.y}`));
+  const edgeSide = (x, y) => (x === W - 1 ? 0 : y === H - 1 ? 1 : x === 0 ? 2 : y === 0 ? 3 : -1);
+  const corner = (x, y) => (x === 0 || x === W - 1) && (y === 0 || y === H - 1);
+  const stubOk = (x, y) => edgeSide(x, y) >= 0 && !corner(x, y) && ![-1, 0, 1].some(dx => [-1, 0, 1].some(dy => stubAt.has(`${x + dx},${y + dy}`)));
+  const M = machineInfo(T);
+  const N = W * H, id = (x, y) => y * W + x, ins = (x, y) => x >= 0 && y >= 0 && x < W && y < H;
+  const used = new Int32Array(N);        // 0 free, else 1 + an owner (-1: fixed)
+  const ug = new Int32Array(N * 4);      // spans per facing
+  const L = (d) => (opts.tunnelRule === "axis" ? d & 1 : d);
+  const own = (e) => (e.edge ? e.edge : null);
+  const mark = (e, v) => {
+    if (e.type === "belt" || e.type === "under") { used[id(e.dx, e.dy)] += v; return; }
+    const o = M.get(e.type).td.orient[`${e.dir}${e.flip ? 1 : 0}`];
+    for (let x = 0; x < o.w; x++) for (let y = 0; y < o.h; y++) used[id(e.dx + x, e.dy + y)] += v;
+  };
+  const spanCells = (a, b) => { const out = []; for (let x = a.dx, y = a.dy; ; x += STEP[b.dir][0], y += STEP[b.dir][1]) { out.push(id(x, y) * 4 + L(b.dir)); if (x === b.dx && y === b.dy) break; } return out; };
+  for (const e of entries) mark(e, 1);
+  for (const c of keep) used[id(c.x, c.y)]++;
+  entries.forEach((e, i) => { if (e.type === "under" && e.exit) for (const u of spanCells(entries[e.partner], e)) ug[u]++; });
+  // The runs: entries by edge, in path order.
+  const runs = new Map();
+  entries.forEach((e, i) => { const k = own(e); if (!k || (e.type !== "belt" && e.type !== "under")) return; if (!runs.has(k)) runs.set(k, []); runs.get(k).push(i); });
+  const gone = new Set(), added = [];
+  const g = new Float64Array(N * 5), prev = new Int32Array(N * 5), how = new Int8Array(N * 5), stamp = new Uint32Array(N * 5);
+  let gen = 0;
+  for (let pass = 0; pass < (opts.polishPasses ?? 2); pass++) {
+    let better = false;
+    for (const [edge, idx] of runs) {
+      if (idx.length < 3 || idx.some(i => entries[i]?.seed !== null && entries[i]?.seed !== undefined)) continue;
+      const cur = idx.map(i => (typeof i === "number" ? entries[i] : i));
+      const first = cur[0], last = cur[cur.length - 1];
+      // Lift it.
+      for (const e of cur) used[id(e.dx, e.dy)]--;
+      for (const e of cur) if (e.type === "under" && e.exit) for (const u of spanCells(partnerOf(e), e)) ug[u]--;
+      const tI = id(last.dx, last.dy);
+      let face = last.dir;
+      const free = (x, y) => ins(x, y) && used[id(x, y)] === 0;
+      const slideIn = byId.get(edge.from[0]).type === "input" && byId.get(edge.to[0]).type !== "output";
+      const slideOut = byId.get(edge.to[0]).type === "output" && byId.get(edge.from[0]).type !== "input";
+      const myStub = slideIn ? pinOf.get(edge.from[0]) : slideOut ? pinOf.get(edge.to[0]) : null;
+      if (myStub) stubAt.delete(`${myStub.x},${myStub.y}`);
+      gen++;
+      const G = (s) => (stamp[s] === gen ? g[s] : Infinity);
+      const set = (s, v, p, j) => { stamp[s] = gen; g[s] = v; prev[s] = p; how[s] = j; };
+      const hh = slideOut ? (x, y) => Math.min(x, W - 1 - x, y, H - 1 - y) : (x, y) => Math.abs(x - last.dx) + Math.abs(y - last.dy);
+      const heap = new Heap();
+      const srcs = new Set([id(first.dx, first.dy)]);
+      if (slideIn) for (let x = 0; x < W; x++) for (let y = 0; y < H; y++) if ((x === 0 || y === 0 || x === W - 1 || y === H - 1) && free(x, y) && stubOk(x, y)) srcs.add(id(x, y));
+      for (const sc of srcs) { set(sc * 5 + 4, 1, -1, 0); heap.push(1 + hh(sc % W, Math.floor(sc / W)), sc * 5 + 4); }
+      const isGoal = (ci, a) => {
+        if (slideOut) { const x = ci % W, y = Math.floor(ci / W), sd = edgeSide(x, y); return (ci === tI || (sd >= 0 && stubOk(x, y))) && sd >= 0 && (a === 4 || a !== (sd + 2) % 4) ? sd : -1; }
+        return ci === tI && (a === 4 || a !== (face + 2) % 4) ? face : -1;
+      };
+      let goal = -1;
+      while (heap.size) {
+        const key = heap.k[0], st = heap.pop();
+        const ci = Math.floor(st / 5), a = st % 5, cx = ci % W, cy = Math.floor(ci / W), gs = g[st];
+        if (key > gs + hh(cx, cy) + 1e-9) continue;
+        const fg = isGoal(ci, a);
+        if (fg >= 0) { goal = st; face = fg; break; }
+        if (ci === tI && !slideOut) continue;
+        for (let d = 0; d < 4; d++) {
+          if (a !== 4 && d === (a + 2) % 4) continue;
+          const turn = a !== 4 && d !== a ? 1e-3 : 0;
+          const nx = cx + STEP[d][0], ny = cy + STEP[d][1];
+          if (free(nx, ny) && !srcs.has(id(nx, ny))) { const ns = id(nx, ny) * 5 + d, ng = gs + 1 + turn; if (ng < G(ns)) { set(ns, ng, st, 0); heap.push(ng + hh(nx, ny), ns); } }
+          if (a === 4 || (opts.headOn && d !== a)) continue;
+          for (let j = 2; j <= 5; j++) {
+            const ex = cx + STEP[d][0] * j, ey = cy + STEP[d][1] * j, ax = ex + STEP[d][0], ay = ey + STEP[d][1];
+            if (!ins(ax, ay)) break;
+            if (!free(ex, ey) || !free(ax, ay) || id(ex, ey) === tI || srcs.has(id(ex, ey)) || srcs.has(id(ax, ay))) continue;
+            let clash = false;
+            for (let t = 0; t <= j && !clash; t++) if (ug[id(cx + STEP[d][0] * t, cy + STEP[d][1] * t) * 4 + L(d)] > 0) clash = true;
+            if (clash) continue;
+            const ns = id(ax, ay) * 5 + d, ng = gs + j + 1 + turn;
+            if (ng < G(ns)) { set(ns, ng, st, j); heap.push(ng + hh(ax, ay), ns); }
+          }
+        }
+      }
+      const oldLen = lenOf2(cur);
+      let path = null;
+      if (goal >= 0 && g[goal] < oldLen - 0.5) {
+        const chain = [];
+        for (let s2 = goal; s2 >= 0; s2 = prev[s2]) chain.push(s2);
+        chain.reverse();
+        path = [];
+        for (let i = 0; i < chain.length; i++) {
+          const ci = Math.floor(chain[i] / 5), x = ci % W, y = Math.floor(ci / W), nk = chain[i + 1];
+          if (nk === undefined) { path.push({ type: "belt", dx: x, dy: y, dir: face }); break; }
+          const d = nk % 5, j = how[nk];
+          if (!j) path.push({ type: "belt", dx: x, dy: y, dir: d });
+          else { const ent = { type: "under", dx: x, dy: y, dir: d, exit: false }; const ex = { type: "under", dx: x + STEP[d][0] * j, dy: y + STEP[d][1] * j, dir: d, exit: true, partnerE: ent }; ent.partnerE = ex; path.push(ent, ex); }
+        }
+        // A path may not use a cell twice.
+        if (new Set(path.map(c => id(c.dx, c.dy))).size !== path.length) path = null;
+      }
+      if (myStub) {
+        if (path) {
+          const c = slideIn ? path[0] : path[path.length - 1];
+          myStub.x = c.dx; myStub.y = c.dy; myStub.side = slideIn ? edgeSide(c.dx, c.dy) : face;
+        }
+        stubAt.add(`${myStub.x},${myStub.y}`);
+      }
+      const keepIt = path ? path.map(c => ({ ...c, flip: false, partner: null, emit: null, seed: null, edge })) : cur;
+      if (path) {
+        for (const e of keepIt) if (e.partnerE) e.partnerE = keepIt[path.indexOf(e.partnerE)];
+        for (const i of idx) if (typeof i === "number") gone.add(i);
+        runs.set(edge, keepIt);
+        better = true;
+      }
+      for (const e of keepIt) used[id(e.dx, e.dy)]++;
+      for (const e of keepIt) if (e.type === "under" && e.exit) for (const u of spanCells(partnerOf(e), e)) ug[u]++;
+    }
+    if (!better) break;
+  }
+  function partnerOf(e) { return e.partnerE || entries[e.partner]; }
+  function lenOf2(cur) { let n = 0; for (const e of cur) { n += e.type === "under" && e.exit ? Math.abs(e.dx - partnerOf(e).dx) + Math.abs(e.dy - partnerOf(e).dy) : 1; } return n; }
+  // The new entries: the kept old ones renumbered, then the replaced runs.
+  const idxMap = [], outE = [];
+  entries.forEach((e, i) => { if (gone.has(i)) { idxMap.push(-1); return; } idxMap.push(outE.length); outE.push(e); });
+  for (const e of outE) if (e.partner !== null && e.partner !== undefined) e.partner = idxMap[e.partner];
+  for (const run of runs.values()) {
+    if (typeof run[0] === "number") continue;
+    const base = outE.length;
+    run.forEach((e, k) => { e._k = base + k; });
+    for (const e of run) { const { partnerE, _k, ...rest } = e; if (partnerE) rest.partner = partnerE._k; outE.push(rest); }
+  }
+  return { entries: outE, idx: idxMap };
 }
 
 // --- the squeeze: delete every column (row) that is only slack ----------------

@@ -46,6 +46,7 @@ const flag = (name) => { const i = args.indexOf(name); if (i < 0) return null; c
 const only = flag("--only");
 const seeds = Number(flag("--seeds") || 1);
 const avg = Number(flag("--avg") || 0);
+const seed0 = Number(flag("--seed0") || 0);   // the first seed: run another set of seeds
 const rows = args.includes("--rows");
 const opts = JSON.parse(args.find(a => a.startsWith("{")) || "{}");
 
@@ -59,7 +60,7 @@ if (args.includes("--effort")) {
     // effort's tries, orders and dense restarts -- cold (an empty cache),
     // then warm (the cache the cold pass filled).
     const cache = new Map();
-    const o = { layout: { tries: e.tries }, orders: e.orders, denseRestarts: e.dense, denseMax: 8, blocks: true, cache };
+    const o = { layout: { tries: e.tries }, orders: e.orders, netlists: e.netlists ?? 1, denseRestarts: e.dense, denseMax: 8, blocks: true, cache };
     const cold = [], warm = [];
     let score = 0;
     for (const p of programs) { const t0 = performance.now(); const out = compile(T, p.text, o); cold.push(performance.now() - t0); score += layoutScore(out.lay); }
@@ -88,7 +89,7 @@ for (const p of programs) {
   for (let s = 0; s < runs; s++) {
     const t0 = performance.now();
     let lay;
-    try { lay = layout(T, net, { ...opts, ...(s ? { seed: s } : {}) }); }
+    try { lay = layout(T, net, { ...opts, ...(s + seed0 ? { seed: s + seed0 } : {}) }); }
     catch (e) { console.log(`${p.name}: ${e.message}`); failed++; continue; }
     ms += performance.now() - t0;
     const bad = lvs(T, net, lay, placeOnBoard(T, lay));

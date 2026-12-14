@@ -1039,3 +1039,27 @@ test("compiling with loop weights: the board is right, and the score weighs loop
   assert.ok(runLength(on.lay) > tiles, "and the run length weighs them");
   assert.ok(off.lay.entries.every(e => (e.edge?.lw ?? e.lw ?? 1) === 1), "off: no run carries a weight");
 });
+
+// --- the polish --------------------------------------------------------------------
+
+test("the polish never lengthens a run or grows the box, and stubs stay on the edge, apart", async () => {
+  const { runLength } = await import("../compiler/layout.js");
+  const { EXAMPLES } = await import("../compiler/examples.js");
+  let before = 0, after = 0;
+  for (const p of EXAMPLES.slice(0, 12)) {
+    const net = lower(T, parse(p.text));
+    for (const seed of [0, 1]) {
+      const off = layout(T, net, { seed, polish: false }), on = layout(T, net, { seed });
+      assert.deepEqual(lvs(T, on.net, on, placeOnBoard(T, on)), [], `${p.name} seed ${seed}`);
+      assert.ok(runLength(on) <= runLength(off), `${p.name}: ${runLength(on)} > ${runLength(off)}`);
+      assert.ok(on.w <= off.w && on.h <= off.h, `${p.name}: the box grew`);
+      const stubs = [...on.pins.ins, ...on.pins.outs];
+      for (const s of stubs) {
+        assert.ok(s.x === 0 || s.y === 0 || s.x === on.w - 1 || s.y === on.h - 1, `${p.name}: ${s.name} off the edge`);
+        for (const t of stubs) if (t !== s) assert.ok(Math.max(Math.abs(s.x - t.x), Math.abs(s.y - t.y)) >= 2, `${p.name}: ${s.name} against ${t.name}`);
+      }
+      before += runLength(off); after += runLength(on);
+    }
+  }
+  assert.ok(after < before, `the polish shortened nothing (${after} vs ${before})`);
+});

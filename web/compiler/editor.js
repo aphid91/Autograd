@@ -278,7 +278,7 @@ function compileOptions() {
     weights: weights(),
     blocks: o.blocks !== false,
     library: o.blocks !== false ? getLibrary() : null,
-    orders: effort.orders, denseRestarts: effort.dense, denseMax: o.denseMax ?? 8,
+    orders: effort.orders, netlists: effort.netlists ?? 1, denseRestarts: effort.dense, denseMax: o.denseMax ?? 8,
     loops: o.loopWeights ? { guess: o.loopGuess ?? 4 } : null,
     modules: [...getLibrary().values()].filter(e => e.kind === "module"),
     cache: getCache(),

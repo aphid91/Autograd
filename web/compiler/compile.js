@@ -47,6 +47,8 @@ function label(text, x, y, colour, side) {
 //   opts.orders    lower with that many copy orders (lower()'s orderSeed)
 //                  and take the fewest machines; an order whose netlist will
 //                  not lay out falls back to the next
+//   opts.netlists  lay out the best that many distinct netlists of those
+//                  orders, keeping the best score (default 1)
 //   opts.denseMax  a program of at most that many machines is also placed by
 //                  dense.js (opts.denseRestarts)
 //   opts.blocks    every module also placed as a block: the library's layout
@@ -103,8 +105,22 @@ export function compile(T, source, opts = {}) {
   nets.sort((a, b) => machines(a) - machines(b));   // stable: order 0 first among equals
   const cacheAdds = [];
   let net = null, lay = null, err = null;
+  // opts.netlists: lay out that many distinct netlists (copy orders), fewest
+  // machines first, and keep the best score -- not only the first. Measured
+  // better than spending the same time on more tries of one (CLAUDE.md,
+  // "Experiments on the score").
+  const want = opts.netlists ?? 1, seen = new Set();
+  let got = 0;
   for (const cand of nets) {
-    try { lay = place(cand); net = cand; break; } catch (e) { if (!e.routing) throw e; err = e; }
+    if (got >= want) break;
+    const k = netKey(cand);
+    if (seen.has(k)) continue;
+    seen.add(k);
+    try {
+      const l = place(cand);
+      got++;
+      if (!lay || layoutScore(l, opts.layout || {}) < layoutScore(lay, opts.layout || {})) { lay = l; net = cand; }
+    } catch (e) { if (!e.routing) throw e; err = e; }
   }
   if (!lay) throw err;
 

@@ -9,14 +9,17 @@
 //
 // DOMAINS: the contracts of domain.js.
 
+// netlists: how many of those orders' distinct netlists are laid out (each
+// with `tries`), the best kept: two at half the tries scored better than one
+// (CLAUDE.md, "Experiments on the score").
 // orders: copy orders tried (lower()'s orderSeed); dense: dense.js's
 // restarts for a whole program under the editor's dense threshold (0: not
 // tried). Module blocks are cached, so they cost their time once: p80 is a
 // program's first compile (an empty cache), p80warm a compile after it.
 export const EFFORTS = [
-  { key: "fast", label: "Fast", tries: 1, orders: 4, dense: 0, p80: 2345, p80warm: 1751 },
-  { key: "thorough", label: "Thorough", tries: 4, orders: 16, dense: 3, p80: 7061, p80warm: 6294 },
-  { key: "deep", label: "Deep", tries: 12, orders: 32, dense: 8, p80: 18666, p80warm: 15929 },
+  { key: "fast", label: "Fast", tries: 1, netlists: 1, orders: 4, dense: 0, p80: 2473, p80warm: 2024 },
+  { key: "thorough", label: "Thorough", tries: 2, netlists: 2, orders: 16, dense: 3, p80: 8768, p80warm: 5637 },
+  { key: "deep", label: "Deep", tries: 6, netlists: 2, orders: 32, dense: 8, p80: 23640, p80warm: 18855 },
 ];
 
 export const DOMAINS = [

@@ -4480,7 +4480,8 @@ entry-lane rule removed, and `tripsOf()` always null, each fail them.
 
 ### Effort, and compiling off the main thread
 
-The editor's **Effort** is `opts.tries` -- Fast 1, Thorough 4, Deep 12 --
+The editor's **Effort** is `opts.tries` and `opts.netlists` -- Fast 1 x 1,
+Thorough 2 x 2, Deep 6 x 2 (see "Experiments on the score") --
 and each option names its **80th-percentile compile time** over the
 examples and the benchmark, from [compiler/effort.js](compiler/effort.js).
 Those numbers are measured, not guessed: `node web/tests/bench_layout.mjs
@@ -4494,9 +4495,13 @@ to 8 machines), first with an empty cache and then again:
 
 | effort | first: p50 / p80 / slowest | again: p50 / p80 / slowest | score |
 |---|---|---|---|
-| Fast | 0.6 / 2.3 / 11 s | 0.2 / 1.8 / 11 s | 25,701 (-9%) |
-| Thorough | 3.1 / 7.1 / 30 s | 0.8 / 6.3 / 28 s | 23,215 (-18%) |
-| Deep | 7.0 / 18.7 / 73 s | 2.8 / 15.9 / 76 s | 22,379 (-21%) |
+| Fast | 1.1 / 2.5 / 14 s | 0.2 / 2.0 / 12 s | 25,486 (-10%) |
+| Thorough | 3.4 / 8.8 / 37 s | 0.9 / 5.6 / 35 s | 22,307 (-21%) |
+| Deep | 7.4 / 23.6 / 94 s | 2.8 / 18.9 / 92 s | 21,572 (-23%) |
+
+(Before the experiments below -- the polish, the tunnel price, two
+netlists: Fast 25,701 at 2.3 s, Thorough 23,215 at 7.1 s, Deep 22,379 at
+18.7 s.)
 
 Twice as fast as before the profiling below (Fast p80 4.2 s, Thorough
 14.8, Deep 40.6), the scores unchanged by it; Fast's score moved with the
@@ -4559,6 +4564,65 @@ Tried and **not** kept: rerouting only the congested nets after the first
 negotiation round (incremental PathFinder). 7% faster, but 1.8% worse
 (Run-length encode +11%): rerouting the rest each round with the updated
 prices is what keeps them out of each other's way.
+
+### Experiments on the score
+
+Thirteen hypotheses, written down before testing, the promising ones
+tested. Two kinds of measurement: `node web/tests/bench_layout.mjs OPTS
+--avg 12` (layout() alone, LVS-checked, the mean of 12 seeds; `--seed0`
+runs another set -- three sets of 4 seeds spread +-1% on their own, so
+12 seeds resolve about +-0.6%), and the whole compile as the editor runs
+it at an effort. Baseline 28,281 (12 seeds).
+
+**Kept** (all on by default now):
+
+| idea | layout score | time |
+|---|---|---|
+| **The polish** (`polishFinal()`): every unseeded run rerouted at its score's own length on the squeezed layout, every other cell a wall | -1.4% (paired: same placements) | ~0 |
+| ...plus **stub sliding**: an input's run may start, an output's end, at any free edge cell a cell clear of the other stubs | a further -0.5% | ~0 |
+| ...plus a **second squeeze** of the polished layout | a further -0.2% | ~0 |
+| **Tunnel price 5** (was 7; 4: +0.7%, 6: -1.3%) | -1.6% | 0 |
+| all four together | **-2.8%** (27,499) | 0 |
+| **Two netlists at half the tries** (`opts.netlists`) | Thorough -1.7%, Deep -1.5%, against the same tries spent on one | +15-20% |
+
+The polish first ran *inside* the router, before the squeeze, and was a
+wash: -1.6% run length, +2.3% area. Its gain was tunnels replacing belts,
+and a tunnel end or a bend in a line the squeeze would have deleted keeps
+that line. On the squeezed layout the box is already fixed, so a shorter
+run is a lower score and nothing else. Its guard against accepting a
+longer run is redundant (the run's old path is always still on offer to
+the search; mutating it to accept 3 longer passes), and the test pins the
+tunnel price instead: pricing a tunnel at 2 fails it.
+
+Laying out the best two netlists rather than one: at Fast's single try it
+is worth exactly what a second try is (-10.6% vs -10.7%: Fast is mostly
+seed noise); at Thorough and Deep, where each netlist gets several tries,
+the alternative netlist itself pays -- 2 x 2 scored 22,307 against 4 x 1's
+22,683, and 6 x 2 21,465 against 12 x 1's 21,798. End to end, against the
+efforts before these experiments (`bench_layout.mjs --effort`): Fast
+25,701 -> 25,486 (-0.8%, p80 2.3 -> 2.5 s), Thorough 23,215 -> 22,307
+(-3.9%, 7.1 -> 8.8 s), Deep 22,379 -> 21,572 (-3.6%, 18.7 -> 23.6 s).
+
+**Not kept** (12 seeds unless said; code removed):
+
+| idea | score | why it fails |
+|---|---|---|
+| Pin swapping (Max a<->b, Mac x,out0<->y,out1, Swap y,out1<->z,out2), an annealer move; 195 of 1,072 machines have a wired swappable pair | +1.2% | unclear; the swaps are accepted early at high temperature and fix a worse wiring |
+| Moving a unit to the median of its pins | +4.4% (4 seeds); in the hard phase only -0.2% | in the soft phase it piles units onto one spot and the legaliser scatters them |
+| Exchanging two units | -0.6% alone, and made the combination worse | within noise |
+| Copy-tree swapping (`copySwap`, exists, off) | +0.4% | noise |
+| Turn price 0.5 (was 0.15) | -0.6%, nothing on top of tunnel price 5 | |
+| Routing longest nets first / a shuffled order per round | ~0 | |
+| Every spacing tried, best kept (0.75 beat 0.5 in 40% of layouts) | -2.9% at 2.7x time; 0.5 and 0.75 only -2.8% at 2x | a second try costs the same and gives -4.1% |
+| Twice the annealing rounds | -0.6% at 1.6x | a second try is far better value |
+| Dense placement up to 12 machines (was 8) | -0.3%, Thorough | the medium programs are not where dense wins |
+| Rerouting only congested nets (from the profiling) | +1.8% | |
+
+Untested, recorded for later: re-placing with routed lengths in the loop
+(a short zero-temperature anneal penalising each edge's detour, then
+reroute); a copier choice per fork at layout time; re-associating sums
+(`(a+b)+c` vs `a+(b+c)`) as alternative netlists beside the copy orders --
+the netlist result above says that is where gains are.
 
 ### The module library
 
@@ -4714,7 +4778,10 @@ does (below).
 
 - **Copy orders** (`opts.orders`): the program lowered with that many
   topological orders (`orderSeed`), fewest machines first; an order whose
-  netlist will not lay out falls back to the next.
+  netlist will not lay out falls back to the next. The best
+  `opts.netlists` distinct netlists (duplicate lowerings skipped) are each
+  laid out with everything below, and the best score kept -- Thorough and
+  Deep lay out two (see "Experiments on the score").
 - **The plain layout**, always.
 - **Dense, for a small program** (`opts.denseMax` machines or fewer, with
   `opts.denseRestarts`).
