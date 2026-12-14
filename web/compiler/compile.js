@@ -12,7 +12,7 @@
 // every input per activation and gives one to every output.
 
 import { parse } from "./parse.js";
-import { lower, census } from "./lower.js";
+import { lower, census, machineInfo } from "./lower.js";
 import { layout } from "./layout.js";
 import { lowerIn } from "./domain.js";
 import { moduleRewriter } from "./modlib.js";
@@ -157,16 +157,57 @@ export function compile(T, source, opts = {}) {
     tries.sort((a, b) => layoutScore(a, opts.layout || {}) - layoutScore(b, opts.layout || {}));
     return tries[0];
   }
-  // Each module type on a layer of its own name: a machine (and the
-  // constants docked on it) by its module, a belt when both its ends are in
-  // the same one. Everything else goes on whatever layer is current.
-  const modOf = new Map(net.nodes.filter(n => n.mod !== undefined).map(n => [n.id, n.mod]));
-  const ref = (m) => (m === undefined ? undefined : { name: layerName(net.modules[m].type), colour: layerColour(net.modules[m].type) });
-  const entries = lay.entries.map(({ node, constFor, edge, ...e }) => {
+  // Each module type on a layer of its own name. A machine (and the
+  // constants docked on it) goes on its module's. A run goes on the layer of
+  // what feeds it: the machine whose output it leaves -- except that a
+  // pass-through output and a copy fork carry a value they did not make, so
+  // those look further upstream, to where the value was made (and a fork
+  // itself takes that layer too). So a module is one layer, the runs between
+  // its machines included, and its outgoing runs keep its layer through any
+  // copying until they reach a machine that computes something. A seed's run
+  // has no producer and takes its consumer's layer; a block's own belts its
+  // module's. Everything else goes on whatever layer is current.
+  const lnet = lay.net || net;
+  const byIdL = new Map(lnet.nodes.map(n => [n.id, n]));
+  const modOf = new Map(lnet.nodes.filter(n => n.mod !== undefined).map(n => [n.id, n.mod]));
+  const M = machineInfo(T);
+  const inEdge = new Map(lnet.edges.map(e => [`${e.to[0]}:${e.to[1]}`, e]));
+  const passIn = (type, outCh) => {
+    const pass = M.get(type)?.pass || {};
+    for (const [i, o] of Object.entries(pass)) if (o === outCh) return Number(i);
+    return undefined;
+  };
+  const isFork = (n) => n.label === "fork";
+  const memo = new Map();
+  // The module a value comes from: its maker's, through forks and
+  // pass-throughs (a loop of pass-throughs stops where it started).
+  const madeBy = (id, ch, seen = new Set()) => {
+    const k = `${id}:${ch}`;
+    if (memo.has(k)) return memo.get(k);
+    const n = byIdL.get(id);
     let m;
-    if (node !== undefined) m = modOf.get(node);
-    else if (constFor) m = modOf.get(constFor[0]);
-    else if (edge && modOf.get(edge.from[0]) !== undefined && modOf.get(edge.from[0]) === modOf.get(edge.to[0])) m = modOf.get(edge.from[0]);
+    if (!n || n.type === "input" || n.type === "seed") m = undefined;
+    else if (seen.has(k)) m = modOf.get(id);
+    else {
+      seen.add(k);
+      const inCh = isFork(n) ? 0 : passIn(n.type, ch);
+      const e = inCh !== undefined ? inEdge.get(`${id}:${inCh}`) : null;
+      const src = e && byIdL.get(e.from[0]);
+      // A program input made it in no module; a seed's token, and a
+      // constant, were put there for this machine.
+      m = !e ? modOf.get(id) : src.type === "input" ? undefined : src.type === "seed" ? modOf.get(id) : madeBy(e.from[0], e.from[1], seen);
+    }
+    memo.set(k, m);
+    return m;
+  };
+  const machineMod = (id) => (isFork(byIdL.get(id) || {}) ? madeBy(id, 0) : modOf.get(id));
+  const ref = (m) => (m === undefined ? undefined : { name: layerName(lnet.modules[m].type), colour: layerColour(lnet.modules[m].type) });
+  const entries = lay.entries.map(({ node, constFor, edge, macroMod, ...e }) => {
+    let m;
+    if (node !== undefined) m = machineMod(node);
+    else if (constFor) m = machineMod(constFor[0]);
+    else if (macroMod !== undefined) m = macroMod;
+    else if (edge) m = byIdL.get(edge.from[0])?.type === "seed" ? machineMod(edge.to[0]) : madeBy(edge.from[0], edge.from[1]);
     const layerRef = opts.layers === false ? undefined : ref(m);
     return layerRef ? { ...e, layerRef } : e;
   });

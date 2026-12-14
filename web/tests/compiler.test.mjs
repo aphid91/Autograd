@@ -888,3 +888,34 @@ test("a copy fork keeps its input's type", async () => {
   const out = [...live].map(id => L.nodes[id]).find(n => n.type === "output");
   assert.equal(ty.get(`${out.ins[0].w.n}:${out.ins[0].w.ch}`), "int");
 });
+
+test("runs take the layer of what made their value", async () => {
+  const { machineInfo } = await import("../compiler/lower.js");
+  const M = machineInfo(T);
+  for (const src of [CORPUS.gcd, CORPUS.collatz, CORPUS.builtins]) {
+    for (const blocks of [false, true]) {
+      const out = compile(T, src, { blocks, cache: new Map() });
+      const net = out.lay.net || out.net, by = new Map(net.nodes.map(n => [n.id, n]));
+      const layerOf = (id) => (by.get(id)?.mod !== undefined ? net.modules[by.get(id).mod].type : undefined);
+      let checked = 0;
+      out.lay.entries.forEach((e, i) => {
+        if (!e.edge) return;
+        const s = by.get(e.edge.from[0]);
+        const passes = Object.values(M.get(s.type)?.pass || {}).includes(e.edge.from[1]);
+        // A computed output (not a copy, not a pass-through): its maker's layer.
+        if (s.label === "fork" || passes || s.type === "input" || s.type === "seed") return;
+        assert.equal(out.stamp.entries[i].layerRef?.name, layerOf(s.id), `${src.slice(0, 30)}: a run out of ${s.type} #${s.id}`);
+        checked++;
+      });
+      assert.ok(checked > 10, "runs checked");
+      // A fork sits on the layer of the value it copies, and so do its runs.
+      out.lay.entries.forEach((e, i) => {
+        if (e.node === undefined || by.get(e.node).label !== "fork") return;
+        const feed = net.edges.find(q => q.to[0] === e.node && q.to[1] === 0);
+        const f = by.get(feed.from[0]);
+        if (f.label === "fork" || Object.values(M.get(f.type)?.pass || {}).includes(feed.from[1]) || f.type === "input") return;
+        assert.equal(out.stamp.entries[i].layerRef?.name, layerOf(f.id), "a fork copies its maker's layer");
+      });
+    }
+  }
+});

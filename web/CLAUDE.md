@@ -4124,11 +4124,22 @@ lists the instances left with two machines or more (`net.modules`); a copy
 fork made between two members of one joins it. The census counts
 **subunits**: each module once, each machine outside one once.
 
-**On the board each module type is a layer named after it.** `compile()`
-tags a machine (and its docked constants) with its module's `layerRef`,
-and a belt when both its ends are in the same instance; a paste's
-`resolveLayers()` then merges into a layer of that name or makes one --
-the stamp machinery the app already had, nothing new in it.
+**On the board each module type is a layer named after it.**
+`compile()` tags a machine (and its docked constants) with its module's
+`layerRef`, and a **run with the layer of what made its value**: the
+machine whose output it leaves -- except that a pass-through output and a
+copy fork carry a value they did not make, so those look further upstream
+to its maker (and a fork takes that layer itself). So a module is one
+layer, the runs between its machines included, and its outgoing runs keep
+its layer through any copying until they reach a machine that computes
+something. Tracing stops at a program input (no layer: no module made it),
+at a seed or a constant (the machine's own: the token was put there for
+it), and round a loop of pass-throughs at the machine it started from. A
+block's own belts take its module's layer. A paste's `resolveLayers()`
+then merges into a layer of that name or makes one -- the stamp machinery
+the app already had, nothing new in it. The first version only tagged a
+belt whose two ends were in the same instance, which left most runs on
+whatever layer was current.
 
 **The systematic search** (`search.js`) enumerates every circuit of one or
 two *pure* machines (Shear, Mac, Max, Floor, Reciprocal, Swap: they fire on

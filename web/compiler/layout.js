@@ -535,7 +535,7 @@ function layoutOnce(T, net0, scale, opts) {
       const base = { type: e.type, x: e.x, y: e.y, dir: e.dir, flip: e.flip, emit: e.emit ?? null };
       if (e.m !== undefined) ents.push({ ...base, node: inst.members[e.m] });
       else if (e.dockFor) ents.push({ ...base, type: "source", node: inst.members[e.dockFor[0]], forCh: e.dockFor[1], dock: inst.members[e.dockFor[0]] });
-      else ents.push({ ...base, macro: true, seed: e.seed ?? null, exit: !!e.exit, partner: e.partner ?? null });
+      else ents.push({ ...base, macro: true, mod: inst.mod, seed: e.seed ?? null, exit: !!e.exit, partner: e.partner ?? null });
       if (e.type === "belt" || e.type === "under") cells.add(k2(e.x, e.y));
       else {
         const o = M.get(e.type).td.orient[`${e.dir}${e.flip ? 1 : 0}`];
@@ -1148,7 +1148,7 @@ function layoutOnce(T, net0, scale, opts) {
     for (const e of b.ents) {
       if (e.macro) {
         // A macro's own belt or tunnel end; partners index its ents.
-        entries.push({ type: e.type, dx: p.x + e.x, dy: p.y + e.y, dir: e.dir, flip: false, exit: e.exit, partner: e.partner === null ? null : base + e.partner, emit: null, seed: e.seed });
+        entries.push({ type: e.type, dx: p.x + e.x, dy: p.y + e.y, dir: e.dir, flip: false, exit: e.exit, partner: e.partner === null ? null : base + e.partner, emit: null, seed: e.seed, macroMod: e.mod });
         if (e.type === "under" && e.exit) macroTunnels.push([entries[base + e.partner], entries[entries.length - 1]]);
         continue;
       }
