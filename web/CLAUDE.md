@@ -4550,9 +4550,37 @@ tight module can leave a pin in a pocket two runs must share). Requiring
 every pin on the module's edge (`opts.pinsOnEdge`) fixes that and costs
 everything: 47 of the 62 signatures then had no legal layout and the gain
 vanished (28,427). So it is off, and `compile()` keeps the best layout that
-routes -- a block layout that does not is simply not chosen. Still open:
-seeds of more than one on a run (`in turn`'s rings) are unsupported, and a
+routes -- a block layout that does not is simply not chosen. Still open: a
 stub could be the pin itself when the pin is on the box's edge.
+
+**Runs holding several seeds** (`in turn`'s rings: a Merge's control output
+looped back into its own control, holding 2-4 tokens) took two fixes, and
+until both landed dense found no layout for them at all:
+
+- **The router counts cells.** A run with n seeds needs n belts, so its
+  state is (cell, heading, cells so far), capped one past n (`NL`, 5: four
+  seeds at most); without the count, a longer path through a cell already
+  reached more cheaply is never found. The seeds sit on the run's first n
+  cells, which must be belts, so a tunnel may start only past them.
+- **A pin may be reached by a tunnel.** A ring from a Merge's east face back
+  to its west face goes round the north side (walling in its lane inputs)
+  or the south (its output), so some pin is always enclosed. The program's
+  router reaches it by tunnelling under the ring, as it can under any
+  block's belts, so both pin checks -- dense's, and `macroBlock()`'s
+  refusal in layout.js -- count a cell as reachable across a jump of 2..5
+  to a free exit, followed by a free cell or by the pin itself. Fixing only
+  the router left the pin walled in on every layout. In dense a pin reached
+  only that way is **charged** `TUNNEL_PIN` (10, about the tunnel's cost to
+  the program's router), not counted free: free, such layouts won modules
+  in isolation and cost the programs that used them (+3.6% over the
+  corpus at one seed).
+
+Measured over the corpus with blocks on, three layout seeds each: 25,203
+before, 24,870 after (-1.3%, inside the seeds' own ±900 spread), LVS clean.
+So neutral overall. `in turn` now gets dense blocks (51.5 and 52.5), but
+Reverse fours laid out with them scores 236.5 against the plain layout's
+178, so `compile()` keeps the plain one there.
+
 
 `lower()`'s **`opts.orderSeed`** breaks ties in the topological order at
 random. Every topological order keeps copy chains acyclic, and which one

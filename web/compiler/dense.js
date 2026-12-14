@@ -28,7 +28,10 @@ import { blockVariants } from "./layout.js";
 // Bumped whenever a change here can change what it lays out: cached module
 // layouts (compile.js, opts.cache) are keyed by it, so they are recomputed
 // once after a change and never otherwise.
-export const DENSE_VERSION = 1;
+export const DENSE_VERSION = 3;
+// What a pin reachable only by a tunnel costs a module's score: about what
+// the tunnel costs the program's router (its belts plus 6).
+const TUNNEL_PIN = 10;
 
 const DX = [1, 0, -1, 0], DY = [0, 1, 0, -1];
 const opp = (d) => (d + 2) % 4;
@@ -83,7 +86,11 @@ export function denseLayout(T, net, opts = {}) {
   const portAt = new Int32Array(G * G * 4), portG = new Uint32Array(G * G * 4);  // (block << 8 | port) + 1
   let gen = 0;
   // The router's arrays, stamped per search.
-  const RS = G * G * 5;
+  // A run holding several seeds must be at least that many belts: the state
+  // counts cells so far, up to one past the seeds, or a longer path through
+  // a cell already reached more cheaply is never found. Four seeds at most.
+  const NL = 5;
+  const RS = G * G * 5 * NL;
   const rDist = new Float64Array(RS), rG = new Uint32Array(RS), rPrev = new Int32Array(RS), rJump = new Int8Array(RS), rSteps = new Int16Array(RS);
   let rgen = 0;
   const hk = [], hv = [];
@@ -151,7 +158,7 @@ export function denseLayout(T, net, opts = {}) {
     }
     todo.sort((p, q) => md(p) - md(q));
     const spans = [], paths = new Map();
-    let fail = 0, len = 0, bx0 = x0, by0 = y0, bx1 = x1, by1 = y1;
+    let fail = 0, tunnelPins = 0, len = 0, bx0 = x0, by0 = y0, bx1 = x1, by1 = y1;
     for (const t of todo) {
       const path = route(t, box, spans);
       if (!path) { fail++; continue; }
@@ -169,17 +176,40 @@ export function denseLayout(T, net, opts = {}) {
       for (const [k, p] of pinOut) if (byId.get(E[k].to[0]).type === "output") ioPins.push({ k, p, io: "out" });
       const wall = (x, y) => { const c = ID(x, y); return occG[c] === gen || usedG[c] === gen || resG[c] === gen; };
       const lx = bx0 - 1, ly = by0 - 1, hx = bx1 + 1, hy = by1 + 1;
-      const seen = new Uint8Array(G * G), q = [];
-      for (let x = lx; x <= hx; x++) for (const y of [ly, hy]) { seen[ID(x, y)] = 1; q.push(x, y); }
-      for (let y = ly; y <= hy; y++) for (const x of [lx, hx]) { seen[ID(x, y)] = 1; q.push(x, y); }
-      while (q.length) {
-        const y = q.pop(), x = q.pop();
-        for (let d = 0; d < 4; d++) {
-          const nx = x + DX[d], ny = y + DY[d];
-          if (nx < lx || ny < ly || nx > hx || ny > hy || seen[ID(nx, ny)] || wall(nx, ny)) continue;
-          seen[ID(nx, ny)] = 1; q.push(nx, ny);
+      const pinAt = new Set(ioPins.map(({ p }) => ID(p.x, p.y)));
+      // Over the surface; with `tunnels`, also under a wall as the program's
+      // router can: a jump of 2..5 to a free exit, then a free cell or the
+      // pin itself. A seeded ring round a machine (a Merge's control looped
+      // back on itself) walls in some of its pins, and a run reaches them
+      // only that way -- but it costs the program a tunnel, so a pin reached
+      // only so is charged TUNNEL_PIN rather than counted as free. Charged,
+      // not refused: refusing left `in turn` with no layout at all, and
+      // free let tunnel-only pins win modules they should not (+3% over
+      // the corpus).
+      const flood = (tunnels) => {
+        const seen = new Uint8Array(G * G), q = [];
+        for (let x = lx; x <= hx; x++) for (const y of [ly, hy]) { seen[ID(x, y)] = 1; q.push(x, y); }
+        for (let y = ly; y <= hy; y++) for (const x of [lx, hx]) { seen[ID(x, y)] = 1; q.push(x, y); }
+        while (q.length) {
+          const y = q.pop(), x = q.pop();
+          for (let d = 0; d < 4; d++) {
+            const nx = x + DX[d], ny = y + DY[d];
+            if (nx < lx || ny < ly || nx > hx || ny > hy || seen[ID(nx, ny)] || wall(nx, ny)) continue;
+            seen[ID(nx, ny)] = 1; q.push(nx, ny);
+          }
+          if (tunnels) for (let d = 0; d < 4; d++) for (let j = 2; j <= 5; j++) {
+            const ex = x + DX[d] * j, ey = y + DY[d] * j, ax = ex + DX[d], ay = ey + DY[d];
+            if (ax < lx || ay < ly || ax > hx || ay > hy) break;
+            if (wall(ex, ey) || seen[ID(ax, ay)]) continue;
+            if (wall(ax, ay)) { if (pinAt.has(ID(ax, ay))) seen[ID(ax, ay)] = 1; continue; }   // the exit feeds the pin
+            seen[ID(ax, ay)] = 1; q.push(ax, ay);
+          }
         }
-      }
+        return seen;
+      };
+      const reached = (seen, p) => !!seen[ID(p.x, p.y)] || [0, 1, 2, 3].some(d => seen[ID(p.x + DX[d], p.y + DY[d])]);
+      const surface = flood(false);
+      let under = null;
       // On its box's edge too, with opts.pinsOnEdge: reachable is not quite
       // enough once the module is a block among others -- two pins in one
       // pocket must share a cell to be reached, and one program would not
@@ -189,13 +219,13 @@ export function denseLayout(T, net, opts = {}) {
       // and a block layout that does not is simply not chosen.
       const edge = !!opts.pinsOnEdge;
       for (const { p } of ioPins) {
-        let ok = false;
-        for (let d = 0; d < 4; d++) if (seen[ID(p.x + DX[d], p.y + DY[d])]) ok = true;
-        if (edge && !(p.x === bx0 || p.x === bx1 || p.y === by0 || p.y === by1)) ok = false;
-        if (!ok) fail++;
+        if (edge && !(p.x === bx0 || p.x === bx1 || p.y === by0 || p.y === by1)) { fail++; continue; }
+        if (reached(surface, p)) continue;
+        if (!under) under = flood(true);
+        if (reached(under, p)) tunnelPins++; else fail++;
       }
     }
-    const score = len + cellW * (bx1 - bx0 + 1) * (by1 - by0 + 1) + 60 * fail;
+    const score = len + cellW * (bx1 - bx0 + 1) * (by1 - by0 + 1) + 60 * fail + TUNNEL_PIN * tunnelPins;
     if (!keep) return score;
     return { score, fail, direct, paths, ioPins, box: [bx0, by0, bx1, by1] };
   }
@@ -217,7 +247,15 @@ export function denseLayout(T, net, opts = {}) {
     hk.length = 0; hv.length = 0;
     const D = (k) => (rG[k] === rgen ? rDist[k] : Infinity);
     const setD = (k, v, p, j, n) => { rG[k] = rgen; rDist[k] = v; rPrev[k] = p; rJump[k] = j; rSteps[k] = n; };
-    const st = (x, y, a) => ((y - ly) * W + (x - lx)) * 5 + a;
+    if (t.need > NL - 1) return null;
+    // Levels: cells so far, capped one past the seeds. The seeds sit on the
+    // first `need` cells, which must be belts, so a tunnel may start only
+    // past them -- its entrance is the cell it leaves from. Without that,
+    // a seeded ring round a machine walls in the pins inside it (a Merge's
+    // control looped back on itself encloses either its lanes or its output).
+    const cap = t.need > 1 ? t.need + 1 : 1;
+    const st = (x, y, a, l = 1) => ((((y - ly) * W + (x - lx)) * 5 + a) * NL) + (l - 1);
+    const dec = (k) => { const l = k % NL + 1, r = (k - (l - 1)) / NL, a = r % 5, cidx = (r - a) / 5; return [lx + cidx % W, ly + Math.floor(cidx / W), a, l]; };
     // A*: the distance to the target, or to the ring for an output to outside.
     const hh = t.b ? (x, y) => Math.abs(x - t.b.x) + Math.abs(y - t.b.y)
       : (x, y) => Math.max(0, Math.min(x - (box.x0 - 1), box.x1 + 1 - x, y - (box.y0 - 1), box.y1 + 1 - y));
@@ -228,11 +266,11 @@ export function denseLayout(T, net, opts = {}) {
     let goal = -1;
     while (hk.length) {
       const kk = hk[0];
-      const k = pop(), a = k % 5, cidx = (k - a) / 5, x = lx + cidx % W, y = ly + Math.floor(cidx / W), c = rDist[k];
+      const k = pop(), [x, y, a, l] = dec(k), c = rDist[k];
       if (kk > c + hh(x, y) + 1e-9) continue;      // a stale heap entry
       if (t.b ? x === t.b.x && y === t.b.y : onRing(x, y) && (t.a || a !== 4)) {
         const face = t.b ? t.b.face : outward(x, y);
-        if (rSteps[k] >= t.need && (a === 4 || a !== opp(face))) { goal = k; break; }
+        if (l >= t.need && (a === 4 || a !== opp(face))) { goal = k; break; }
         if (t.b) continue;
       }
       for (let d = 0; d < 4; d++) {
@@ -241,10 +279,10 @@ export function denseLayout(T, net, opts = {}) {
         const turn = a !== 4 && d !== a ? 0.1 : 0;
         const nx = x + DX[d], ny = y + DY[d];
         if (free(nx, ny)) {
-          const nk = st(nx, ny, d), nc = c + 1 + turn;
-          if (nc < D(nk)) { setD(nk, nc, k, 0, rSteps[k] + 1); push(nc + hh(nx, ny), nk); }
+          const nk = st(nx, ny, d, Math.min(cap, l + 1)), nc = c + 1 + turn;
+          if (nc < D(nk)) { setD(nk, nc, k, 0, 0); push(nc + hh(nx, ny), nk); }
         }
-        if (t.need > 1 || a === 4) continue;
+        if (a === 4 || (t.need > 1 && l <= t.need)) continue;
         for (let j = 2; j <= 5; j++) {
           const ex = x + DX[d] * j, ey = y + DY[d] * j, ax = ex + DX[d], ay = ey + DY[d];
           if (!free(ax, ay)) { if (ax < lx || ay < ly || ax >= lx + W || ay >= ly + H) break; continue; }
@@ -253,7 +291,7 @@ export function denseLayout(T, net, opts = {}) {
           let clash = false;
           for (const [sd, sl, slo, shi] of spans) if (sd === d && sl === line && !(shi < lo || hi < slo)) { clash = true; break; }
           if (clash) continue;
-          const nk = st(ax, ay, d), nc = c + j + 1 + 6;            // a tunnel costs more than its belts
+          const nk = st(ax, ay, d, cap), nc = c + j + 1 + 6;            // a tunnel costs more than its belts
           if (nc < D(nk)) { setD(nk, nc, k, j, 1); push(nc + hh(ax, ay), nk); }
         }
       }
@@ -262,13 +300,13 @@ export function denseLayout(T, net, opts = {}) {
     const chain = [];
     for (let k = goal; k >= 0; k = rPrev[k]) chain.push(k);
     chain.reverse();
-    const xy = (k) => { const cidx = (k - k % 5) / 5; return [lx + cidx % W, ly + Math.floor(cidx / W)]; };
+    const xy = (k) => dec(k).slice(0, 2);
     const out = [];
     for (let i = 0; i < chain.length; i++) {
       const [x, y] = xy(chain[i]);
       const nk = chain[i + 1];
       if (nk === undefined) { out.push({ x, y, kind: "belt", dir: t.b ? t.b.face : outward(x, y) }); break; }
-      const d = nk % 5, j = rJump[nk];
+      const d = dec(nk)[2], j = rJump[nk];
       const side = i === 0 && !t.a ? { side: outward(x, y) } : {};
       if (!j) out.push({ x, y, kind: "belt", dir: d, ...side });
       else {

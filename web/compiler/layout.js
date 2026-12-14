@@ -593,8 +593,17 @@ function layoutOnce(T, net0, scale, opts) {
         if (nx < x0 || ny < y0 || nx > x1 || ny > y1 || seen.has(kk) || wall(nx, ny)) continue;
         seen.add(kk); q.push([nx, ny]);
       }
+      // Or by a tunnel under a wall (2..5, a free exit and a free cell
+      // after it), as the router can: a seeded ring walls in some pins.
+      for (const [dx, dy] of STEP) for (let j = 2; j <= 5; j++) {
+        const ex = x + dx * j, ey = y + dy * j, ax = ex + dx, ay = ey + dy, ka = k2(ax, ay);
+        if (ax < x0 - 1 || ay < y0 - 1 || ax > x1 + 1 || ay > y1 + 1) break;
+        if (wall(ex, ey) || seen.has(ka)) continue;
+        if (wall(ax, ay)) { if (pinCells.has(ka)) seen.add(ka); continue; }   // the exit feeds the pin
+        seen.add(ka); q.push([ax, ay]);
+      }
     }
-    for (const k of pinCells) { const [x, y] = k.split(",").map(Number); if (!STEP.some(([dx, dy]) => seen.has(k2(x + dx, y + dy)))) return null; }
+    for (const k of pinCells) { const [x, y] = k.split(",").map(Number); if (!seen.has(k) && !STEP.some(([dx, dy]) => seen.has(k2(x + dx, y + dy)))) return null; }
     const xy = (k) => k.split(",").map(Number).map((v, i) => v - (i ? y0 : x0));
     const sh = (o) => ({ ...o, x: o.x - x0, y: o.y - y0 });
     const pm = new Map([...pinMap].map(([k, v]) => [k, sh(v)]));
