@@ -9,10 +9,14 @@
 //
 // DOMAINS: the contracts of domain.js.
 
+// orders: copy orders tried (lower()'s orderSeed); dense: dense.js's
+// restarts for a whole program under the editor's dense threshold (0: not
+// tried). Module blocks are cached, so they cost their time once: p80 is a
+// program's first compile (an empty cache), p80warm a compile after it.
 export const EFFORTS = [
-  { key: "fast", label: "Fast", tries: 1, p80: 902 },
-  { key: "thorough", label: "Thorough", tries: 4, p80: 4133 },
-  { key: "deep", label: "Deep", tries: 12, p80: 10476 },
+  { key: "fast", label: "Fast", tries: 1, orders: 4, dense: 0, p80: 4185, p80warm: 3093 },
+  { key: "thorough", label: "Thorough", tries: 4, orders: 16, dense: 3, p80: 14770, p80warm: 12298 },
+  { key: "deep", label: "Deep", tries: 12, orders: 32, dense: 8, p80: 40589, p80warm: 35982 },
 ];
 
 export const DOMAINS = [

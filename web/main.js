@@ -5133,6 +5133,8 @@ async function init() {
     onSelectCommand: (c) => selectCommand(c),
     // Tapping the stamp being pasted puts it away; any other starts pasting it.
     onPasteStamp: (id) => { if (shell.state.pasteStamp === id) exitPaste(); else enterPaste(id); },
+    // A stamp made a module (compiler/modsheet.js): loaded on first use.
+    onMakeModule: (st) => import("./compiler/modsheet.js").then(m => m.openModuleMaker(T, st.stamp, st.name)),
     // ctrl+R: tick 0, every item gone, seeds back on; the factory stays.
     // With a live bake, back to the bake's own tick-0 state, so playing
     // replays exactly what was baked.

@@ -3954,6 +3954,7 @@ source --parse.js--> AST --lower.js--> netlist --layout.js--> stamp
 | `onboard.js` | the stamp on a real `Board` + `Sim`: `lvs()` and `runOnBoard()` |
 | `compile.js` | the front door: source -> `{ net, lay, stamp, pins, census }`, each module type's entries tagged with its layer; `opts.domain` |
 | `dense.js` | the small-net placer: no gap, hand-offs by adjacency, every candidate routed (an experiment) |
+| `modlib.js`, `modsheet.js` | functional modules: matching by function, a module from a stamp, mining the corpus; the stamp menu's sheet |
 | `library.js` | the module library: signatures, a module laid out alone, macros' entries, the board round trip (`entryStamp`, `captureEntry`), export/import |
 | `domain.js` | the integer and boolean modes: wire types, how each wire is read, the rewrite they allow, `lowerIn()` |
 | `modules.js` | the module library: the idioms' descriptions, layer names and colours, the weighted cost, the search-driven rewrite |
@@ -4408,11 +4409,18 @@ into effort.js by hand when the layout changes. They are Node on one core
 of the measuring machine; a phone takes longer. Measured over the 29
 programs:
 
-| effort | tries | p50 | p80 | slowest |
-|---|---|---|---|---|
-| Fast | 1 | 0.2 s | 0.9 s | 3.6 s |
-| Thorough | 4 | 0.8 s | 4.1 s | 16.6 s |
-| Deep | 12 | 2.5 s | 10.5 s | 51 s |
+Measured over the 29 programs as the editor compiles (blocks on, dense up
+to 8 machines), first with an empty cache and then again:
+
+| effort | first: p50 / p80 / slowest | again: p50 / p80 / slowest | score |
+|---|---|---|---|
+| Fast | 1.0 / 4.2 / 15 s | 0.4 / 3.1 / 11 s | 24,805 (-12%) |
+| Thorough | 5.8 / 14.8 / 35 s | 1.6 / 12.3 / 33 s | 23,392 (-17%) |
+| Deep | 11.1 / 40.6 / 121 s | 5.2 / 36.0 / 116 s | 22,569 (-20%) |
+
+The score is against the plain layout's 28,173 (the earlier pipeline, 2
+seeds). A compile now lays out twice (plain and as blocks), which is why a
+warm compile is not instant; the cache saves the compaction, not those.
 
 Compiling runs on a **Web Worker** ([compiler/ccworker.js](compiler/ccworker.js))
 so a Deep compile does not freeze the editor: the Compile button shows
@@ -4496,7 +4504,7 @@ and a missing label are refused; export/import round-trips; every program
 compiles with modules as blocks and passes LVS. Checked in Chromium: Edit
 on board, place, box-select, Save selection saved the layout.
 
-### Small nets: the dense placer (an experiment, not wired in)
+### Small nets: the dense placer
 
 Add and multiply came out 9×9 with 22 belts at any effort, where a hand
 layout needs almost none. Not an annealer bug: the main placer's model
@@ -4527,11 +4535,13 @@ Measured, LVS clean throughout:
 With dense blocks the sorting network is -25%, the 4-bit adder -34%, the
 4-bit compare -26%; a few loop-heavy programs are worse (Newton +16%,
 Mandelbrot +9%). Find and replace **failed to route** with dense blocks (a
-tight module can leave a pin in a pocket two runs must share); it was
-counted at its flat score. Before wiring this in: a pin must have its own
-way out (or the layout falls back to flat for that module), seeds of more
-than one on a run (`in turn`'s rings) are unsupported, and a stub could be
-the pin itself when the pin is on the box's edge.
+tight module can leave a pin in a pocket two runs must share). Requiring
+every pin on the module's edge (`opts.pinsOnEdge`) fixes that and costs
+everything: 47 of the 62 signatures then had no legal layout and the gain
+vanished (28,427). So it is off, and `compile()` keeps the best layout that
+routes -- a block layout that does not is simply not chosen. Still open:
+seeds of more than one on a run (`in turn`'s rings) are unsupported, and a
+stub could be the pin itself when the pin is on the box's edge.
 
 `lower()`'s **`opts.orderSeed`** breaks ties in the topological order at
 random. Every topological order keeps copy chains acyclic, and which one
@@ -4540,7 +4550,115 @@ orders saved 38 machines over the corpus (-3.5%, forks 175 -> 137; Add and
 multiply loses its fork, since its uses can chain through the Mac). The
 token simulator agrees on every order tried; one order of Sum to n defeats
 the main layout at every spacing ("routing did not converge"), so a choice
-must fall back past an order that does not lay out. Not on by default.
+must fall back past an order that does not lay out -- which `compile()`
+does (below).
+
+### What compile() tries, and keeps
+
+`compile()` now tries several things and keeps the one with the best
+`layoutScore()`:
+
+- **Copy orders** (`opts.orders`): the program lowered with that many
+  topological orders (`orderSeed`), fewest machines first; an order whose
+  netlist will not lay out falls back to the next.
+- **The plain layout**, always.
+- **Dense, for a small program** (`opts.denseMax` machines or fewer, with
+  `opts.denseRestarts`).
+- **Modules as blocks** (`opts.blocks`): each module instance a block --
+  the player's layout of its signature, a functional module's own layout
+  where the instance is wired exactly as the module, else one compacted by
+  `dense.js` (modules of up to `denseModuleMax`, 6, machines; bigger ones by
+  the main placer). Only the two tightest spacings are tried: the plain
+  layout is in hand if they do not route.
+
+**Computed at most once.** `opts.cache` (a Map; the browser keeps it,
+`store.js` `getCache`/`putCacheAdds`, newest 600) holds every compacted
+module, keyed by signature, area weight and `DENSE_VERSION`, and every dense
+small program, keyed by `netKey()` (a hash of the netlist) and the
+settings. A change to any of them is a new key, so nothing stale is ever
+read and nothing is computed twice. Bump `DENSE_VERSION` whenever dense.js
+can lay something out differently. `compile()` returns what it added
+(`cacheAdds`), since the worker has no storage of its own.
+
+**The dials**, on the editor's bar under Values and Effort: *dense up to N
+machines* (0 to 16, default 8) and *modules as blocks* (on). Effort sets the
+rest (`effort.js`): Fast tries 1 layout, 4 orders, no dense program;
+Thorough 4, 16, dense with 3 restarts; Deep 12, 32, 8.
+
+### Functional modules
+
+[compiler/modlib.js](compiler/modlib.js). A module is a small circuit with
+named inputs and outputs, and it goes **wherever a piece of a program
+computes the same thing** -- not only where a piece is built the same way.
+Every machine in it must fire on every input and emit on every output
+(Shear, Mac, Max, Floor, 1/x, Swap), so swapping it in changes values,
+never when tokens flow.
+
+- **Matching** (`moduleRewriter()`, a lowering rewrite): connected sets of
+  pure machines (neighbours through a wire or through reading the same one
+  -- a compare-exchange's max shares only its inputs with its min) from the
+  module's size up to four more; those with as many inputs as the module and
+  every result one of its outputs are fingerprinted for every assignment of
+  inputs, on test vectors that include values made from either side's
+  constants, and confirmed on a larger set. Never more machines than the
+  piece, counting the copies a module needs when it reads an input more
+  often than the piece did.
+- **Under a contract it matches as the contract reads values.** In float
+  mode "the same" is bit for bit, which is strict: a Swap-based min differs
+  from `-max(-a, -b)` only on ±0 ties, and never matches. With Integers or
+  Booleans, a piece whose inputs are all integer or 0/1 typed is tested on
+  those domains and each result compared by its observation (`domain.js`),
+  so it does. The rewrite runs inside `lowerIn()`, before the contract's
+  own, under the same token-simulator safety net.
+- **The payoff, measured:** a compare-exchange made from a stamp (a fork, a
+  subtract, one Swap) under Integers takes the sorting network from 95
+  machines to **57**, score 2,701 to **1,375 (-49%)**, all 19 comparators
+  replaced, right on the board, on a layer of the module's name.
+- **A node the pass made is never matched again**: two modules computing
+  the same thing would otherwise trade a piece back and forth for ever
+  (the first version hit its round limit doing exactly that).
+- **A fork keeps its input's type** (`domain.js` `types()`): `Max(x,
+  lowest)` read as `real` from its constant, so every value after the first
+  copy left the integer contract and only 5 of 19 comparators matched.
+
+**Copies may chain through a module's machines**, which changes an
+instance's internal wiring from the module's own. Forbidding it cost one
+fork per comparator (57 machines became 76), so it is allowed, and an
+instance wired otherwise than its module is laid out by signature like any
+other; the module's own layout serves the instances that match it.
+
+**From a stamp** (`openPorts()`, `moduleFromStamp()`; the sheet is
+[compiler/modsheet.js](compiler/modsheet.js), from the stamp menu's **Make
+module...**): the sheet draws the stamp with every open port numbered -- a
+machine port with nothing on it, or a belt run with a loose end (a compiled
+program's stubs: a run fed by nothing into a machine is an input, one out of
+a machine ending at an empty cell an output; the first version saw only
+bare machine ports and found no inputs on a compiled stamp at all) -- and
+asks for a name per input, which
+outputs to keep (a pass-through is unticked by default; the others are
+discarded, as a dangling output is) and the module's name. The netlist is
+read off the board's own simulation of the stamp with a belt on every kept
+port; constants are Sources docked against their port; the layout is the
+stamp itself, pins named by the member port they serve (`i@m.ch`), so an
+instance leaving an output unused still finds the rest. Refused, with a
+reason: a machine that does not always fire, a seeded belt, a constant
+reached by belt, an open input left unnamed, a belt that goes nowhere, an
+input fed twice or not at all.
+
+**Mined** (`mine()`, the Modules view's *Find modules in the corpus*):
+every connected piece of 2 to 5 pure machines with 1 to 3 inputs and 1 to 2
+results, across the examples, the benchmark and the saved programs, grouped
+by what it computes (results' fingerprints, inputs in the order giving the
+smallest key); each group's smallest circuit, ranked by uses times size.
+Named by its machines (`mac·max·mac (2→1)`) until renamed; **Add** puts it
+in the library, laid out (dense, cached) on first use. On today's corpus
+the top of the list is fragments of the compiler's own `min` and `abs`:
+mining works on the value graph, so that is what recurs.
+
+The library holds both kinds -- signature layouts, and modules under
+`module:<name>` -- and exports and imports them together. The Modules view
+lists your modules (Rename, Edit on board where there is a layout, Remove)
+and the mined candidates.
 
 ### Checking it
 

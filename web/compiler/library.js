@@ -154,6 +154,8 @@ export function exportLibrary(lib) { return JSON.stringify({ version: 1, entries
 export function importLibrary(text, lib = new Map()) {
   const j = JSON.parse(text, dec);
   for (const e of j.entries || []) {
+    // A functional module (modlib.js), by name; or a signature's layout.
+    if (e?.kind === "module") { if (typeof e.name === "string" && e.net && Array.isArray(e.inputs) && Array.isArray(e.outputs)) lib.set(`module:${e.name}`, e); continue; }
     if (!e || typeof e.sig !== "string" || !Array.isArray(e.ents) || !Array.isArray(e.pins)) continue;
     lib.set(e.sig, e);
   }

@@ -27,7 +27,7 @@ function run({ id, source, opts }) {
       o.lower = { rewrite: rewriter(TABLE, opts.weights) };
     }
     const out = compile(T, source, o);
-    self.postMessage({ id, ok: { stamp: out.stamp, census: out.census, w: out.lay.w, h: out.lay.h, ms: performance.now() - t0 } });
+    self.postMessage({ id, ok: { stamp: out.stamp, census: out.census, w: out.lay.w, h: out.lay.h, ms: performance.now() - t0, cacheAdds: out.cacheAdds } });
   } catch (e) {
     const ce = e instanceof CompileError;
     self.postMessage({ id, error: { msg: ce ? e.msg : String(e.message || e), line: ce ? e.line : 0, col: ce ? e.col : 0, compile: ce } });

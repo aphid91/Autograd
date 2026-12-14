@@ -73,3 +73,22 @@ export function putLibrary(lib) {
     throw new Error(`The browser refused to save the module library (${e.name || "storage error"}).`);
   }
 }
+
+// The compiler's cache (compile.js opts.cache): layouts computed once --
+// dense-compacted modules, small programs -- keyed by what they depend on,
+// so a change to any of it is a new key. Newest last; past CACHE_MAX the
+// oldest go. Plain JSON with -0 and NaN spelled out, as the library's.
+const CACHE_KEY = "gates.web.cc.cache.v1", CACHE_MAX = 600;
+const SPECIAL = { "-0": -0, NaN: NaN, Infinity: Infinity, "-Infinity": -Infinity };
+const encV = (k, v) => (typeof v === "number" && (Object.is(v, -0) || !Number.isFinite(v)) ? String(Object.is(v, -0) ? "-0" : v) : v);
+const decV = (k, v) => (typeof v === "string" && k !== "sig" && k !== "type" && k !== "port" && k !== "0" && v in SPECIAL ? SPECIAL[v] : v);
+export function getCache() {
+  try { return new Map(JSON.parse(localStorage.getItem(CACHE_KEY) || "[]", decV)); } catch { return new Map(); }
+}
+export function putCacheAdds(adds) {
+  if (!adds?.length) return;
+  const m = getCache();
+  for (const [k, v] of adds) { m.delete(k); m.set(k, v); }
+  const all = [...m].slice(-CACHE_MAX);
+  try { localStorage.setItem(CACHE_KEY, JSON.stringify(all, encV)); } catch { /* a cache: losing it costs time, not work */ }
+}

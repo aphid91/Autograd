@@ -1334,6 +1334,8 @@ export class Shell {
     name.onkeydown = (e) => { if (e.key === "Enter") rename(); if (e.key === "Escape") close(); };
     m.querySelector("#stampmenu-cancel").onclick = close;
     closeOnBackdrop(m, close);
+    const mod = m.querySelector("#stampmenu-module");
+    if (mod) mod.onclick = () => { close(); this.cb.onMakeModule?.(st); };
     m.querySelector("#stampmenu-delete").onclick = () => {
       close();
       s.stamps = s.stamps.filter(t => t.id !== id);

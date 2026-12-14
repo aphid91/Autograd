@@ -53,16 +53,18 @@ if (args.includes("--effort")) {
   const { EFFORTS } = await import("../compiler/effort.js");
   const { compile } = await import("../compiler/compile.js");
   const programs = [...EXAMPLES, ...BENCH].filter(p => !only || p.name.includes(only));
+  const q = (ms, f) => { const s = [...ms].sort((a, b) => a - b); return s[Math.min(s.length - 1, Math.ceil(f * s.length) - 1)]; };
   for (const e of EFFORTS) {
-    const ms = [];
-    for (const p of programs) {
-      const t0 = performance.now();
-      compile(T, p.text, { layout: { tries: e.tries } });
-      ms.push(performance.now() - t0);
-    }
-    ms.sort((a, b) => a - b);
-    const q = (f) => ms[Math.min(ms.length - 1, Math.ceil(f * ms.length) - 1)];
-    console.log(`${e.key.padEnd(9)} tries ${String(e.tries).padStart(2)}  p50 ${q(0.5).toFixed(0)} ms  p80 ${q(0.8).toFixed(0)} ms  max ${q(1).toFixed(0)} ms  (${programs.length} programs)`);
+    // As the editor compiles: blocks on, dense up to 8 machines, this
+    // effort's tries, orders and dense restarts -- cold (an empty cache),
+    // then warm (the cache the cold pass filled).
+    const cache = new Map();
+    const o = { layout: { tries: e.tries }, orders: e.orders, denseRestarts: e.dense, denseMax: 8, blocks: true, cache };
+    const cold = [], warm = [];
+    let score = 0;
+    for (const p of programs) { const t0 = performance.now(); const out = compile(T, p.text, o); cold.push(performance.now() - t0); score += layoutScore(out.lay); }
+    for (const p of programs) { const t0 = performance.now(); compile(T, p.text, o); warm.push(performance.now() - t0); }
+    console.log(`${e.key.padEnd(9)} tries ${String(e.tries).padStart(2)}  cold p50 ${q(cold, 0.5).toFixed(0)} p80 ${q(cold, 0.8).toFixed(0)} max ${q(cold, 1).toFixed(0)} ms | warm p50 ${q(warm, 0.5).toFixed(0)} p80 ${q(warm, 0.8).toFixed(0)} max ${q(warm, 1).toFixed(0)} ms | score ${score.toFixed(0)} (${programs.length} programs)`);
   }
   process.exit(0);
 }

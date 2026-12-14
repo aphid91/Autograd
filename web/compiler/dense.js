@@ -25,6 +25,11 @@
 import { machineInfo } from "./lower.js";
 import { blockVariants } from "./layout.js";
 
+// Bumped whenever a change here can change what it lays out: cached module
+// layouts (compile.js, opts.cache) are keyed by it, so they are recomputed
+// once after a change and never otherwise.
+export const DENSE_VERSION = 1;
+
 const DX = [1, 0, -1, 0], DY = [0, 1, 0, -1];
 const opp = (d) => (d + 2) % 4;
 
@@ -175,7 +180,20 @@ export function denseLayout(T, net, opts = {}) {
           seen[ID(nx, ny)] = 1; q.push(nx, ny);
         }
       }
-      for (const { p } of ioPins) { let ok = false; for (let d = 0; d < 4; d++) if (seen[ID(p.x + DX[d], p.y + DY[d])]) ok = true; if (!ok) fail++; }
+      // On its box's edge too, with opts.pinsOnEdge: reachable is not quite
+      // enough once the module is a block among others -- two pins in one
+      // pocket must share a cell to be reached, and one program would not
+      // route for exactly that. But measured, the rule leaves 47 of the
+      // corpus' 62 signatures with no legal layout at all, and the gain went
+      // with them, so it is off: compile() keeps the best layout that routes,
+      // and a block layout that does not is simply not chosen.
+      const edge = !!opts.pinsOnEdge;
+      for (const { p } of ioPins) {
+        let ok = false;
+        for (let d = 0; d < 4; d++) if (seen[ID(p.x + DX[d], p.y + DY[d])]) ok = true;
+        if (edge && !(p.x === bx0 || p.x === bx1 || p.y === by0 || p.y === by1)) ok = false;
+        if (!ok) fail++;
+      }
     }
     const score = len + cellW * (bx1 - bx0 + 1) * (by1 - by0 + 1) + 60 * fail;
     if (!keep) return score;

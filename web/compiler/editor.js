@@ -14,14 +14,17 @@ import { IDIOMS, DEFAULT_WEIGHTS, rewriter } from "./modules.js";
 import { compile } from "./compile.js";
 import { EFFORTS, DOMAINS } from "./effort.js";
 import { EXAMPLES } from "./examples.js";
-import { listPrograms, getProgram, putProgram, deleteProgram, getDraft, putDraft, getOptions, putOptions, getLibrary, putLibrary } from "./store.js";
+import { listPrograms, getProgram, putProgram, deleteProgram, getDraft, putDraft, getOptions, putOptions, getLibrary, putLibrary, getCache, putCacheAdds } from "./store.js";
 import { instances, layoutModule, entryStamp, captureEntry, exportLibrary, importLibrary } from "./library.js";
+import { mine, membersOf } from "./modlib.js";
+import { BENCH } from "./bench.js";
 import { toast } from "../toast.js";
 
 let root = null, ui = null, state = null, T = null, onCloseCb = null, onCompileCb = null, getSelectionCb = null;
 let lastNet = null;          // the last good lowering, for the Modules view's library actions
 let TABLE = null;            // search.js's table of smallest circuits, built on first need
 let REPORT = null;           // the last corpus measurement, for the Modules view
+let MINED = null;            // the last corpus mining: candidate modules
 
 const esc = (s) => s.replace(/[&<>]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]));
 const span = (cls, s) => (s ? `<span class="${cls}">${esc(s)}</span>` : "");
@@ -88,6 +91,10 @@ function build() {
       <select class="asm-list cc-domain" aria-label="Values"></select>
       <select class="asm-list cc-effort" aria-label="Effort"></select>
     </div>
+    <div class="asm-bar">
+      <label class="asm-check" title="Programs of at most this many machines are also placed by the small-net placer (Thorough and Deep), which packs machines against each other; 0 turns it off.">dense up to <input type="range" class="cc-dense" min="0" max="16" step="1"> <span class="cc-dense-v"></span> machines</label>
+      <label class="asm-check" title="Every module is also tried as a block, compacted once by the small-net placer and cached (or your own layout from the library). The better layout is kept."><input type="checkbox" class="cc-blocks"> modules as blocks</label>
+    </div>
     <div class="asm-body">
       <div class="asm-edit">
         <div class="asm-gutter"><div class="asm-gutter-in"></div></div>
@@ -112,7 +119,13 @@ function build() {
   // the examples and the benchmark (effort.js, measured by
   // tests/bench_layout.mjs --effort).
   ui.domain.replaceChildren(...DOMAINS.map(d => { const o = document.createElement("option"); o.value = d.key; o.textContent = d.label; o.title = d.title; return o; }));
-  ui.effort.replaceChildren(...EFFORTS.map(e => { const o = document.createElement("option"); o.value = e.key; o.textContent = `${e.label} (${fmtTime(e.p80)} at p80)`; return o; }));
+  ui.effort.replaceChildren(...EFFORTS.map(e => { const o = document.createElement("option"); o.value = e.key; o.textContent = `${e.label} (p80 ${fmtTime(e.p80)} first, ${fmtTime(e.p80warm ?? e.p80)} after)`; return o; }));
+  ui.dense = q(".cc-dense"); ui.denseV = q(".cc-dense-v"); ui.blocks = q(".cc-blocks");
+  const o0 = getOptions();
+  ui.dense.value = String(o0.denseMax ?? 8); ui.denseV.textContent = ui.dense.value;
+  ui.blocks.checked = o0.blocks !== false;
+  ui.dense.addEventListener("input", () => { ui.denseV.textContent = ui.dense.value; putOptions({ ...getOptions(), denseMax: Number(ui.dense.value) }); });
+  ui.blocks.addEventListener("change", () => { putOptions({ ...getOptions(), blocks: ui.blocks.checked }); update(); });
   ui.domain.value = getOptions().domain || "float";
   ui.effort.value = getOptions().effort || "fast";
   ui.domain.addEventListener("change", () => { putOptions({ ...getOptions(), domain: ui.domain.value }); update(); });
@@ -225,9 +238,11 @@ const ACTIONS = {
         else toast(`Could not lay it out: ${m.error.msg}`);
         return;
       }
+      putCacheAdds(m.ok.cacheAdds);
       const name = state.name.trim() || "Compiled";
       close();
-      onCompileCb?.({ ...m.ok, name });
+      const { cacheAdds, ...ok } = m.ok;
+      onCompileCb?.({ ...ok, name });
     };
     if (!workerCompile(opts, done)) runHere(opts, done);
   },
@@ -243,8 +258,11 @@ function compileOptions() {
     layout: { headOn: !!o.headOn, weights: weights(), tries: effort.tries },
     simplify: !!o.simplify && !(o.domain && o.domain !== "float"),
     weights: weights(),
-    blocks: !!o.blocks,
-    library: o.blocks ? getLibrary() : null,
+    blocks: o.blocks !== false,
+    library: o.blocks !== false ? getLibrary() : null,
+    orders: effort.orders, denseRestarts: effort.dense, denseMax: o.denseMax ?? 8,
+    modules: [...getLibrary().values()].filter(e => e.kind === "module"),
+    cache: getCache(),
   };
 }
 const fmtTime = (ms) => (ms < 1000 ? `${Math.round(ms / 100) / 10 || 0.1} s` : ms < 60000 ? `${Math.round(ms / 100) / 10} s` : `${Math.round(ms / 6000) / 10} min`);
@@ -296,7 +314,7 @@ function runHere(opts, done) {
     const o = { ...opts };
     if (opts.simplify) o.lower = { rewrite: rewriter(table(), opts.weights) };
     const out = compile(T, state.text, o);
-    done({ ok: { stamp: out.stamp, census: out.census, w: out.lay.w, h: out.lay.h, ms: performance.now() - t0 } });
+    done({ ok: { stamp: out.stamp, census: out.census, w: out.lay.w, h: out.lay.h, ms: performance.now() - t0, cacheAdds: out.cacheAdds } });
   } catch (e) {
     const ce = e instanceof CompileError;
     done({ error: { msg: ce ? e.msg : e.message, line: ce ? e.line : 0, compile: ce } });
@@ -447,10 +465,24 @@ function modulesView(net) {
 // own before keeping it. Export/Import move the library between devices.
 function libraryView(net) {
   const o = getOptions(), lib = getLibrary();
-  const out = [`<div class="asm-bin-msg"><b>Module library</b>: ${lib.size} layout${lib.size === 1 ? "" : "s"}, ${[...lib.values()].filter(e => e.hand).length} by hand.
-    <label class="asm-check"><input type="checkbox" data-o="blocks" ${o.blocks ? "checked" : ""}> modules as blocks when compiling (the library's layout, or one laid out alone)</label>
+  const mods = [...lib.values()].filter(e => e.kind === "module"), lays = [...lib.values()].filter(e => e.kind !== "module");
+  const out = [`<div class="asm-bin-msg"><b>Module library</b>: ${mods.length} module${mods.length === 1 ? "" : "s"}, ${lays.length} layout${lays.length === 1 ? "" : "s"} (${lays.filter(e => e.hand).length} by hand).
+    <label class="asm-check"><input type="checkbox" data-o="blocks" ${o.blocks !== false ? "checked" : ""}> modules as blocks when compiling (the library's layout, or one laid out alone)</label>
     <button type="button" class="b asm-btn" data-act2="lib-export">Export</button>
     <button type="button" class="b asm-btn" data-act2="lib-import">Import</button></div>`];
+  // Your modules: made from a stamp (the stamp menu's Make module...) or
+  // added from the corpus. Each replaces any piece computing what it does.
+  out.push(`<div class="asm-bin-msg"><b>Your modules</b> -- make one from a stamp (long press it, Make module...), or find them in the corpus. Each goes wherever a piece of a program computes the same thing, on a layer of its name.</div>`);
+  mods.forEach((m, i) => out.push(`<div class="asm-row cc-row"><span class="asm-word">${esc(m.name)}</span><span class="asm-src">${m.inputs.length} in, ${m.outputs.length} out, ${membersOf(m)} machine${membersOf(m) === 1 ? "" : "s"}${m.hand ? ", your layout" : m.mined ? `, mined (${m.mined.uses} uses)` : ""}
+      <button type="button" class="b asm-btn" data-act2="mod-rename" data-k="${esc(`module:${m.name}`)}">Rename</button>
+      ${m.entry ? `<button type="button" class="b asm-btn" data-act2="mod-paste" data-k="${esc(`module:${m.name}`)}">Edit on board</button>` : ""}
+      <button type="button" class="b asm-btn danger" data-act2="mod-remove" data-k="${esc(`module:${m.name}`)}">Remove</button></span></div>`));
+  out.push(`<div class="asm-bin-msg"><button type="button" class="b asm-btn" data-act2="mine">${MINED ? "Search again" : "Find modules in the corpus"}</button> -- pieces that recur across the examples, the benchmark and your saved programs, grouped by what they compute.</div>`);
+  if (MINED) {
+    if (!MINED.length) out.push(`<div class="asm-bin-msg">Nothing recurs often enough.</div>`);
+    MINED.slice(0, 20).forEach((m, i) => out.push(`<div class="asm-row cc-row"><span class="asm-word">${esc(m.name)}</span><span class="asm-src">${m.mined.uses} uses in ${m.mined.programs.length} program${m.mined.programs.length === 1 ? "" : "s"}, ${membersOf(m)} machines
+      ${lib.has(`module:${m.name}`) ? "(in the library)" : `<button type="button" class="b asm-btn" data-act2="mine-add" data-i="${i}">Add</button>`}</span></div>`));
+  }
   if (net) {
     const bySig = new Map();
     for (const inst of instances(net)) { if (!bySig.has(inst.sig)) bySig.set(inst.sig, { inst, n: 0 }); bySig.get(inst.sig).n++; }
@@ -470,9 +502,42 @@ function libraryView(net) {
 }
 const sigsOf = (net) => [...new Map(instances(net).map(inst => [inst.sig, inst])).values()];
 
-function libraryAction(act, i) {
+function libraryAction(act, i, k) {
   const lib = getLibrary();
   const save = () => { try { putLibrary(lib); } catch (e) { alert(e.message); } };
+  if (act === "mine") {
+    const progs = [...EXAMPLES, ...BENCH, ...listPrograms().map(p => ({ name: p.name, text: getProgram(p.name) }))];
+    MINED = mine(T, progs, { maxSize: 5, minUses: 3 });
+    update();
+    return;
+  }
+  if (act === "mine-add") {
+    const m = MINED?.[i];
+    if (!m) return;
+    lib.set(`module:${m.name}`, { ...m, kind: "module" }); save(); update();
+    toast(`Added "${m.name}". Rename it from the list; the compiler lays it out once and keeps the layout.`);
+    return;
+  }
+  if (act === "mod-remove") { lib.delete(k); save(); update(); return; }
+  if (act === "mod-rename") {
+    const m = lib.get(k);
+    const name = m && prompt("Module name", m.name)?.trim();
+    if (!name || name === m.name) return;
+    if (lib.has(`module:${name}`)) { toast(`There is already a module "${name}".`); return; }
+    lib.delete(k);
+    lib.set(`module:${name}`, { ...m, name, ...(m.entry ? { entry: { ...m.entry, type: name } } : {}) });
+    save(); update();
+    return;
+  }
+  if (act === "mod-paste") {
+    const m = lib.get(k);
+    if (!m?.entry) return;
+    const stamp = entryStamp(T, m.entry);
+    close();
+    onCompileCb?.({ stamp, name: `module: ${m.name}`, census: { machines: membersOf(m) }, w: stamp.w, h: stamp.h,
+      hint: "Rework it, copy it, then Make module... from the stamp menu to save it again." });
+    return;
+  }
   if (act === "lib-export") {
     const url = URL.createObjectURL(new Blob([exportLibrary(lib)], { type: "application/json" }));
     const a = document.createElement("a");
@@ -531,11 +596,11 @@ function wireModulesView() {
   });
   ui.bin.addEventListener("change", (e) => {
     if (e.target.dataset?.o === "simplify") { putOptions({ ...getOptions(), simplify: e.target.checked }); update(); }
-    if (e.target.dataset?.o === "blocks") { putOptions({ ...getOptions(), blocks: e.target.checked }); update(); }
+    if (e.target.dataset?.o === "blocks") { putOptions({ ...getOptions(), blocks: e.target.checked }); ui.blocks.checked = e.target.checked; update(); }
   });
   ui.bin.addEventListener("click", (e) => {
     const act = e.target.dataset?.act2;
-    if (act && act !== "measure") { libraryAction(act, Number(e.target.dataset.i)); return; }
+    if (act && act !== "measure") { libraryAction(act, Number(e.target.dataset.i), e.target.dataset.k); return; }
     if (act !== "measure") return;
     e.target.textContent = "Measuring...";
     e.target.disabled = true;

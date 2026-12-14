@@ -747,3 +747,144 @@ test("every program compiles with its modules as blocks", async () => {
     assert.deepEqual(lvs(T, net, out.lay, placeOnBoard(T, out.lay)), [], p.name);
   }
 });
+
+// --- dense placement, copy orders, functional modules ------------------------------
+
+const NEG_LOWEST = -3.4028234663852886e38;
+// fork(a); mac(b, -1, a) = a - b; swap(a - b, a, b): min on out 1, max on out 2.
+const CE_NET = { nodes: [
+  { id: 0, type: "max", consts: { 1: NEG_LOWEST }, label: "fork" }, { id: 1, type: "mac", consts: { 1: -1 } }, { id: 2, type: "swap", consts: {} },
+  { id: 3, type: "input", consts: {}, index: 0, name: "a" }, { id: 4, type: "input", consts: {}, index: 1, name: "b" },
+  { id: 5, type: "output", consts: {}, index: 0, name: "lo" }, { id: 6, type: "output", consts: {}, index: 1, name: "hi" }],
+  edges: [{ from: [3, 0], to: [0, 0], seeds: [] }, { from: [0, 0], to: [1, 2], seeds: [] }, { from: [0, 1], to: [2, 1], seeds: [] },
+    { from: [4, 0], to: [1, 0], seeds: [] }, { from: [1, 0], to: [2, 2], seeds: [] }, { from: [1, 2], to: [2, 0], seeds: [] },
+    { from: [2, 1], to: [5, 0], seeds: [] }, { from: [2, 2], to: [6, 0], seeds: [] }],
+  ins: [3, 4], outs: [5, 6], modules: [] };
+
+async function ceModule() {
+  const { denseLayout } = await import("../compiler/dense.js");
+  const { makeStamp } = await import("../stamp.js");
+  const ML = await import("../compiler/modlib.js");
+  const d = denseLayout(T, CE_NET, { pins: true });
+  const stamp = makeStamp(T, d.entries.map(({ node, constFor, edge, ...e }) => e)).stamp;
+  const ports = ML.openPorts(T, stamp);
+  const pick = (kind, type, ch) => ports.find(p => p.kind === kind && p.type === type && p.ch === ch).id;
+  const r = ML.moduleFromStamp(T, stamp, { name: "compare-exchange",
+    inputs: [{ port: pick("in", "max", 0), name: "a" }, { port: pick("in", "mac", 0), name: "b" }],
+    outputs: [{ port: pick("out", "swap", 1), name: "lo" }, { port: pick("out", "swap", 2), name: "hi" }] });
+  assert.equal(r.error, undefined, r.error);
+  return { stamp, ports, mod: r.module };
+}
+
+test("the dense placer: small programs come out tighter, and right on the board", async () => {
+  const { denseLayout } = await import("../compiler/dense.js");
+  const { layoutScore } = await import("../compiler/layout.js");
+  for (const src of [CORPUS.arith.replace("q = a / (abs(b) + 1);", "").replace(", q;", ";"), `in a, b; out s, p; s = a + b; p = a * b;`, `in a; out y; y = min(max(a, 0), 9);`]) {
+    const prog = parse(src), net = lower(T, prog);
+    const d = denseLayout(T, net, { restarts: 3 });
+    assert.ok(d, src);
+    const P = placeOnBoard(T, d);
+    assert.deepEqual(lvs(T, net, d, P), [], src);
+    assert.deepEqual(tunnelClashes(d), [], src);
+    assert.ok(layoutScore(d) < layoutScore(layout(T, net)), `${src}: dense ${layoutScore(d)}`);
+    const ins = cases(prog, rng(7), 5);
+    const res = runOnBoard(T, net, d, ins, { placed: P, maxTicks: 40000 });
+    sameStreams(res.outputs, expected(prog, ins), `dense: ${src}`);
+  }
+});
+
+test("every copy order is the same program, and the best saves forks", () => {
+  let saved = 0;
+  for (const [name, src] of Object.entries(CORPUS)) {
+    const prog = parse(src), base = census(lower(T, prog)).machines;
+    for (const seed of [1, 2, 3, 4, 5]) {
+      const net = lower(T, prog, { orderSeed: seed });
+      const ins = cases(prog, rng(seed), 6);
+      const res = simulate(T, net, { inputs: ins, cap: 1 });
+      assert.ok(!res.stalled, `${name} (order ${seed}): stalled`);
+      sameStreams(res.outputs, expected(prog, ins), `${name} (order ${seed})`);
+      saved = Math.max(saved, base - census(net).machines);
+    }
+  }
+  assert.ok(saved > 0, "some order saves a fork");
+});
+
+test("compile keeps the best layout it tried, and caches what it computed", async () => {
+  const cache = new Map();
+  const src = `in a, b; out s, p; s = a + b; p = a * b;`;
+  const o = { orders: 4, denseMax: 8, denseRestarts: 2, blocks: true, cache };
+  const first = compile(T, src, o);
+  assert.ok(first.cacheAdds.length > 0, "the first compile computes");
+  const again = compile(T, src, o);
+  assert.equal(again.cacheAdds.length, 0, "the second is all cache");
+  const P = placeOnBoard(T, again.lay);
+  assert.deepEqual(lvs(T, again.lay.net || again.net, again.lay, P), []);
+  const { layoutScore } = await import("../compiler/layout.js");
+  assert.ok(layoutScore(again.lay) <= layoutScore(compile(T, src, {}).lay));
+});
+
+test("a module made from a stamp replaces every piece computing what it computes", async () => {
+  const { BENCH } = await import("../compiler/bench.js");
+  const { mod } = await ceModule();
+  const b = BENCH.find(x => x.name.startsWith("Sorting")), prog = parse(b.text);
+  const I = new Interpreter(prog).runStreams(b.inputs);
+  // Float: the Swap version differs from min/max on -0 ties, so nothing.
+  const f = compile(T, b.text, { modules: [mod] });
+  assert.equal(f.net.modules.filter(m => m.type === "compare-exchange").length, 0, "no match bit for bit");
+  // Integers: every comparator, the module's own layout, right on the board.
+  const out = compile(T, b.text, { domain: "int", modules: [mod], blocks: true, cache: new Map() });
+  assert.equal(out.net.modules.filter(m => m.type === "compare-exchange").length, 19);
+  assert.ok(out.census.machines < compile(T, b.text, { domain: "int" }).census.machines);
+  const net = out.lay.net || out.net, P = placeOnBoard(T, out.lay);
+  assert.deepEqual(lvs(T, net, out.lay, P), []);
+  const res = runOnBoard(T, net, out.lay, b.inputs, { placed: P, want: counts(I.outputs), maxTicks: 200000 });
+  assert.ok(!res.stalled);
+  for (const k of Object.keys(I.outputs)) I.outputs[k].forEach((v, i) => assert.ok(sameIn("int", res.outputs[k][i], v), `${k}[${i}]`));
+  assert.ok(out.stamp.entries.some(e => e.layerRef?.name === "compare-exchange"), "on a layer of its name");
+});
+
+test("a stamp that cannot be a module is refused, with a reason", async () => {
+  const ML = await import("../compiler/modlib.js");
+  const { stamp, ports } = await ceModule();
+  const outs = [{ port: ports.find(p => p.kind === "out").id, name: "y" }];
+  // An open input left out.
+  assert.match(ML.moduleFromStamp(T, stamp, { name: "x", inputs: [], outputs: outs }).error, /every open input/);
+  // A seeded belt.
+  const seeded = { ...stamp, entries: stamp.entries.map(e => (e.type === "belt" ? { ...e, seed: 1 } : e)) };
+  if (seeded.entries.some(e => e.type === "belt")) assert.ok(ML.moduleFromStamp(T, seeded, { name: "x", inputs: ports.filter(p => p.kind === "in").map(p => ({ port: p.id, name: "i" })), outputs: outs }).error);
+  // A machine that does not always fire.
+  const m = { entries: [{ type: "merge", dx: 0, dy: 0, dir: 0, flip: false, exit: false, partner: null, emit: null, seed: null }], w: 2, h: 1, notes: [] };
+  const mp = ML.openPorts(T, m);
+  assert.match(ML.moduleFromStamp(T, m, { name: "x", inputs: mp.filter(p => p.kind === "in").map(p => ({ port: p.id, name: "i" })), outputs: [{ port: mp.find(p => p.kind === "out").id, name: "o" }] }).error, /cannot be in a module/);
+  // No name.
+  assert.match(ML.moduleFromStamp(T, stamp, { name: " ", inputs: [], outputs: outs }).error, /name/);
+});
+
+test("modules mined from the corpus keep every program's answers", async () => {
+  const ML = await import("../compiler/modlib.js");
+  const { EXAMPLES } = await import("../compiler/examples.js");
+  const { BENCH } = await import("../compiler/bench.js");
+  const mods = ML.mine(T, [...EXAMPLES, ...BENCH], { maxSize: 4, minUses: 4 });
+  assert.ok(mods.length >= 10, `mined ${mods.length}`);
+  for (const m of mods) assert.ok(m.mined.uses >= 4 && m.name.includes("→"));
+  for (const [name, src] of Object.entries(CORPUS).slice(0, 12)) {
+    const prog = parse(src);
+    const out = compile(T, src, { modules: mods.slice(0, 8), blocks: true, cache: new Map() });
+    const net = out.lay.net || out.net;
+    assert.deepEqual(lvs(T, net, out.lay, placeOnBoard(T, out.lay)), [], name);
+    const ins = cases(prog, rng(3), 5);
+    const res = runOnBoard(T, net, out.lay, ins, { maxTicks: 60000 });
+    sameStreams(res.outputs, expected(prog, ins), `${name} with mined modules`);
+  }
+});
+
+test("a copy fork keeps its input's type", async () => {
+  const { valueGraph } = await import("../compiler/lower.js");
+  const net = lower(T, parse(`in a; out x, y; x = a + 1; y = a * 2;`));
+  const fork = net.nodes.find(n => n.label === "fork");
+  if (!fork) return;     // chained through a pass-through: nothing to see
+  const { L, live } = valueGraph(T, parse(`in a; out x; x = max(a, -340282346638528860000000000000000000000) + 1;`));
+  const ty = types(L, live, "int");
+  const out = [...live].map(id => L.nodes[id]).find(n => n.type === "output");
+  assert.equal(ty.get(`${out.ins[0].w.n}:${out.ins[0].w.ch}`), "int");
+});

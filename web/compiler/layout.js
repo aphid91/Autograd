@@ -543,13 +543,31 @@ function layoutOnce(T, net0, scale, opts) {
       }
     }
     const pinMap = new Map(), pinCells = new Set();
+    const unusedPins = [];
     for (const p of entry.pins) {
+      // "i3" / "o1": the port by its index in the signature; "i@m.ch" /
+      // "o@m.ch" (a functional module, modlib.js): by the member port it
+      // serves -- an instance may leave some of its outputs unused, and
+      // then that pin's cell is just kept empty.
+      const at = /^([io])@(\d+)\.(\d+)$/.exec(p.port);
+      if (at) {
+        const node = inst.members[Number(at[2])], ch = Number(at[3]);
+        if (at[1] === "i") { const e = inst.ins.find(q => q.to[0] === node && q.to[1] === ch); if (!e) return null; pinMap.set(pk(e.to[0], "in", e.to[1]), { x: p.x, y: p.y, face: p.face }); }
+        else {
+          const e = inst.outs.find(q => q.from[0] === node && q.from[1] === ch);
+          if (!e) { unusedPins.push(k2(p.x, p.y)); continue; }
+          pinMap.set(pk(e.from[0], "out", e.from[1]), { x: p.x, y: p.y });
+        }
+        pinCells.add(k2(p.x, p.y));
+        continue;
+      }
       const k = Number(p.port.slice(1));
       if (p.port[0] === "i") { const e = inst.ins[k]; if (!e) return null; pinMap.set(pk(e.to[0], "in", e.to[1]), { x: p.x, y: p.y, face: p.face }); }
       else { const e = inst.outs[k]; if (!e) return null; pinMap.set(pk(e.from[0], "out", e.from[1]), { x: p.x, y: p.y }); }
       pinCells.add(k2(p.x, p.y));
     }
     if (pinMap.size !== inst.ins.length + inst.outs.length) return null;
+    for (const k of unusedPins) keep.add(k);
     // Dangling outputs keep their cell empty.
     for (const e of ents) {
       if (e.type === "belt" || e.type === "under") continue;

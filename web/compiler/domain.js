@@ -65,7 +65,13 @@ export function types(L, live, mode) {
           case O.OP_IN: r = ti(a[0]); break;
           case O.OP_ADD: r = arith(ti(a[0]), ti(a[1])); break;
           case O.OP_MAC: r = arith(ti(a[0]), ti(a[1]), ti(a[2])); break;
-          case O.OP_MAX: r = join(ti(a[0]), ti(a[1])); break;
+          // Max against the lowest float is a copy (lower.js's fork): its
+          // type is the other input's, or every value after a fork read real.
+          case O.OP_MAX: {
+            const lowest = (i) => n.ins[i]?.c !== undefined && n.ins[i].c <= -3e38;
+            r = lowest(a[1]) ? ti(a[0]) : lowest(a[0]) ? ti(a[1]) : join(ti(a[0]), ti(a[1]));
+            break;
+          }
           case O.OP_FLOOR: r = "int"; break;
           case O.OP_SEL: r = join(ti(a[1]), ti(a[2])); break;
           case O.OP_GATED: r = ti(a[1]); break;
@@ -280,14 +286,24 @@ function withConstants(V, L, p, tx, ty) {
 // where -0 cannot matter (opts.copier: "shear", the default, or "max"), and
 // the plain lowering kept instead if that came out smaller -- the rewrite
 // prices the copies it causes only roughly.
-export function lowerIn(T, prog, mode, { copier = "shear", stats = null } = {}) {
-  const plain = lower(T, prog);
+export function lowerIn(T, prog, mode, { copier = "shear", stats = null, orderSeed = 0, extra = null } = {}) {
+  // `extra`: a rewrite run after the contract's (modlib.js's modules), under
+  // the same safety net: if the result disagrees with the plain lowering,
+  // it is dropped first.
+  const plain = lower(T, prog, { orderSeed });
+  if (extra) {
+    const base = mode === "float" ? plain : lowerIn(T, prog, mode, { copier, stats, orderSeed });
+    const cand = mode === "float" ? lower(T, prog, { orderSeed, rewrite: extra }) : lowerInWith(T, prog, mode, { copier, orderSeed, extra });
+    const inMode = mode === "bool" ? "bool" : "int";
+    const ref = probe(T, prog, plain, inMode);
+    return agrees(probe(T, prog, cand, inMode, ref.inputs), ref, mode === "float" ? "exact" : mode) ? cand : base;
+  }
   if (mode === "float") return plain;
   const copy = copier === "shear" ? (L, live) => {
     const zs = observe(L, live, mode).zs;
     return (w) => (zs.get(`${w.n}:${w.ch}`) ? "max" : "shear");
   } : null;
-  const build = (limit) => lower(T, prog, { rewrite: domainRewriter(mode, { stats: limit === undefined ? stats : { limit } }), copier: copy });
+  const build = (limit) => lower(T, prog, { rewrite: domainRewriter(mode, { stats: limit === undefined ? stats : { limit } }), copier: copy, orderSeed });
   let net = build();
   // The safety net. Each rewrite is confirmed piece by piece, but a smaller
   // piece reshapes how copies are chained (lower.js's fanout()), and one such
@@ -309,6 +325,15 @@ export function lowerIn(T, prog, mode, { copier = "shear", stats = null } = {}) 
   return m(net) <= m(plain) ? net : plain;
 }
 
+function lowerInWith(T, prog, mode, { copier, orderSeed, extra }) {
+  const copy = copier === "shear" ? (L, live) => {
+    const zs = observe(L, live, mode).zs;
+    return (w) => (zs.get(`${w.n}:${w.ch}`) ? "max" : "shear");
+  } : null;
+  const dom = domainRewriter(mode);
+  return lower(T, prog, { orderSeed, copier: copy, rewrite: (L, io, live) => dom(L, io, extra(L, io, live)) });
+}
+
 // The token simulator's answers on a few random inputs of the domain.
 function probe(T, prog, net, mode, inputs = null) {
   if (!inputs) {
@@ -322,7 +347,7 @@ function probe(T, prog, net, mode, inputs = null) {
   return { inputs, outs };
 }
 function agrees(a, b, mode) {
-  const same = (x, y) => (mode === "bool" ? (x > 0) === (y > 0) : (Object.is(x, -0) ? 0 : x) === (Object.is(y, -0) ? 0 : y) || (Number.isNaN(x) && Number.isNaN(y)));
+  const same = (x, y) => (mode === "exact" ? Object.is(Math.fround(x), Math.fround(y)) : mode === "bool" ? (x > 0) === (y > 0) : (Object.is(x, -0) ? 0 : x) === (Object.is(y, -0) ? 0 : y) || (Number.isNaN(x) && Number.isNaN(y)));
   return a.outs.every((o, i) => {
     const r = b.outs[i];
     if (!o || !r) return o === r;
