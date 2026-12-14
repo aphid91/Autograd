@@ -1094,3 +1094,98 @@ test("head-on tunnels are fed straight (and with straightExits leave straight) i
   }
   assert.ok(tunnels > 20, `too few tunnels to tell (${tunnels})`);
 });
+
+// --- module instances: use, emit and read on ports ---------------------------------
+
+// A stateful module: a running total. Shear(total, a) -> (total, total + a);
+// the sum is copied, once round the seeded ring (the new total), once out.
+const ACC_MOD = { kind: "module", name: "acc", inputs: ["a"], outputs: ["sum"], exact: true, net: { nodes: [
+  { id: 0, type: "shear", consts: {} }, { id: 1, type: "max", consts: { 1: NEG_LOWEST } },
+  { id: 2, type: "input", consts: {}, index: 0, name: "a" }, { id: 3, type: "output", consts: {}, index: 0, name: "sum" }],
+  edges: [{ from: [2, 0], to: [0, 1], seeds: [] }, { from: [0, 1], to: [1, 0], seeds: [] }, { from: [1, 0], to: [0, 0], seeds: [0] }, { from: [1, 1], to: [3, 0], seeds: [] }],
+  ins: [2], outs: [3], modules: [] } };
+const CE_MOD = { kind: "module", name: "compare-exchange", inputs: ["a", "b"], outputs: ["lo", "hi"], net: CE_NET };
+
+async function deviceAgrees(src, ins, mods, opts = {}) {
+  const { bindDevices } = await import("../compiler/devices.js");
+  const prog = bindDevices(T, parse(src), mods);
+  const I = new Interpreter(prog, { fuel: 200000 }).runStreams(ins);
+  const out = compile(T, src, { modules: mods, blocks: true, ...opts });
+  assert.deepEqual(lvs(T, out.lay.net, out.lay, placeOnBoard(T, out.lay)), [], src);
+  const res = runOnBoard(T, out.net, out.lay, ins, { want: counts(I.outputs), maxTicks: 300000 });
+  assert.ok(!res.stalled, `stalled: ${src}`);
+  sameStreams(res.outputs, I.outputs, src);
+  return { I, out };
+}
+
+test("a module instance: ports are streams, one instance shared, the board agrees with the interpreter", async () => {
+  // A running total, from one call site, then two (the instance is shared:
+  // the second emit adds to what the first did).
+  let r = await deviceAgrees(`use acc s; in x; out y; forever { let v = read(x); emit(s.a, v); emit(y, read(s.sum)); }`, { x: [1, 2, 3, 4, 5] }, [ACC_MOD]);
+  assert.deepEqual(r.I.outputs.y, [1, 3, 6, 10, 15]);
+  assert.equal(r.out.net.modules.filter(m => m.type === "acc").length, 1);
+  r = await deviceAgrees(`use acc s; in x; out y; forever { let v = read(x); emit(s.a, v); emit(s.in0, v * 2); emit(y, read(s.sum)); emit(y, read(s.out0)); }`, { x: [1, 2, 3] }, [ACC_MOD]);
+  assert.deepEqual(r.I.outputs.y, [1, 3, 5, 9, 12, 18], "a port by its name and by position is one stream");
+  // In a loop, in a branch, and behind a function (a "method").
+  // Every emit makes a sum and a read takes the next one, so here the sums
+  // after 3 and after 3+2 (the rest wait their turn on the belt).
+  r = await deviceAgrees(`use acc s; in n; out y; forever { let k = read(n); while (k > 0) { emit(s.a, k); k = k - 1; } emit(s.a, 0); emit(y, read(s.sum)); }`, { n: [3, 2] }, [ACC_MOD]);
+  assert.deepEqual(r.I.outputs.y, [3, 5]);
+  r = await deviceAgrees(`use acc s; in x; out y; forever { let v = read(x); if (v > 2) { emit(s.a, v); emit(y, read(s.sum)); } else { emit(y, 0 - v); } }`, { x: [1, 5, 2, 7] }, [ACC_MOD]);
+  assert.deepEqual(r.I.outputs.y, [-1, 5, -2, 12]);
+  r = await deviceAgrees(`use acc s; in x; out y; fn add(v) { emit(s.a, v); return read(s.sum); } forever { let v = read(x); emit(y, add(v) + add(1)); }`, { x: [1, 2, 3] }, [ACC_MOD]);
+  assert.deepEqual(r.I.outputs.y, [3, 9, 17]);
+  // A pure module, a name that is not an identifier, nested calls through
+  // one instance, and a value read from it emitted back into it.
+  r = await deviceAgrees(`use "compare-exchange" ce; in a, b, c; out y; fn lo(p, q) { emit(ce.a, p); emit(ce.b, q); let h = read(ce.hi); return read(ce.lo); } forever { emit(y, lo(lo(read(a), read(b)), read(c))); }`, { a: [5, 1, 7], b: [2, 9, 7], c: [3, 0, 10] }, [CE_MOD]);
+  assert.deepEqual(r.I.outputs.y, [2, 0, 7]);
+  assert.equal(r.out.net.modules.filter(m => m.type === "compare-exchange").length, 1, "never rewritten: one instance");
+  r = await deviceAgrees(`use "compare-exchange" ce; in a, b, c; out y; forever { let x = read(a); let w = read(b); let z = read(c);
+     emit(ce.a, x); emit(ce.b, w); let m = read(ce.lo); let M = read(ce.hi); emit(ce.a, M); emit(ce.b, z); let q = read(ce.lo); emit(y, m + read(ce.hi)); }`, { a: [5, 1, 7], b: [2, 9, 7], c: [3, 4, 10] }, [CE_MOD]);
+  assert.deepEqual(r.I.outputs.y, [7, 10, 17]);
+  // Under a contract.
+  await deviceAgrees(`use acc s; in x; out y; forever { let v = read(x); emit(s.a, v); emit(y, read(s.sum)); }`, { x: [1, 2, 3] }, [ACC_MOD], { domain: "int" });
+});
+
+test("module instances: every misuse is an error that says so", () => {
+  const err = (src) => { try { compile(T, src, { modules: [ACC_MOD] }); } catch (e) { return e.msg || e.message; } return null; };
+  assert.match(err(`use nope s; in x; out y; forever { emit(s.a, read(x)); emit(y, read(s.sum)); }`), /no module 'nope'/);
+  assert.match(err(`use acc s; in x; out y; forever { emit(s.b, read(x)); emit(y, read(s.sum)); }`), /no input 'b'.*inputs: a/);
+  assert.match(err(`use acc s; in x; out y; forever { emit(s.sum, read(x)); emit(y, read(s.sum)); }`), /output of 'acc'/);
+  assert.match(err(`use acc s; in x; out y; forever { emit(s.a, read(x)); emit(y, read(s.a)); }`), /input of 'acc'/);
+  assert.match(err(`use acc s; in x; out y; forever { emit(s.a, read(x)); emit(y, read(t.sum)); }`), /'t' is not a module instance/);
+  assert.match(err(`use acc s; in x; out y; forever { emit(s, read(x)); emit(y, 1); }`), /name one of its ports/);
+  assert.match(err(`use acc s; in x; out y; forever { emit(y, read(s.sum)); }`), /nothing is ever emitted to 's.a'/);
+  assert.match(err(`use acc s; in x; out y; forever { emit(s.a, read(x)); emit(y, 1); }`), /nothing is ever read from 's'/);
+  assert.match(err(`use acc s, s; in x; out y; forever { emit(s.a, read(x)); emit(y, read(s.sum)); }`), /already declared/);
+});
+
+test("a module written as a program, made from its stamp, is used with its own layout", async () => {
+  const ML = await import("../compiler/modlib.js");
+  // The running total, in the language: compiled, its stamp made a module.
+  const made = compile(T, `in a; out sum; let t = 0; forever { t = t + read(a); emit(sum, t); }`);
+  const ports = ML.openPorts(T, made.stamp);
+  const r = ML.moduleFromStamp(T, made.stamp, { name: "total",
+    inputs: ports.filter(p => p.kind === "in").map(p => ({ port: p.id, name: "a" })),
+    // The program's own output stub (a belt run), not a dangling machine port.
+    outputs: ports.filter(p => p.kind === "out" && p.belt).map(p => ({ port: p.id, name: "sum" })) });
+  assert.ok(!r.error, r.error);
+  assert.ok(r.module.exact, "a loop with state: an exact module");
+  assert.equal(r.module.outputs.length, 1);
+  const src = `use total s; in x; out y; forever { let v = read(x); emit(s.a, v); emit(s.a, 10); emit(y, read(s.sum)); emit(y, read(s.sum)); }`;
+  const { out, I } = await deviceAgrees(src, { x: [1, 2] }, [r.module], { blocks: false });
+  assert.deepEqual(I.outputs.y, [1, 11, 13, 23]);
+  assert.ok(out.stamp.entries.some(e => e.layerRef?.name === "total"), "on a layer of its name");
+  // Its own layout is what the instance is offered (compile() keeps the
+  // better of it and the plain one): the instance matches it exactly, and
+  // laid out with it the block is the stamp's and the board is right.
+  const L = await import("../compiler/library.js");
+  const { bindDevices } = await import("../compiler/devices.js");
+  const net = lower(T, bindDevices(T, parse(src), [r.module]));
+  const inst = L.instances(net).find(i => i.type === "total");
+  const entry = ML.exactEntryFor(r.module, L.subnet(net, inst), inst);
+  assert.ok(entry, "the instance is wired exactly as the module");
+  const lay = layout(T, net, { library: new Map([[inst.sig, entry]]) });
+  assert.ok(lay.entries.some(e => e.macroMod !== undefined), "laid out as its block");
+  assert.deepEqual(lvs(T, lay.net, lay, placeOnBoard(T, lay)), []);
+});

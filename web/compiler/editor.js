@@ -17,6 +17,9 @@ import { EXAMPLES } from "./examples.js";
 import { listPrograms, getProgram, putProgram, deleteProgram, getDraft, putDraft, getOptions, putOptions, getLibrary, putLibrary, getCache, putCacheAdds } from "./store.js";
 import { instances, layoutModule, entryStamp, captureEntry, exportLibrary, importLibrary } from "./library.js";
 import { guessFromSlider, guessToSlider } from "./loops.js";
+import { bindDevices } from "./devices.js";
+// The library's modules, for `use` in a program (devices.js).
+const libModules = () => [...getLibrary().values()].filter(e => e.kind === "module" && e.net);
 import { mine, membersOf } from "./modlib.js";
 import { BENCH } from "./bench.js";
 import { toast } from "../toast.js";
@@ -351,7 +354,7 @@ function measureCorpus() {
   let machines = 0, subunits = 0, failed = 0;
   for (const p of progs) {
     try {
-      const prog = parse(p.text);
+      const prog = bindDevices(T, parse(p.text), libModules());
       graphs.push({ ...valueGraph(T, prog), name: p.name });
       const c = census(lower(T, prog));
       machines += c.machines; subunits += c.subunits;
@@ -629,7 +632,7 @@ function wireModulesView() {
 
 function update() {
   let net = null, err = null, mode = "";
-  try { const prog = parse(state.text); mode = prog.mode; net = lower(T, prog); lastNet = net; } catch (e) {
+  try { const prog = bindDevices(T, parse(state.text), libModules()); mode = prog.mode; net = lower(T, prog); lastNet = net; } catch (e) {
     if (e instanceof CompileError) err = e;
     else err = { line: 0, msg: `internal error: ${e.message}` };
   }

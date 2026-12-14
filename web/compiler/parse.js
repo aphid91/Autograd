@@ -16,6 +16,14 @@
 // while, for, blocks, and `return e;` as the last statement of a function.
 // There is no break or continue, no pointers, no arrays and no bitwise ops.
 //
+// Module instances: `use stack s;` (or `use "compare-exchange" ce;` for a
+// name that is not an identifier) puts one instance of a library module in
+// the program, shared by every use of it. Its ports are streams:
+// `emit(s.push, x)` sends a value to an input port, `read(s.top)` takes one
+// from an output port. Which ports a module has is the library's business,
+// so the parser only checks that `s` is an instance (devices.js does the
+// rest, once the library is known).
+//
 // parse(source) -> Program, or throws CompileError { msg, line, col }.
 
 export class CompileError extends Error {
@@ -28,12 +36,12 @@ export class CompileError extends Error {
 }
 
 const DECL = new Set(["let", "var", "int", "float", "bool"]);
-const KEYWORDS = new Set([...DECL, "in", "out", "fn", "if", "else", "while", "for", "return", "void", "forever", "queue"]);
+const KEYWORDS = new Set([...DECL, "in", "out", "fn", "if", "else", "while", "for", "return", "void", "forever", "queue", "use"]);
 // Stream operations: read(s) and pop(q) are expressions, emit(s, v) and
 // push(q, v) statements. The first argument names a stream, not a variable.
 const READS = new Set(["read", "pop"]), EMITS = new Set(["emit", "push"]);
 const PUNCT = ["+=", "-=", "*=", "/=", "%=", "++", "--", "<=", ">=", "==", "!=", "&&", "||",
-  "(", ")", "{", "}", "[", "]", ",", ";", "=", "+", "-", "*", "/", "%", "<", ">", "!", "?", ":"];
+  "(", ")", "{", "}", "[", "]", ",", ";", "=", "+", "-", "*", "/", "%", "<", ">", "!", "?", ":", "."];
 
 export function lex(src) {
   const toks = [];
@@ -63,6 +71,14 @@ export function lex(src) {
       adv(num[0].length);
       continue;
     }
+    // A string: only a module's name, in `use "name" x;`.
+    if (c === '"') {
+      const m = /^"([^"\n]*)"/.exec(src.slice(i, i + 256));
+      if (!m) throw new CompileError("unterminated string", line, col);
+      toks.push({ t: "str", s: m[1], ...at });
+      adv(m[0].length);
+      continue;
+    }
     const id = /^[A-Za-z_][A-Za-z0-9_]*/.exec(src.slice(i, i + 256));
     if (id) {
       toks.push({ t: KEYWORDS.has(id[0]) ? id[0] : "id", s: id[0], ...at });
@@ -87,7 +103,15 @@ export function parse(src) {
   const expect = (t, what = `'${t}'`) => (at(t) ? next() : fail(`expected ${what}, found '${peek().s}'`));
   const pos = (tok) => ({ line: tok.line, col: tok.col });
 
-  const prog = { ins: [], outs: [], queues: [], fns: new Map(), body: [] };
+  const prog = { ins: [], outs: [], queues: [], devices: [], fns: new Map(), body: [] };
+  // A stream's name: a name, or an instance's port (`s.top`).
+  const streamName = () => {
+    const st = expect("id", "a stream name");
+    if (!at(".")) return { name: st.s };
+    next();
+    const port = expect("id", "a port name");
+    return { name: `${st.s}.${port.s}`, port: true };
+  };
   const names = new Map();   // top-level declared names, for duplicate checks
   const declare = (tok, kind) => {
     if (names.has(tok.s)) fail(`'${tok.s}' is already declared`, tok);
@@ -101,9 +125,9 @@ export function parse(src) {
     if (at("(")) { next(); const e = expr(); expect(")"); return e; }
     if (at("id") && READS.has(tok.s) && peek(1).t === "(") {
       next(); next();
-      const st = expect("id", "a stream name");
+      const st = streamName();
       expect(")");
-      return { k: "read", stream: st.s, op: tok.s, ...pos(tok) };
+      return { k: "read", stream: st.name, op: tok.s, ...pos(tok) };
     }
     if (at("id")) {
       next();
@@ -163,11 +187,11 @@ export function parse(src) {
     const tok = peek();
     if (at("id") && EMITS.has(tok.s) && peek(1).t === "(") {
       next(); next();
-      const st = expect("id", "a stream name");
+      const st = streamName();
       expect(",");
       const value = expr();
       expect(")");
-      return { k: "emit", stream: st.s, op: tok.s, value, ...pos(tok) };
+      return { k: "emit", stream: st.name, op: tok.s, value, ...pos(tok) };
     }
     if (DECL.has(tok.t)) {
       next();
@@ -294,6 +318,18 @@ export function parse(src) {
       continue;
     }
     if (at("fn")) { next(); fnDef(); continue; }
+    if (at("use")) {
+      // use stack s, t;  -- instances of a library module, one per name
+      next();
+      const mod = at("str") ? next() : expect("id", "a module's name");
+      do {
+        const name = expect("id", "a name for the instance");
+        declare(name, "device");
+        prog.devices.push({ module: mod.s, name: name.s, ...pos(name) });
+      } while (at(",") && next());
+      expect(";");
+      continue;
+    }
     if (at("queue")) {
       // queue q[64];  -- a FIFO of that many places, a belt on the board
       next();
@@ -355,7 +391,7 @@ function hasEffects(s, fns, seen = new Set()) {
 }
 
 export function normalize(prog) {
-  const stream = prog.queues.length > 0 || hasEffects(prog.body, prog.fns) ||
+  const stream = prog.queues.length > 0 || (prog.devices || []).length > 0 || hasEffects(prog.body, prog.fns) ||
     [...prog.fns.values()].some(fn => hasEffects(fn.body, prog.fns) || hasEffects(fn.ret, prog.fns));
   prog.mode = stream ? "stream" : "activation";
   checkStreams(prog);
@@ -377,9 +413,18 @@ const pos0 = (d) => ({ line: d.line, col: d.col });
 function checkStreams(prog) {
   const ins = new Set(prog.ins.map(d => d.name)), outs = new Set(prog.outs.map(d => d.name));
   const qs = new Set(prog.queues.map(d => d.name));
+  const devs = new Set((prog.devices || []).map(d => d.name));
   const walk = (s) => {
     if (!s || typeof s !== "object") return;
     if (Array.isArray(s)) { s.forEach(walk); return; }
+    if ((s.k === "read" || s.k === "emit") && (s.stream.includes(".") || devs.has(s.stream))) {
+      // A module instance's port: that the port exists is devices.js's to say.
+      const [dev] = s.stream.split(".");
+      if (!devs.has(dev)) throw new CompileError(`'${dev}' is not a module instance (declare it: use <module> ${dev};)`, s.line, s.col);
+      if (!s.stream.includes(".")) throw new CompileError(`'${dev}' is a module: name one of its ports, as ${dev}.port`, s.line, s.col);
+      for (const v of Object.values(s)) if (typeof v === "object") walk(v);
+      return;
+    }
     if (s.k === "read" && !ins.has(s.stream) && !qs.has(s.stream)) {
       throw new CompileError(outs.has(s.stream) ? `'${s.stream}' is an output: it cannot be read` : `'${s.stream}' is not an input or a queue`, s.line, s.col);
     }

@@ -50,6 +50,7 @@ export class Interpreter {
     this.inputs = new Map(this.prog.ins.map(d => [d.name, { v: (inputs[d.name] || []).map(Math.fround), at: 0 }]));
     this.outputs = new Map(this.prog.outs.map(d => [d.name, []]));
     this.queues = new Map(this.prog.queues.map(d => [d.name, { v: [], cap: d.cap, d }]));
+    this.initDevices();
     this.maxOut = maxOut;
     let reason = "done";
     try {
@@ -79,6 +80,7 @@ export class Interpreter {
     this.inputs = new Map(this.prog.ins.map(d => [d.name, { v: [], at: 0 }]));
     this.outputs = new Map(this.prog.outs.map(d => [d.name, []]));
     this.queues = new Map((this.prog.queues || []).map(d => [d.name, { v: [], cap: d.cap, d }]));
+    this.devices = new Map();          // a read from one stops the count: not a known count
     this.maxOut = Infinity;
     const env = new Env(new Map(vars));
     let n = 0;
@@ -91,6 +93,23 @@ export class Interpreter {
     return n;
   }
 
+  // A module instance's port, by its canonical stream name (`s.#i0`, set by
+  // devices.js bindDevices()): { d, ins, got, port }, or null.
+  device(stream) {
+    const m = /^(.*)\.#([io])(\d+)$/.exec(stream);
+    if (!m) return null;
+    const dv = this.devices.get(m[1]);
+    if (!dv) throw new CompileError(`'${m[1]}' was never bound to a module`);
+    return { ...dv, port: Number(m[3]) };
+  }
+  initDevices() {
+    this.devices = new Map((this.prog.devices || []).map(d => {
+      if (!d.run) throw new CompileError(`the module instance '${d.name}' was never bound to the library`, d.line, d.col);
+      const nIn = d.inNames.length, nOut = d.outNames.length;
+      return [d.name, { d, ins: Array.from({ length: nIn }, () => []), got: new Array(nOut).fill(0) }];
+    }));
+  }
+
   burn(s) {
     if (--this.fuel < 0) throw new Stop("fuel");
   }
@@ -101,6 +120,8 @@ export class Interpreter {
       case "assign": env.set(s, this.eval(s.value, env)); return;
       case "emit": {
         const v = this.eval(s.value, env);
+        const dv = this.device(s.stream);
+        if (dv) { dv.ins[dv.port].push(Math.fround(v)); return; }
         const q = this.queues.get(s.stream);
         if (q) {
           if (q.v.length >= q.cap) throw new CompileError(`queue '${s.stream}' overflowed its ${q.cap} places`, s.line, s.col);
@@ -158,6 +179,14 @@ export class Interpreter {
       case "cond": return this.test(e.c, env) ? this.eval(e.a, env) : this.eval(e.b, env);
       case "call": return this.call(e, env);
       case "read": {
+        const dv = this.device(e.stream);
+        if (dv) {
+          // The instance's next value on that port: its netlist run on
+          // everything emitted to it so far (devices.js makeRunner()).
+          const out = dv.d.run(dv.ins)[dv.port];
+          if (dv.got[dv.port] >= out.length) throw new Stop("device");
+          return out[dv.got[dv.port]++];
+        }
         const q = this.queues.get(e.stream);
         if (q) {
           if (!q.v.length) throw new Stop("empty queue");

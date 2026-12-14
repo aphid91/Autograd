@@ -3956,6 +3956,7 @@ source --parse.js--> AST --lower.js--> netlist --layout.js--> stamp
 | `dense.js` | the small-net placer: no gap, hand-offs by adjacency, every candidate routed (an experiment) |
 | `modlib.js`, `modsheet.js` | functional modules: matching by function, a module from a stamp, mining the corpus, exact modules (a stamp holding state); the stamp menu's sheet |
 | `loops.js` | loop weights: which loops each run is in, a known count or the player's guess, and the dial's curve |
+| `devices.js` | module instances in a program (`use stack s;`): binding them to the library, their ports' canonical streams, and the interpreter's runner |
 | `library.js` | the module library: signatures, a module laid out alone, macros' entries, the board round trip (`entryStamp`, `captureEntry`), export/import |
 | `domain.js` | the integer and boolean modes: wire types, how each wire is read, the rewrite they allow, `lowerIn()` |
 | `modules.js` | the module library: the idioms' descriptions, layer names and colours, the weighted cost, the search-driven rewrite |
@@ -4564,6 +4565,100 @@ Tried and **not** kept: rerouting only the congested nets after the first
 negotiation round (incremental PathFinder). 7% faster, but 1.8% worse
 (Run-length encode +11%): rerouting the rest each round with the updated
 prices is what keeps them out of each other's way.
+
+### Module instances: `use`, and `emit` / `read` on ports
+
+A program can hold an instance of a library module and talk to it through
+its ports, which are streams:
+
+```
+use acc s;                       // one instance of the library's "acc"
+use "compare-exchange" ce;       // a name that is not an identifier
+emit(s.a, v);                    // to an input port
+let t = read(s.sum);             // from an output port
+fn lo(p, q) { emit(ce.a, p); emit(ce.b, q); let h = read(ce.hi); return read(ce.lo); }
+```
+
+**One instance, shared.** Every emit to a port, from any call site, in
+any loop or branch, joins the one ordered stream into that port, and
+every read of an output port splits off the one stream out of it -- the
+stream machinery inputs, outputs and queues already use (a queue is the
+one-port case: its FIFO between its push stream and its pop stream). So a
+stateful module (a stack, a RAM, a running total) means something, and a
+pure one trades throughput for area: ten call sites, one multiplier. The
+inlined `fn` and the functional modules stay for parallel copies. A
+function wrapping an emit and a read is a "method" with no new mechanism,
+since functions are inlined and may already touch streams; nested calls
+through one instance work (`lo(lo(a, b), c)`), and so does emitting into
+an instance a value read from it.
+
+- **Ports** are named by their name with anything but letters, digits and
+  `_` dropped ("in 0" is `in0`), or by position (`in0`, `out1`).
+  `bindDevices()` rewrites every port a read or an emit names to one
+  canonical stream (`s.#i0`), or the two spellings of one port would be
+  two streams into it. It runs in `compile()` and in the editor's live
+  lowering (`libModules()`); the parser knows only that `s` is an
+  instance, since which ports a module has is the library's business.
+- **The lowering** (`Lowerer.device()`) builds the module's netlist once,
+  after the queues: each input port fed by its emit stream, each output
+  port read by its read stream, its machines one module instance of the
+  module's name -- so it is laid out as a block (an exact module's own
+  layout, where the instance is wired as it, which it is by construction)
+  on a layer of that name. Two things it needed:
+  - **Its inputs are back edges.** A value read from the instance may be
+    emitted back into it (`ce.a <- ce.hi`): a cycle through the shared
+    instance, which its tokens' order makes sound, as a queue's is. The
+    topological order refused it ("a cycle without a back edge") until the
+    input feeds were marked, as a loop's way round is; and a cycle inside
+    the module is found by a DFS and marked the same way.
+  - **No rewrite touches it** (`node.device`; `search.js` `pieces()` and
+    modlib's sets skip such machines). The compare-exchange is also a
+    functional module, and the rewriter found the instance's own machines
+    computing it and replaced them -- dropping those back edges. The
+    program asked for this module; for a stateful one a rewrite could
+    change what it does.
+- **The interpreter** (the oracle) runs an instance as its module's own
+  netlist in the token simulator (`makeRunner()`): a read takes the next
+  value of that port from running it on everything emitted so far.
+  Exact, because a dataflow network's outputs are a function of its inputs
+  whatever the timing (Kahn); quadratic, which is fine for an oracle, and
+  memoised on the input counts. Port nodes are renamed by position (names
+  need not be unique) and an output driving two edges gets explicit copy
+  forks, which the simulator wants.
+- **A Source feeding a belt is a module's machine**, not a constant
+  (`moduleFromStamp()`): a compiled program's stamp has them (the forever
+  loop's "go round"), and making a module from one failed with "a
+  constant's Source must sit against the port it feeds" until it was. Only
+  a Source handing its value straight into a machine is a docked constant.
+  Exact matching compares a Source's value.
+- **Errors**, each with its line: no such module; no such port (with the
+  module's ports listed); emitting to an output or reading an input; a
+  name that is not an instance; an instance named without a port; a port
+  nothing is ever emitted to; an instance nothing is ever read from (it
+  would do nothing anyone can see). An output port nobody reads dangles:
+  what reaches it is discarded.
+
+Semantics worth knowing: every emit makes whatever the module makes of
+it, and a read takes the **next** value, not the latest -- a loop that
+emits three times and reads once leaves two waiting on the belt. And the
+belts between the program and an instance hold few values, so emitting
+many before reading any can jam, as a queue can.
+
+Tests: a running total from one call site and two, by name and by
+position, in a loop, in a branch, behind a function; the compare-exchange
+nested and fed back into itself; under Integers; every error; and a module
+written as a program, compiled, made a module from its stamp and used --
+its own layout offered, matched and right on the board. Each is checked
+interpreter against board and by LVS. Mutation-tested: a read taking the
+latest value, ports not made canonical, the input feeds not back edges,
+and the rewriter allowed in each fail them. Checked in Chromium: a
+program `use`-ing a library module counts its machines live and compiles
+on the worker with the module's layer.
+
+Next (phase 2 and on): call sugar (`let y = f(a, b)` for a module whose
+ports line up), multiple results, method headers stored with a module, and
+modules written in the language (`device stack { ... }`), of which a queue
+would be the built-in case.
 
 ### Experiments on the score
 

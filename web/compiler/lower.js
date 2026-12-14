@@ -54,6 +54,7 @@
 import { CompileError } from "./parse.js";
 import * as ops from "./ops.js";
 import { Interpreter } from "./interp.js";
+import { portNodes, isMember } from "./devices.js";
 
 const f = Math.fround;
 const FUEL = 100000;          // iterations of a compile-time loop
@@ -816,9 +817,85 @@ export class Lowerer {
       fifo.ins[0] = this.slot(this.toDyn("E", pushes).v);
       this.setRelay(this.toDyn("R", pops).v, this.out(fifo, 0));
     }
+    for (const d of this.prog.devices || []) this.device(d, top);
     return { inputs, outputs, drains };
   }
 }
+
+// --- module instances (devices.js) ---------------------------------------------
+//
+// An instance is a queue with more ports: its module's netlist, built once,
+// each input port fed by the one ordered stream of every emit to it, each
+// output port read by the one stream every read of it splits. Its machines
+// are one module instance (type: the module's name), so the layout places it
+// as a block -- the module's own layout, where it has one -- on its own layer.
+Lowerer.prototype.device = function (d, top) {
+  if (!d.def) throw new CompileError(`the module instance '${d.name}' was never bound to the library`, d.line, d.col);
+  const net = d.def.net;
+  const byId = new Map(net.nodes.map(n => [n.id, n]));
+  const { ins, outs } = portNodes(net);
+  const inst = this.newInstance(d.def.name);
+  const made = new Map();             // module node id -> lowering node
+  for (const n of net.nodes) {
+    if (n.type === "seed") { made.set(n.id, this.node("seed", 0, 1, { value: n.value ?? 1 })); continue; }
+    if (!isMember(n)) continue;
+    const info = this.M.get(n.type);
+    if (!info) throw new CompileError(`the module '${d.def.name}' holds a '${n.type}', which this build does not know`, d.line, d.col);
+    // `device`: no rewrite (modlib.js, domain.js via search.js pieces())
+    // touches an instance's machines -- the program asked for this module.
+    const m = this.node(n.type, info.nIn, info.nOut, { mod: inst.id, device: d.name, ...(n.label ? { label: n.label } : {}), ...(n.emit !== undefined ? { emit: n.emit } : {}) });
+    for (const [ch, v] of Object.entries(n.consts || {})) m.ins[Number(ch)] = { c: Math.fround(v) };
+    made.set(n.id, m);
+  }
+  // Its loops: an edge closing a cycle among the members is a back edge,
+  // as a lowered loop's way round is (topoOrder() and fanout() rely on it).
+  const inner = net.edges.filter(e => made.has(e.from[0]) && made.has(e.to[0]) && isMember(byId.get(e.to[0])));
+  const succ = new Map();
+  for (const e of inner) { if (!succ.has(e.from[0])) succ.set(e.from[0], []); succ.get(e.from[0]).push(e); }
+  const back = new Set(), state = new Map();
+  const visit = (id) => {
+    state.set(id, 1);
+    for (const e of succ.get(id) || []) {
+      const t = e.to[0];
+      if (state.get(t) === 1) back.add(e);
+      else if (!state.has(t)) visit(t);
+    }
+    state.set(id, 2);
+  };
+  for (const id of made.keys()) if (!state.has(id)) visit(id);
+  for (const e of inner) {
+    const src = byId.get(e.from[0]), to = made.get(e.to[0]);
+    if (src.type === "seed") {
+      // The module's own token: a seeded run fed by nothing.
+      made.get(src.id).seeds = e.seeds?.length ? [...e.seeds] : [src.value ?? 1];
+      to.ins[e.to[1]] = { w: this.out(made.get(src.id), 0) };
+      continue;
+    }
+    to.ins[e.to[1]] = { w: this.out(made.get(src.id), e.from[1]), ...(e.seeds?.length ? { seeds: [...e.seeds] } : {}), ...(back.has(e) || e.seeds?.length ? { back: true } : {}) };
+  }
+  // Inputs: every emit to the port, as one stream.
+  ins.forEach((pn, k) => {
+    const x = top.E.get(`${d.name}.#i${k}`);
+    if (!x || isEmpty(x)) throw new CompileError(`nothing is ever emitted to '${d.name}.${d.inNames[k]}'`, d.line, d.col);
+    const v = this.toDyn("E", x).v;
+    // A back edge, as a loop's way round is: a value read from the instance
+    // may be emitted back into it (ce.a <- ce.hi), a cycle through the
+    // shared instance that its tokens' order makes sound, as a queue's is.
+    for (const e of net.edges) if (e.from[0] === pn.id) made.get(e.to[0]).ins[e.to[1]] = this.slot(v, { back: true });
+  });
+  // Outputs: every read of the port, split from one stream. An output
+  // nothing reads is left dangling: what reaches it is discarded.
+  let read = 0;
+  outs.forEach((pn, k) => {
+    const x = top.R.get(`${d.name}.#o${k}`);
+    if (!x || isEmpty(x)) return;
+    const e = net.edges.find(q => q.to[0] === pn.id);
+    if (!e) throw new CompileError(`the module '${d.def.name}' does not drive its output '${d.outNames[k]}'`, d.line, d.col);
+    this.setRelay(this.toDyn("R", x).v, this.out(made.get(e.from[0]), e.from[1]));
+    read++;
+  });
+  if (!read) throw new CompileError(`nothing is ever read from '${d.name}': it would do nothing anyone can see`, d.line, d.col);
+};
 
 // --- clean-up passes -------------------------------------------------------------
 
@@ -974,7 +1051,7 @@ function fanout(L, live, order, copier = null) {
     const prod = L.nodes[n];
     if (prod.type === "seed") {
       // A seed is not a machine: each use is its own seeded stub.
-      for (const u of list) edges.push({ from: [n, ch], to: [u.node, u.ch], seeds: [prod.value ?? 1], back: u.back });
+      for (const u of list) edges.push({ from: [n, ch], to: [u.node, u.ch], seeds: prod.seeds ? [...prod.seeds] : [prod.value ?? 1], back: u.back });
       continue;
     }
     list.sort((a, b) => pos(a) - pos(b));

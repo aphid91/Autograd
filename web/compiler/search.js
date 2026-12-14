@@ -187,7 +187,9 @@ export function pieces(L, live, maxSize = 4) {
       uses.get(k).push(id);
     }
   }
-  const pure = (id) => live.has(id) && PURE.includes(L.nodes[id].type);
+  // A module instance's machines (lower.js device()) are the module's, not
+  // a piece to replace.
+  const pure = (id) => live.has(id) && PURE.includes(L.nodes[id].type) && L.nodes[id].device === undefined;
   const found = [];
   const seen = new Set();
   for (const root of live) {

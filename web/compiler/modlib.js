@@ -101,7 +101,7 @@ const modConsts = (mod) => mod.net.nodes.flatMap(n => Object.values(n.consts || 
 
 // Connected sets of pure machines (adjacent through a wire), sizes lo..hi.
 function connectedSets(L, live, lo, hi) {
-  const pure = [...live].filter(id => PURE_SET.has(L.nodes[id].type));
+  const pure = [...live].filter(id => PURE_SET.has(L.nodes[id].type) && L.nodes[id].device === undefined);
   const isP = new Set(pure);
   const adj = new Map(pure.map(id => [id, new Set()]));
   for (const id of pure) for (const sl of L.nodes[id].ins) if (sl?.w && isP.has(sl.w.n) && !sl.back) { adj.get(id).add(sl.w.n); adj.get(sl.w.n).add(id); }
@@ -312,6 +312,7 @@ export function mine(T, programs, { maxSize = 5, minUses = 3 } = {}) {
   for (const p of programs) {
     let prog;
     try { prog = parse(p.text); } catch { continue; }
+    if (prog.devices?.length) continue;          // uses module instances: not mined
     let captured = null;
     lower(T, prog, { rewrite: (L, io, live) => { captured = { L, live }; return live; } });
     const { L, live } = captured;
@@ -494,15 +495,19 @@ export function moduleFromStamp(T, stamp, choices) {
   try { P = placeOnBoard(T, { entries, w: stamp.w + 2, h: stamp.h + 2 }); } catch (e) { return { error: `the stamp does not fit together: ${e.message}` }; }
   const { board, sim, ox, oy } = P;
   const rowOf = (e) => board.entityAt(ox + e.dx, oy + e.dy);
-  // Members: every machine but a constant's Source.
+  // Members: every machine but a constant's Source -- one that hands its
+  // value straight into a machine and feeds no belt. A Source feeding a
+  // belt is a constant *stream* (a compiled program's "go round", say), and
+  // is a member like any machine.
   const members = [], memberOfRow = new Map();
   const sources = new Map();       // row -> entry
+  const beltFrom = new Set([...sim.segments.values()].map(s => s.srcRow).filter(Boolean));
   stamp.entries.forEach((e, i) => {
     if (e.type === "belt" || e.type === "under") return;
     const t = typeByName(T, e.type)?.td.name ?? e.type;
-    if (t === "source") { sources.set(rowOf(e), e); return; }
+    if (t === "source" && !beltFrom.has(rowOf(e))) { sources.set(rowOf(e), e); return; }
     memberOfRow.set(rowOf(e), members.length);
-    members.push({ e: i, type: t });
+    members.push({ e: i, type: t, ...(t === "source" ? { emit: Math.fround(e.emit ?? 0) } : {}) });
   });
   // Pure machines and no seeds: a functional module, put in place of any
   // piece computing the same thing. Anything else -- a Route, a Merge, a
@@ -513,7 +518,7 @@ export function moduleFromStamp(T, stamp, choices) {
   const exact = seeded || members.some(m => !PURE_SET.has(m.type));
   const beltAt = new Map(stamp.entries.filter(e => e.type === "belt").map(e => [`${e.dx},${e.dy}`, e]));
   const seedRuns = ports.filter(p => p.kind === "seed");
-  const nodes = members.map((m, i) => ({ id: i, type: m.type, consts: {} }));
+  const nodes = members.map((m, i) => ({ id: i, type: m.type, consts: {}, ...(m.emit !== undefined ? { emit: m.emit } : {}) }));
   const edges = [];
   const inNode = (k) => members.length + k, outNode = (k) => members.length + ins.length + k;
   const seedNode = (k) => members.length + ins.length + outs.length + k;
@@ -561,7 +566,7 @@ export function moduleFromStamp(T, stamp, choices) {
     if (e.type === "belt") o.seed = exact ? (e.seed ?? null) : null;
     if (e.type === "under") { o.exit = !!e.exit; o.partner = e.partner ?? null; }
     const row = rowOf(e);
-    if (memberOfRow.has(row)) o.m = memberOfRow.get(row);
+    if (memberOfRow.has(row)) { o.m = memberOfRow.get(row); if (members[o.m].emit !== undefined) o.emit = members[o.m].emit; }
     else if (sources.has(row)) {
       const [, , r2, c2] = sim.edges.find(([r1]) => r1 === row) || [];
       if (r2 === undefined) return null;
@@ -618,6 +623,7 @@ function wiring(net) {
   return { nMem, nodes: net.nodes, fed, outs };
 }
 const sameSeeds = (a, b) => a.length === b.length && a.every((v, i) => Object.is(Math.fround(v), Math.fround(b[i])));
+const sameEmit = (a, b) => (a.type !== "source" || Object.is(Math.fround(a.emit ?? 0), Math.fround(b.emit ?? 0)));
 const sameConsts = (a, b) => {
   const ka = Object.keys(a), kb = Object.keys(b);
   return ka.length === kb.length && ka.every(k => k in b && Object.is(Math.fround(a[k]), Math.fround(b[k])));
@@ -645,7 +651,7 @@ export function exactEntryFor(mod, sub, inst) {
     const a = A.nodes[i];
     for (let j = 0; j < n; j++) {
       const b = B.nodes[j];
-      if (used[j] || b.type !== a.type || !sameConsts(a.consts || {}, b.consts || {})) continue;
+      if (used[j] || b.type !== a.type || !sameConsts(a.consts || {}, b.consts || {}) || !sameEmit(a, b)) continue;
       map[i] = j; used[j] = true;
       if (portOk(i) && go(i + 1)) return true;
       map[i] = -1; used[j] = false;

@@ -16,6 +16,7 @@ import { lower, census, machineInfo } from "./lower.js";
 import { layout } from "./layout.js";
 import { lowerIn } from "./domain.js";
 import { moduleRewriter, exactEntryFor } from "./modlib.js";
+import { bindDevices } from "./devices.js";
 import { instances, subnet, layoutModule, entryFromDense } from "./library.js";
 import { denseLayout, DENSE_VERSION } from "./dense.js";
 import { layoutScore } from "./layout.js";
@@ -112,6 +113,9 @@ export function compile(T, source, opts = {}) {
   // piece computing what it computes -- in float mode bit for bit, under a
   // contract as that contract reads values.
   const mods = (opts.modules || []).filter(m => m && m.net);
+  // Module instances the program declares (`use stack s;`): bound to the
+  // library's modules (devices.js).
+  bindDevices(T, prog, mods);
   // Exact modules (state: a Route, a Merge, a seed) are not rewritten in:
   // they stand in for a piece wired exactly like them (exactModuleEntry()).
   const fmods = mods.filter(m => !m.exact), xmods = mods.filter(m => m.exact);
