@@ -800,7 +800,7 @@ function drained(L) {
 }
 
 // Ancestors before descendants, ignoring the back edges of loops.
-function topoOrder(L, live) {
+function topoOrder(L, live, seed = 0) {
   const indeg = new Map(), succ = new Map();
   for (const id of live) { indeg.set(id, 0); succ.set(id, []); }
   for (const id of live) {
@@ -812,10 +812,16 @@ function topoOrder(L, live) {
   }
   // Ready nodes in creation order, which follows the source: an output,
   // made last, comes after the machines that also read what it reads.
+  // With a seed (lower()'s opts.orderSeed), ties go at random instead:
+  // every topological order keeps the chains acyclic, and which one copies
+  // are chained along decides how many forks are needed.
+  let s = seed >>> 0;
+  const rnd = () => ((s = (s * 1664525 + 1013904223) >>> 0) / 2 ** 32);
   const order = new Map(), q = [...live].filter(id => indeg.get(id) === 0);
   while (q.length) {
     let bi = 0;
-    for (let i = 1; i < q.length; i++) if (q[i] < q[bi]) bi = i;
+    if (seed) bi = Math.floor(rnd() * q.length);
+    else for (let i = 1; i < q.length; i++) if (q[i] < q[bi]) bi = i;
     const id = q.splice(bi, 1)[0];
     order.set(id, order.size);
     for (const t of succ.get(id)) {
@@ -961,7 +967,7 @@ export function lower(T, prog, opts = {}) {
   const { L, io, live: live0 } = valueGraph(T, prog);
   let live = live0;
   if (opts.rewrite) { opts.rewrite(L, io, live); live = drained(L); }
-  const order = topoOrder(L, live);
+  const order = topoOrder(L, live, opts.orderSeed || 0);
   const { edges, forks } = fanout(L, live, order, opts.copier?.(L, live));
   // Renumber densely, in creation order.
   const keep = [...live, ...forks].sort((a, b) => a - b);

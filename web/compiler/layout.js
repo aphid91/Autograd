@@ -157,6 +157,13 @@ function buildBlock(T, n, dir, flip, usedOut) {
   };
 }
 
+// Every orientation of machine n that can dock its constants (dense.js).
+export function blockVariants(T, n, usedOut) {
+  const out = [];
+  for (let d = 0; d < 4; d++) for (const fl of [false, true]) { const b = buildBlock(T, n, d, fl, usedOut); if (b) out.push(b); }
+  return out;
+}
+
 // --- units: machines joined directly, no belt between -----------------------
 //
 // A unit is a set of machines (with their docked constants) whose ports

@@ -3953,6 +3953,7 @@ source --parse.js--> AST --lower.js--> netlist --layout.js--> stamp
 | `bench.js` | the layout benchmark's corpus: bigger programs, with inputs (`tests/bench_layout.mjs`) |
 | `onboard.js` | the stamp on a real `Board` + `Sim`: `lvs()` and `runOnBoard()` |
 | `compile.js` | the front door: source -> `{ net, lay, stamp, pins, census }`, each module type's entries tagged with its layer; `opts.domain` |
+| `dense.js` | the small-net placer: no gap, hand-offs by adjacency, every candidate routed (an experiment) |
 | `library.js` | the module library: signatures, a module laid out alone, macros' entries, the board round trip (`entryStamp`, `captureEntry`), export/import |
 | `domain.js` | the integer and boolean modes: wire types, how each wire is read, the rewrite they allow, `lowerIn()` |
 | `modules.js` | the module library: the idioms' descriptions, layer names and colours, the weighted cost, the search-driven rewrite |
@@ -4494,6 +4495,52 @@ interpreter's answers on the board; a turned machine, a changed constant
 and a missing label are refused; export/import round-trips; every program
 compiles with modules as blocks and passes LVS. Checked in Chromium: Edit
 on board, place, box-select, Save selection saved the layout.
+
+### Small nets: the dense placer (an experiment, not wired in)
+
+Add and multiply came out 9×9 with 22 belts at any effort, where a hand
+layout needs almost none. Not an annealer bug: the main placer's model
+cannot express the answer. Units are kept a gap apart, so every edge not
+docked in the greedy pre-pass costs a belt (here: none docked); it
+optimises pin-to-pin distance rather than routed length; stubs sit outside
+a margin; and on a net this small every seed converges to the same
+layout, so Deep buys nothing.
+
+[compiler/dense.js](compiler/dense.js) is the placer for small nets: no
+gap, a machine may touch another wherever the two faces are a connection
+the netlist wants (a hand-off, no belt) and every other port keeps its cell
+free, each candidate **routed for real** (A* with tunnels over typed arrays,
+generation-stamped), annealed with restarts. A lower bound (pin distances
+plus the bodies' box) rejects a move without routing when even the bound
+would be refused, which leaves the Metropolis decision unchanged.
+`opts.pins` lays out a module (pins at its ports, each reachable from
+outside) rather than a program (stubs on the edge).
+
+Measured, LVS clean throughout:
+
+| | main placer | dense |
+|---|---|---|
+| programs of 3-6 machines (score) | 525 (Thorough, ~0.1 s each) | 353 (-33%; 0.2-29 s each) |
+| the corpus' 62 module signatures | 1,638 (`layoutModule`, tries 4, 4.8 s) | 1,130 (-31%, 97 s) |
+| every program, modules as blocks (2 seeds) | flat 28,173; auto blocks 27,970 | **dense blocks 25,015 (-11%)** |
+
+With dense blocks the sorting network is -25%, the 4-bit adder -34%, the
+4-bit compare -26%; a few loop-heavy programs are worse (Newton +16%,
+Mandelbrot +9%). Find and replace **failed to route** with dense blocks (a
+tight module can leave a pin in a pocket two runs must share); it was
+counted at its flat score. Before wiring this in: a pin must have its own
+way out (or the layout falls back to flat for that module), seeds of more
+than one on a run (`in turn`'s rings) are unsupported, and a stub could be
+the pin itself when the pin is on the box's edge.
+
+`lower()`'s **`opts.orderSeed`** breaks ties in the topological order at
+random. Every topological order keeps copy chains acyclic, and which one
+the chains follow decides how many forks are needed: the best of 32
+orders saved 38 machines over the corpus (-3.5%, forks 175 -> 137; Add and
+multiply loses its fork, since its uses can chain through the Mac). The
+token simulator agrees on every order tried; one order of Sum to n defeats
+the main layout at every spacing ("routing did not converge"), so a choice
+must fall back past an order that does not lay out. Not on by default.
 
 ### Checking it
 

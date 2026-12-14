@@ -316,3 +316,24 @@ export function captureEntry(T, net, inst, stamp) {
     direct, hand: true,
   } };
 }
+
+// A module compacted by dense.js (pins mode) as an entry: machines and
+// docked Sources by member, belts and tunnels as laid, its pins and the
+// internal edges it made as hand-offs.
+export function entryFromDense(d, sub, inst) {
+  const nMem = inst.members.length;
+  const ents = d.entries.map(e => {
+    const o = { type: e.type, x: e.dx, y: e.dy, dir: e.dir, flip: !!e.flip };
+    if (e.type === "belt") o.seed = e.seed ?? null;
+    if (e.type === "under") { o.exit = !!e.exit; o.partner = e.partner; }
+    if (e.node !== undefined && e.node < nMem) o.m = e.node;
+    if (e.constFor) { o.dockFor = [e.constFor[0], e.constFor[1]]; o.emit = e.emit; }
+    return o;
+  });
+  const pins = [
+    ...d.pins.ins.map(p => ({ port: `i${sub.nodes[p.node].index}`, x: p.x, y: p.y, face: p.face })),
+    ...d.pins.outs.map(p => ({ port: `o${sub.nodes[p.node].index}`, x: p.x, y: p.y })),
+  ];
+  const direct = [...d.direct].filter(e => e.from[0] < nMem && e.to[0] < nMem).map(e => `${e.from[0]}.${e.from[1]}>${e.to[0]}.${e.to[1]}`);
+  return { sig: inst.sig, type: inst.type, w: d.w, h: d.h, ents, pins, direct, dense: true };
+}
