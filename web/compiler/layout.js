@@ -28,6 +28,8 @@
 //                     pins: { ins: [{ name, x, y }], outs: [...] } }
 //   opts.headOn   every underground entrance is fed straight along its axis
 //                 (legal either way; side-loading is an aesthetic choice)
+//   opts.straightExits  and the belt out of every exit carries on straight
+//                 before it turns (costly: see the router)
 //   opts.tries    lay out with that many seeds, keep the best (see layout())
 //   opts.seed     the annealer's seed
 //   opts.soft     false: the gap is a hard rule from the start (the old way)
@@ -1360,16 +1362,30 @@ function layoutOnce(T, net0, scale, opts) {
         // An underground jump: entrance here, exit 2..5 on, then straight on.
         if (ci === sI || ci === dI || need > 1) continue;
         // Head on (opts.headOn): the belt into an entrance runs along the
-        // tunnel's own axis, never into its side.
+        // tunnel's own axis, never into its side. opts.straightExits also
+        // has the belt out of an exit carry on along it before it may turn,
+        // so a jump lands one cell past that belt (`how` j + 8) unless it is
+        // the run's last and already faces on. Off by default: it cost +22%
+        // and 3x the time (many programs stop routing at the tightest
+        // spacing).
         if (opts.headOn && d !== a) continue;
         for (let j = 2; j <= 5; j++) {
           const ex = cx + STEP[d][0] * j, ey = cy + STEP[d][1] * j;
           const ax = ex + STEP[d][0], ay = ey + STEP[d][1];
           if (!inside(ax, ay)) break;
           if (idx(ex, ey) === dI || idx(ex, ey) === sI || idx(ax, ay) === sI || !passable(ex, ey, k) || !passable(ax, ay, k)) continue;
-          const ei = idx(ex, ey), ai = idx(ax, ay), ns = enc(ai, d, 1);
-          const ng = gs + cost(ei, false) + cost(ai, false) + UG + turn + extraCost(ei) + extraCost(ai) + ugCost(cx, cy, d, j);
-          if (ng < gOf(ns)) { setG(ns, ng, st, j); heap.push(ng + hh(ax, ay), ns); }
+          const ei = idx(ex, ey), ai = idx(ax, ay);
+          let ng = gs + cost(ei, false) + cost(ai, false) + UG + turn + extraCost(ei) + extraCost(ai) + ugCost(cx, cy, d, j);
+          let ns = enc(ai, d, 1), lx = ax, ly = ay, hw = j;
+          if (opts.straightExits && ai === dI) { if (D.face !== d) continue; }
+          else if (opts.straightExits) {
+            lx = ax + STEP[d][0]; ly = ay + STEP[d][1];
+            if (!inside(lx, ly) || idx(lx, ly) === sI || !passable(lx, ly, k)) continue;
+            const bi = idx(lx, ly);
+            ng += cost(bi, false) + extraCost(bi);
+            ns = enc(bi, d, 1); hw = j + 8;
+          }
+          if (ng < gOf(ns)) { setG(ns, ng, st, hw); heap.push(ng + hh(lx, ly), ns); }
         }
       }
     }
@@ -1385,11 +1401,13 @@ function layoutOnce(T, net0, scale, opts) {
       const ci = cellOf(rev[i]), x = ci % W, y = Math.floor(ci / W);
       const nextSt = rev[i + 1];
       if (nextSt === undefined) { path.push({ x, y, kind: "belt", dir: D.face }); break; }
-      const d = Math.floor(nextSt / LV) % 5, j = rhow[nextSt];
+      const d = Math.floor(nextSt / LV) % 5, hw = rhow[nextSt], j = hw & 7;
       if (j === 0) path.push({ x, y, kind: "belt", dir: d });
       else {
         path.push({ x, y, kind: "in", dir: d });
         path.push({ x: x + STEP[d][0] * j, y: y + STEP[d][1] * j, kind: "out", dir: d });
+        // Head on: the exit's straight belt, the cell the jump passed.
+        if (hw & 8) path.push({ x: x + STEP[d][0] * (j + 1), y: y + STEP[d][1] * (j + 1), kind: "belt", dir: d });
       }
     }
     // A path may not use a surface cell twice. (Mostly a long seeded ring
@@ -1452,7 +1470,7 @@ function layoutOnce(T, net0, scale, opts) {
   for (const p of pins.outs) p.e = nets.find(nt => nt.to.x === p.x && nt.to.y === p.y)?.last;
   const keep = [];
   for (let i = 0; i < N; i++) if (owner[i] === -2) keep.push({ x: i % W, y: Math.floor(i / W) });
-  const sq = opts.squeeze === false ? { entries, w: W, h: H } : squeeze(T, entries, keep, W, H);
+  const sq = opts.squeeze === false ? { entries, w: W, h: H } : squeeze(T, entries, keep, W, H, !!opts.straightExits);
   for (const p of [...pins.ins, ...pins.outs]) if (p.e) { p.x = p.e.dx; p.y = p.e.dy; }
   // Drop the squeezed-out entries, renumbering the partner links and `at`.
   const alive = sq.entries.map(e => !e.gone);
@@ -1485,7 +1503,7 @@ function layoutOnce(T, net0, scale, opts) {
     for (const run of runs.values()) { firstAt.set(`${run[0].dx},${run[0].dy}`, run[0]); lastAt.set(`${run[run.length - 1].dx},${run[run.length - 1].dy}`, run[run.length - 1]); }
     for (const p of pins.ins) p.e = firstAt.get(`${p.x},${p.y}`);
     for (const p of pins.outs) p.e = lastAt.get(`${p.x},${p.y}`);
-    const sq2 = squeeze(T, out, keep, W2, H2);
+    const sq2 = squeeze(T, out, keep, W2, H2, !!opts.straightExits);
     W2 = sq2.w; H2 = sq2.h;
     for (const p of [...pins.ins, ...pins.outs]) { if (p.e) { p.x = p.e.dx; p.y = p.e.dy; } delete p.e; }
     const map = [], kept = [];
@@ -1589,8 +1607,15 @@ function polishFinal(T, entries, W, H, keep, opts, net, pins) {
             let clash = false;
             for (let t = 0; t <= j && !clash; t++) if (ug[id(cx + STEP[d][0] * t, cy + STEP[d][1] * t) * 4 + L(d)] > 0) clash = true;
             if (clash) continue;
-            const ns = id(ax, ay) * 5 + d, ng = gs + j + 1 + turn;
-            if (ng < G(ns)) { set(ns, ng, st, j); heap.push(ng + hh(ax, ay), ns); }
+            let ns = id(ax, ay) * 5 + d, ng = gs + j + 1 + turn, hw = j, lx = ax, ly = ay;
+            // Straight exits (see the router), unless the cell after the
+            // exit is the run's last and already faces on.
+            if (opts.straightExits && !(id(ax, ay) === tI && !slideOut && face === d)) {
+              lx = ax + STEP[d][0]; ly = ay + STEP[d][1];
+              if (!free(lx, ly) || srcs.has(id(lx, ly))) continue;
+              ns = id(lx, ly) * 5 + d; ng += 1; hw = j + 8;
+            }
+            if (ng < G(ns)) { set(ns, ng, st, hw); heap.push(ng + hh(lx, ly), ns); }
           }
         }
       }
@@ -1604,9 +1629,12 @@ function polishFinal(T, entries, W, H, keep, opts, net, pins) {
         for (let i = 0; i < chain.length; i++) {
           const ci = Math.floor(chain[i] / 5), x = ci % W, y = Math.floor(ci / W), nk = chain[i + 1];
           if (nk === undefined) { path.push({ type: "belt", dx: x, dy: y, dir: face }); break; }
-          const d = nk % 5, j = how[nk];
+          const d = nk % 5, hw = how[nk], j = hw & 7;
           if (!j) path.push({ type: "belt", dx: x, dy: y, dir: d });
-          else { const ent = { type: "under", dx: x, dy: y, dir: d, exit: false }; const ex = { type: "under", dx: x + STEP[d][0] * j, dy: y + STEP[d][1] * j, dir: d, exit: true, partnerE: ent }; ent.partnerE = ex; path.push(ent, ex); }
+          else {
+            const ent = { type: "under", dx: x, dy: y, dir: d, exit: false }; const ex = { type: "under", dx: x + STEP[d][0] * j, dy: y + STEP[d][1] * j, dir: d, exit: true, partnerE: ent }; ent.partnerE = ex; path.push(ent, ex);
+            if (hw & 8) path.push({ type: "belt", dx: x + STEP[d][0] * (j + 1), dy: y + STEP[d][1] * (j + 1), dir: d });
+          }
         }
         // A path may not use a cell twice.
         if (new Set(path.map(c => id(c.dx, c.dy))).size !== path.length) path = null;
@@ -1654,7 +1682,7 @@ function polishFinal(T, entries, W, H, keep, opts, net, pins) {
 // one left. Nothing that points across it is lost: only a path's own cells
 // point at each other, and a machine's port cells are kept or pins. A
 // tunnel passing under the column just gets one shorter. Rows likewise.
-function squeeze(T, entries, keep, W, H) {
+function squeeze(T, entries, keep, W, H, straightExits = false) {
   const M = machineInfo(T);
   const fixedCells = (e) => {
     if (e.type === "belt" || e.type === "under") return [[e.dx, e.dy]];
@@ -1665,6 +1693,10 @@ function squeeze(T, entries, keep, W, H) {
   };
   const passes = (e, axis) => {
     if (e.type !== "belt" || e.seed !== null || e.pinEnd || !e.prevE || !e.nextE || e.node !== undefined) return false;
+    // Straight exits: the belt straight out of an exit goes only if the
+    // next one carries on the same way -- it would then be the exit's own.
+    // (Head on into an entrance needs nothing: the belt behind is in line.)
+    if (straightExits && e.prevE.type === "under" && e.prevE.exit && e.nextE.dir !== e.dir) return false;
     const a = e.prevE, b = e.nextE;
     if (axis === 0) return a.dy === e.dy && b.dy === e.dy && Math.abs(a.dx - e.dx) === 1 && Math.abs(b.dx - e.dx) === 1 && a.dx !== b.dx;
     return a.dx === e.dx && b.dx === e.dx && Math.abs(a.dy - e.dy) === 1 && Math.abs(b.dy - e.dy) === 1 && a.dy !== b.dy;

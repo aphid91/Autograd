@@ -4771,6 +4771,35 @@ the main layout at every spacing ("routing did not converge"), so a choice
 must fall back past an order that does not lay out -- which `compile()`
 does (below).
 
+#### Head-on tunnels, everywhere; and a run that crossed itself
+
+**Head-on** (the editor's checkbox, `opts.layout.headOn`: every tunnel
+entrance fed straight along its axis) was honoured by the main router and
+the polish but **never reached `dense.js` or the module blocks**:
+`compile()` called `denseLayout()` and `layoutModule()` without it, and
+their cache keys did not include it. So small programs (dense) and blocks
+came out with side-fed entrances -- 10 over the corpus. It now reaches
+every layout `compile()` makes, and is part of the dense and block cache
+keys (`|h`), so a head-on compile never reuses a side-fed block.
+
+Exits are another matter: 654 over the corpus feed a belt that turns at
+once, which the rule never covered. **`opts.straightExits`** makes them
+carry on straight first (a jump lands one cell past the exit's belt; the
+squeeze keeps that belt unless the next one carries on too), in the
+router, the polish and dense.js. It is **off, and not in the UI**: on top
+of head-on it cost +22% score and 3x the time (head-on alone costs +9%,
+as it always has -- measured identical on the code before this).
+
+Testing it found a **real bug in dense.js**: its search does not see its
+own path, so a run could cross a cell twice -- a tunnel's exit then a belt
+of the same run on it. Two entities on one cell is a board that does not
+fit together (`placeOnBoard()` places one and drops the other), and in the
+editor that is a stamp missing a belt or a tunnel end, which can leave a
+machine unfed. A path that revisits a cell is now a failed route, as the
+main router's always was (`DENSE_VERSION` 4, so cached dense layouts are
+redone), and **`compile()` drops any candidate layout whose entities share
+a cell**, whatever made it. The test removes both guards to fail.
+
 ### What compile() tries, and keeps
 
 `compile()` now tries several things and keeps the one with the best

@@ -87,8 +87,26 @@ function unpackLayout(p, net) {
   return { w: p.w, h: p.h, pins: p.pins, net, entries: p.entries.map(e => (e.edge !== undefined ? { ...e, edge: net.edges[e.edge] } : e)), direct: new Set(p.direct.map(i => net.edges[i])) };
 }
 
+// Does every entity of a layout have its cells to itself?
+function fitsTogetherWith(M, lay) {
+  const seen = new Set();
+  for (const e of lay.entries) {
+    let w = 1, h = 1;
+    if (e.type !== "belt" && e.type !== "under") { const o = M.get(e.type)?.td.orient[`${e.dir}${e.flip ? 1 : 0}`]; if (!o) return false; w = o.w; h = o.h; }
+    for (let x = 0; x < w; x++) for (let y = 0; y < h; y++) { const k = `${e.dx + x},${e.dy + y}`; if (seen.has(k)) return false; seen.add(k); }
+  }
+  return true;
+}
+
 export function compile(T, source, opts = {}) {
+  const fitsTogether = (lay) => fitsTogetherWith(machineInfo(T), lay);
   const prog = parse(source);
+  // Head-on tunnels reach every layout this makes -- the dense ones and the
+  // module blocks too (they did not, and side-fed entrances got through) --
+  // and are part of their cache keys.
+  const headOn = !!opts.layout?.headOn, straightExits = !!opts.layout?.straightExits;
+  const hk = (headOn ? "|h" : "") + (straightExits ? "|x" : "");
+
   const domain = opts.domain && opts.domain !== "float" ? opts.domain : null;
   // opts.modules: functional modules (modlib.js), each put in place of any
   // piece computing what it computes -- in float mode bit for bit, under a
@@ -156,17 +174,20 @@ export function compile(T, source, opts = {}) {
       net = { ...net0, edges: net0.edges.map(e => ({ ...e, lw: w.get(e) })) };
     }
     const tries = [];
-    const attempt = (f) => { try { const l = f(); if (l) tries.push(l); } catch (e) { if (!e.routing) throw e; } };
+    // A candidate that puts two entities on one cell is not a board -- one
+    // of them would simply not be placed -- whatever made it; it is dropped
+    // (a dense run that crossed its own cell got through this way once).
+    const attempt = (f) => { try { const l = f(); if (l && fitsTogether(l)) tries.push(l); } catch (e) { if (!e.routing) throw e; } };
     attempt(() => layout(T, net, opts.layout));
     const nm = machines(net);
     if (opts.denseMax && nm <= opts.denseMax && opts.denseRestarts !== 0 && !net.nodes.some(n => n.type === "fifo")) {
       // Cached by the netlist itself and the settings, like the modules.
       const restarts = opts.denseRestarts ?? 6;
-      const key = `prog|${netKey(net)}|${opts.layout?.weights?.cell ?? 0.25}|${restarts}|${DENSE_VERSION}`;
+      const key = `prog|${netKey(net)}|${opts.layout?.weights?.cell ?? 0.25}|${restarts}|${DENSE_VERSION}${hk}`;
       const hit = opts.cache?.get(key);
       if (hit) attempt(() => (hit.none ? null : unpackLayout(hit, net)));
       else attempt(() => {
-        const d = denseLayout(T, net, { weights: opts.layout?.weights, restarts });
+        const d = denseLayout(T, net, { weights: opts.layout?.weights, restarts, headOn, straightExits });
         const packed = d ? packLayout(d, net) : { none: true };
         opts.cache?.set(key, packed); cacheAdds.push([key, packed]);
         return d;
@@ -181,14 +202,14 @@ export function compile(T, source, opts = {}) {
         if (lib.has(inst.sig)) continue;
         const mine = opts.library?.get(inst.sig) || handModuleEntry(inst) || exactModuleEntry(net0, inst);
         if (mine) { lib.set(inst.sig, mine); continue; }
-        const key = `${inst.sig}|${cell}|${DENSE_VERSION}`;
+        const key = `${inst.sig}|${cell}|${DENSE_VERSION}${hk}`;
         let e = opts.cache?.get(key);
         if (!e) {
           // dense.js for modules it can solve in a second or two; a bigger
           // one is laid out alone by the main placer.
           const sub = subnet(net0, inst);
-          const d = inst.members.length <= (opts.denseModuleMax ?? 6) ? denseLayout(T, sub, { pins: true, weights: opts.layout?.weights, restarts: 4 }) : null;
-          e = d ? entryFromDense(d, sub, inst) : layoutModule(T, net0, inst, { tries: 2 });
+          const d = inst.members.length <= (opts.denseModuleMax ?? 6) ? denseLayout(T, sub, { pins: true, weights: opts.layout?.weights, restarts: 4, headOn, straightExits }) : null;
+          e = d ? entryFromDense(d, sub, inst) : layoutModule(T, net0, inst, { tries: 2, headOn, straightExits });
           opts.cache?.set(key, e);
           cacheAdds.push([key, e]);
         }

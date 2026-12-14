@@ -16,7 +16,8 @@
 //                       pins.ins/outs carry `pin: true` and an input's `face`
 //              false -- a program: inputs and outputs are stubs on the box's
 //                       edge, routed from outside
-//   opts.weights.cell, opts.seed, opts.restarts, opts.moves
+//   opts.weights.cell, opts.seed, opts.restarts, opts.moves, opts.headOn,
+//   opts.straightExits
 //
 // The arithmetic is all typed arrays over one fixed window, stamped with a
 // generation number rather than cleared: an evaluation is a few tens of
@@ -28,7 +29,7 @@ import { blockVariants } from "./layout.js";
 // Bumped whenever a change here can change what it lays out: cached module
 // layouts (compile.js, opts.cache) are keyed by it, so they are recomputed
 // once after a change and never otherwise.
-export const DENSE_VERSION = 3;
+export const DENSE_VERSION = 4;
 // What a pin reachable only by a tunnel costs a module's score: about what
 // the tunnel costs the program's router (its belts plus 6).
 const TUNNEL_PIN = 10;
@@ -306,6 +307,11 @@ export function denseLayout(T, net, opts = {}) {
           if (nc < D(nk)) { setD(nk, nc, k, 0, 0); push(nc + hh(nx, ny), nk); }
         }
         if (a === 4 || (t.need > 1 && l <= t.need)) continue;
+        // Head on (opts.headOn, as layout.js): fed along the tunnel's axis.
+        // Straight exits (opts.straightExits): a straight belt out of the
+        // exit before any turn -- the jump lands past it (rJump j + 8)
+        // unless it is the run's last cell and already faces on.
+        if (opts.headOn && d !== a) continue;
         for (let j = 2; j <= 5; j++) {
           const ex = x + DX[d] * j, ey = y + DY[d] * j, ax = ex + DX[d], ay = ey + DY[d];
           if (!free(ax, ay)) { if (ax < lx || ay < ly || ax >= lx + W || ay >= ly + H) break; continue; }
@@ -314,8 +320,14 @@ export function denseLayout(T, net, opts = {}) {
           let clash = false;
           for (const [sd, sl, slo, shi] of spans) if (sd === d && sl === line && !(shi < lo || hi < slo)) { clash = true; break; }
           if (clash) continue;
-          const nk = st(ax, ay, d, cap), nc = c + j + 1 + 6;            // a tunnel costs more than its belts
-          if (nc < D(nk)) { setD(nk, nc, k, j, 1); push(nc + hh(ax, ay), nk); }
+          let nk = st(ax, ay, d, cap), nc = c + j + 1 + 6, hw = j, gx = ax, gy = ay;   // a tunnel costs more than its belts
+          if (opts.straightExits && t.b && ax === t.b.x && ay === t.b.y) { if (t.b.face !== d) continue; }
+          else if (opts.straightExits) {
+            gx = ax + DX[d]; gy = ay + DY[d];
+            if (!free(gx, gy)) continue;
+            nk = st(gx, gy, d, cap); nc += 1; hw = j + 8;
+          }
+          if (nc < D(nk)) { setD(nk, nc, k, hw, 1); push(nc + hh(gx, gy), nk); }
         }
       }
     }
@@ -324,22 +336,30 @@ export function denseLayout(T, net, opts = {}) {
     for (let k = goal; k >= 0; k = rPrev[k]) chain.push(k);
     chain.reverse();
     const xy = (k) => dec(k).slice(0, 2);
-    const out = [];
+    const out = [], spans0 = spans.length;
     for (let i = 0; i < chain.length; i++) {
       const [x, y] = xy(chain[i]);
       const nk = chain[i + 1];
       if (nk === undefined) { out.push({ x, y, kind: "belt", dir: t.b ? t.b.face : outward(x, y) }); break; }
-      const d = dec(nk)[2], j = rJump[nk];
+      const d = dec(nk)[2], hw = rJump[nk], j = hw & 7;
       const side = i === 0 && !t.a ? { side: outward(x, y) } : {};
       if (!j) out.push({ x, y, kind: "belt", dir: d, ...side });
       else {
         out.push({ x, y, kind: "in", dir: d, ...side });
         const ex = x + DX[d] * j, ey = y + DY[d] * j;
         out.push({ x: ex, y: ey, kind: "out", dir: d, span: j });
+        if (hw & 8) out.push({ x: ex + DX[d], y: ey + DY[d], kind: "belt", dir: d });   // head on: straight out
         const h = d % 2 === 0;
         spans.push([d, h ? y : x, Math.min(h ? x : y, h ? ex : ey), Math.max(h ? x : y, h ? ex : ey)]);
       }
     }
+    // A run may not use a cell twice. The search does not see its own path
+    // (a seeded ring making up its length can loop back through a cell, and
+    // a tunnel's exit can be crossed again later), and two entities on one
+    // cell are a board that does not fit together: one of them is simply
+    // not placed. So it is a failed route, as the main router's is.
+    const cellsSeen = new Set();
+    for (const c of out) { const kk = ID(c.x, c.y); if (cellsSeen.has(kk)) { spans.length = spans0; return null; } cellsSeen.add(kk); }
     return out;
   }
 

@@ -1063,3 +1063,34 @@ test("the polish never lengthens a run or grows the box, and stubs stay on the e
   }
   assert.ok(after < before, `the polish shortened nothing (${after} vs ${before})`);
 });
+
+// --- head-on tunnels ---------------------------------------------------------------
+
+test("head-on tunnels are fed straight (and with straightExits leave straight) in every layout compile() makes", async () => {
+  const { EXAMPLES } = await import("../compiler/examples.js");
+  const ST = [[1, 0], [0, 1], [-1, 0], [0, -1]];
+  let tunnels = 0;
+  // Small programs (the dense placer's), blocks on (module blocks), and the
+  // main layout with its polish and squeezes.
+  for (const [i, p] of EXAMPLES.slice(0, 14).entries()) {
+    const straightExits = i % 2 === 0;
+    const out = compile(T, p.text, { layout: { headOn: true, straightExits }, blocks: true, denseMax: 8, denseRestarts: 1 });
+    assert.deepEqual(lvs(T, out.lay.net, out.lay, placeOnBoard(T, out.lay)), [], p.name);
+    const at = new Map(out.lay.entries.filter(e => e.type === "belt" || e.type === "under").map(e => [`${e.dx},${e.dy}`, e]));
+    for (const e of out.lay.entries) {
+      if (e.type !== "under") continue;
+      tunnels++;
+      if (!e.exit) {
+        for (let d = 0; d < 4; d++) {
+          if (d === e.dir || d === (e.dir + 2) % 4) continue;
+          const n = at.get(`${e.dx - ST[d][0]},${e.dy - ST[d][1]}`);
+          assert.ok(!(n && n.type === "belt" && n.dir === d), `${p.name}: an entrance at ${e.dx},${e.dy} fed from its side`);
+        }
+      } else {
+        const n = at.get(`${e.dx + ST[e.dir][0]},${e.dy + ST[e.dir][1]}`);
+        if (straightExits) assert.ok(!(n && n.type === "belt" && n.dir !== e.dir), `${p.name}: an exit at ${e.dx},${e.dy} turns at once`);
+      }
+    }
+  }
+  assert.ok(tunnels > 20, `too few tunnels to tell (${tunnels})`);
+});
