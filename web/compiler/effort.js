@@ -14,9 +14,9 @@
 // tried). Module blocks are cached, so they cost their time once: p80 is a
 // program's first compile (an empty cache), p80warm a compile after it.
 export const EFFORTS = [
-  { key: "fast", label: "Fast", tries: 1, orders: 4, dense: 0, p80: 4185, p80warm: 3093 },
-  { key: "thorough", label: "Thorough", tries: 4, orders: 16, dense: 3, p80: 14770, p80warm: 12298 },
-  { key: "deep", label: "Deep", tries: 12, orders: 32, dense: 8, p80: 40589, p80warm: 35982 },
+  { key: "fast", label: "Fast", tries: 1, orders: 4, dense: 0, p80: 2345, p80warm: 1751 },
+  { key: "thorough", label: "Thorough", tries: 4, orders: 16, dense: 3, p80: 7061, p80warm: 6294 },
+  { key: "deep", label: "Deep", tries: 12, orders: 32, dense: 8, p80: 18666, p80warm: 15929 },
 ];
 
 export const DOMAINS = [

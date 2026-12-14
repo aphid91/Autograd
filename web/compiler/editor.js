@@ -16,6 +16,7 @@ import { EFFORTS, DOMAINS } from "./effort.js";
 import { EXAMPLES } from "./examples.js";
 import { listPrograms, getProgram, putProgram, deleteProgram, getDraft, putDraft, getOptions, putOptions, getLibrary, putLibrary, getCache, putCacheAdds } from "./store.js";
 import { instances, layoutModule, entryStamp, captureEntry, exportLibrary, importLibrary } from "./library.js";
+import { guessFromSlider, guessToSlider } from "./loops.js";
 import { mine, membersOf } from "./modlib.js";
 import { BENCH } from "./bench.js";
 import { toast } from "../toast.js";
@@ -95,6 +96,10 @@ function build() {
       <label class="asm-check" title="Programs of at most this many machines are also placed by the small-net placer (Thorough and Deep), which packs machines against each other; 0 turns it off.">dense up to <input type="range" class="cc-dense" min="0" max="16" step="1"> <span class="cc-dense-v"></span> machines</label>
       <label class="asm-check" title="Every module is also tried as a block, compacted once by the small-net placer and cached (or your own layout from the library). The better layout is kept."><input type="checkbox" class="cc-blocks"> modules as blocks</label>
     </div>
+    <div class="asm-bar">
+      <label class="asm-check" title="A belt inside a loop is travelled once per iteration, so the layout weighs its length by how many times the loop runs: exactly, where the compiler can work the count out (a loop over constants), and by the dial for a loop whose count the program's inputs decide. Nested loops multiply. Off, every belt weighs the same."><input type="checkbox" class="cc-loops"> loop belts cost more</label>
+      <label class="asm-check cc-guess-l" title="How many times to assume a loop runs when its count is decided at run time. At 1 its belts are ordinary belts; at 2 twice as dear.">runtime loops × <input type="range" class="cc-guess" min="0" max="1" step="0.005"> <span class="cc-guess-v"></span></label>
+    </div>
     <div class="asm-body">
       <div class="asm-edit">
         <div class="asm-gutter"><div class="asm-gutter-in"></div></div>
@@ -121,7 +126,20 @@ function build() {
   ui.domain.replaceChildren(...DOMAINS.map(d => { const o = document.createElement("option"); o.value = d.key; o.textContent = d.label; o.title = d.title; return o; }));
   ui.effort.replaceChildren(...EFFORTS.map(e => { const o = document.createElement("option"); o.value = e.key; o.textContent = `${e.label} (p80 ${fmtTime(e.p80)} first, ${fmtTime(e.p80warm ?? e.p80)} after)`; return o; }));
   ui.dense = q(".cc-dense"); ui.denseV = q(".cc-dense-v"); ui.blocks = q(".cc-blocks");
+  ui.loops = q(".cc-loops"); ui.guess = q(".cc-guess"); ui.guessV = q(".cc-guess-v"); ui.guessL = q(".cc-guess-l");
   const o0 = getOptions();
+  // Loop weights (loops.js): a checkbox, and the guess for loops decided at
+  // run time on a curved 1..32 dial (most of its travel at the low end).
+  const showGuess = () => {
+    const o = getOptions();
+    ui.loops.checked = !!o.loopWeights;
+    ui.guess.value = String(guessToSlider(o.loopGuess ?? 4));
+    ui.guessV.textContent = `${o.loopGuess ?? 4}`;
+    ui.guess.disabled = !o.loopWeights; ui.guessL.style.opacity = o.loopWeights ? "" : "0.5";
+  };
+  showGuess();
+  ui.loops.addEventListener("change", () => { putOptions({ ...getOptions(), loopWeights: ui.loops.checked }); showGuess(); });
+  ui.guess.addEventListener("input", () => { putOptions({ ...getOptions(), loopGuess: guessFromSlider(Number(ui.guess.value)) }); ui.guessV.textContent = `${getOptions().loopGuess}`; });
   ui.dense.value = String(o0.denseMax ?? 8); ui.denseV.textContent = ui.dense.value;
   ui.blocks.checked = o0.blocks !== false;
   ui.dense.addEventListener("input", () => { ui.denseV.textContent = ui.dense.value; putOptions({ ...getOptions(), denseMax: Number(ui.dense.value) }); });
@@ -261,6 +279,7 @@ function compileOptions() {
     blocks: o.blocks !== false,
     library: o.blocks !== false ? getLibrary() : null,
     orders: effort.orders, denseRestarts: effort.dense, denseMax: o.denseMax ?? 8,
+    loops: o.loopWeights ? { guess: o.loopGuess ?? 4 } : null,
     modules: [...getLibrary().values()].filter(e => e.kind === "module"),
     cache: getCache(),
   };

@@ -53,6 +53,7 @@
 
 import { CompileError } from "./parse.js";
 import * as ops from "./ops.js";
+import { Interpreter } from "./interp.js";
 
 const f = Math.fround;
 const FUEL = 100000;          // iterations of a compile-time loop
@@ -166,6 +167,13 @@ export class Lowerer {
     // machine is not one.
     this.instances = [];
     this.inst = null;
+    // The loops built as hardware (a loop peeled away at compile time is not
+    // one), each { id, forever, trips }: trips its count per entry when the
+    // compiler knows it, else null. Every node made while one is being built
+    // carries the ids of the loops it sits in (`loops`), for the layout's
+    // loop weights (loops.js).
+    this.loops = [];
+    this.loopStack = [];
   }
 
   group(type, fn) {
@@ -184,6 +192,7 @@ export class Lowerer {
   node(type, nIn, nOut, extra = {}) {
     const n = { id: this.nodes.length, type, ins: new Array(nIn).fill(null), nOut, ...extra };
     if (this.inst && n.mod === undefined) n.mod = this.inst.id;
+    if (this.loopStack.length) n.loops = this.loopStack.slice();
     this.nodes.push(n);
     return n;
   }
@@ -662,6 +671,70 @@ export class Lowerer {
         this.scoped(bodyStmt, env);
       }
     }
+    const rec = { id: this.loops.length, forever, trips: forever ? null : this.tripsOf(cond, bodyStmt, env), line: s.line };
+    this.loops.push(rec);
+    this.loopStack.push(rec.id);
+    try { this.loopBuilt(s, cond, bodyStmt, env, forever); } finally { this.loopStack.pop(); }
+  }
+
+  // How many times `while (cond) body` runs from here, when that does not
+  // depend on anything the program reads: the variables the condition
+  // depends on -- through the body's assignments to them, and the tests
+  // they sit under -- are all constants now, and none of those expressions
+  // reads a stream. Then the loop's own slice (those assignments alone) is
+  // run by the interpreter. Otherwise null: decided at run time.
+  tripsOf(cond, bodyStmt, env, limit = 1e6) {
+    if (this.exprLoops(cond)) return null;
+    const slice = exprReads(cond);
+    const exprs = [cond];
+    // Grow the slice to a fixpoint: an assignment to a member adds what its
+    // value reads and what the tests above it read.
+    const walk = (st, ctl) => {
+      if (!st) return false;
+      let grew = false;
+      const add = (set) => { for (const n of set) if (!slice.has(n)) { slice.add(n); grew = true; } };
+      switch (st.k) {
+        case "let": case "assign":
+          if (slice.has(st.name)) { add(exprReads(st.value)); add(ctl); if (!exprs.includes(st.value)) exprs.push(st.value); }
+          break;
+        case "block": for (const t of st.body) grew = walk(t, ctl) || grew; break;
+        case "if": case "while": {
+          const c2 = new Set([...ctl, ...exprReads(st.c)]);
+          const before = slice.size;
+          if (st.k === "if") { walk(st.then, c2); walk(st.else, c2); } else walk(st.body, c2);
+          if (slice.size !== before) { grew = true; if (!exprs.includes(st.c)) exprs.push(st.c); }
+          break;
+        }
+        case "forever": return false;
+      }
+      return grew;
+    };
+    while (walk(bodyStmt, new Set())) { /* to a fixpoint */ }
+    if (exprs.some(e => this.exprLoops(e))) return null;
+    const vars = new Map();
+    for (const n of slice) {
+      if (n === GO || !env.vars.has(n)) continue;        // declared inside the body
+      const v = env.vars.get(n);
+      if (isWire(v) || typeof v !== "number") return null;
+      vars.set(n, v);
+    }
+    // The slice as statements: assignments to its members, and the tests
+    // and loops they sit under; emits and everything else dropped.
+    const keep = (st) => {
+      if (!st) return null;
+      switch (st.k) {
+        case "let": case "assign": return slice.has(st.name) ? st : null;
+        case "block": { const b = st.body.map(keep).filter(Boolean); return b.length ? { ...st, body: b } : null; }
+        case "if": { const a = keep(st.then), b = keep(st.else); return a || b ? { ...st, then: a || { k: "block", body: [] }, else: b } : null; }
+        case "while": { const b = keep(st.body); return b ? { ...st, body: b } : null; }
+      }
+      return null;
+    };
+    const body = keep(bodyStmt) || { k: "block", body: [] };
+    return new Interpreter(this.prog).loopTrips(cond, body, vars, limit);
+  }
+
+  loopBuilt(s, cond, bodyStmt, env, forever) {
     const outer = [...env.vars.keys()];
     const entry = env.clone();             // the values on entry (the env changes below)
     const assigned = stmtAssigns(bodyStmt);
@@ -703,6 +776,7 @@ export class Lowerer {
       // (see fanout()).
       if (!neg) { m.ins[0] = this.slot(back, { back: "loop" }); m.ins[1] = this.slot(init); }
       else { m.ins[0] = this.slot(init); m.ins[1] = this.slot(back, { back: "loop" }); }
+      m.entryCh = neg ? 0 : 1;               // the lane a value enters by, once per entry (loops.js)
       m.ins[2] = { w: ctl, back: "loop", seeds: [neg ? 1 : 0] };
       if (!forever) env.vars.set(name, exits.get(name));
     }
@@ -995,6 +1069,8 @@ export function lower(T, prog, opts = {}) {
     if (n.emit !== undefined) o.emit = n.emit;
     if (n.cap !== undefined) o.cap = n.cap;
     if (modId.has(n.mod)) o.mod = modId.get(n.mod);
+    if (n.loops) o.loops = n.loops;
+    if (n.entryCh !== undefined) o.entryCh = n.entryCh;
     return o;
   });
   return {
@@ -1003,6 +1079,7 @@ export function lower(T, prog, opts = {}) {
     ins: io.inputs.map(n => id.get(n.id)),
     outs: io.outputs.map(n => id.get(n.id)),
     modules,
+    loops: L.loops.map(l => ({ id: l.id, forever: l.forever, trips: l.trips })),
   };
 }
 

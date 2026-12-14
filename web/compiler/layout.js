@@ -391,13 +391,16 @@ function columns(net) {
 // tunnel's buried tiles included, since an item crosses one a tile a tick --
 // plus `cell` (opts.weights.cell, 0.25) per cell of the box.
 const cellWeight = (opts) => opts.weights?.cell ?? 0.25;
+// Each tile weighs its run's loop weight (loops.js: `lw` on the netlist
+// edge, or on a block's own belt), 1 when there is none.
 export function runLength(lay) {
   let n = 0;
   lay.entries.forEach((e, i) => {
-    if (e.type === "belt") n++;
+    const w = e.edge?.lw ?? e.lw ?? 1;
+    if (e.type === "belt") n += w;
     else if (e.type === "under") {
-      n++;
-      if (e.exit) { const p = lay.entries[e.partner]; n += Math.abs(e.dx - p.dx) + Math.abs(e.dy - p.dy) - 1; }
+      n += w;
+      if (e.exit) { const p = lay.entries[e.partner]; n += w * (Math.abs(e.dx - p.dx) + Math.abs(e.dy - p.dy) - 1); }
     }
   });
   return n;
@@ -531,11 +534,14 @@ function layoutOnce(T, net0, scale, opts) {
   }
   function macroBlock(inst, entry, M) {
     const ents = [], cells = new Set(), keep = new Set();
+    // The block's own belts carry its internal runs: they weigh what the
+    // heaviest of those does (loops.js).
+    const blockLw = Math.max(1, ...inst.internal.map(e => e.lw ?? 1), ...inst.seeds.map(e => e.lw ?? 1));
     for (const e of entry.ents) {
       const base = { type: e.type, x: e.x, y: e.y, dir: e.dir, flip: e.flip, emit: e.emit ?? null };
       if (e.m !== undefined) ents.push({ ...base, node: inst.members[e.m] });
       else if (e.dockFor) ents.push({ ...base, type: "source", node: inst.members[e.dockFor[0]], forCh: e.dockFor[1], dock: inst.members[e.dockFor[0]] });
-      else ents.push({ ...base, macro: true, mod: inst.mod, seed: e.seed ?? null, exit: !!e.exit, partner: e.partner ?? null });
+      else ents.push({ ...base, macro: true, mod: inst.mod, seed: e.seed ?? null, exit: !!e.exit, partner: e.partner ?? null, lw: blockLw });
       if (e.type === "belt" || e.type === "under") cells.add(k2(e.x, e.y));
       else {
         const o = M.get(e.type).td.orient[`${e.dir}${e.flip ? 1 : 0}`];
@@ -816,14 +822,34 @@ function layoutOnce(T, net0, scale, opts) {
     // box re-prices them all: a unit's own list leaves them out.
     const ioEdges = es.map((_, i) => i).filter(i => es[i][0].io !== undefined || es[i][1].io !== undefined);
     const own = new Map([...inc].map(([k, ids]) => [k, ids.filter(i => es[i][0].io === undefined && es[i][1].io === undefined)]));
+    // ...and its edges to stubs, which are all a move re-prices when the box
+    // stays put: the rest of them have not moved. ioSum is their total.
+    const ioOf = new Map([...inc].map(([k, ids]) => [k, ids.filter(i => es[i][0].io !== undefined || es[i][1].io !== undefined)]));
+    let ioSum = 0;
     let bx0 = 0, bx1 = 0, by0 = 0, by1 = 0;
+    // The units' extent (ux*), from which the box follows. A full pass, or
+    // -- for one unit moved from (ox, oy, ow, oh) -- the extent grown by its
+    // new rectangle when its old one touched no edge of the extent: the
+    // same answer for a fraction of the work. A refused move puts the saved
+    // values back rather than recomputing (state()/restore()).
+    let ux0 = 0, ux1 = 0, uy0 = 0, uy1 = 0;
+    const box = () => {
+      const has = [false, false, false, false];
+      for (const v of io.values()) has[v.side] = true;
+      bx0 = ux0 - gap - (has[2] ? 1 : 0); bx1 = ux1 - 1 + gap + (has[0] ? 1 : 0);
+      by0 = uy0 - gap - (has[3] ? 1 : 0); by1 = uy1 - 1 + gap + (has[1] ? 1 : 0);
+    };
     const recompute = () => {
       let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
       for (const r of reps) { const p = pos.get(r), b = blocks.get(r); x0 = Math.min(x0, p.x); y0 = Math.min(y0, p.y); x1 = Math.max(x1, p.x + b.w); y1 = Math.max(y1, p.y + b.h); }
-      const has = [false, false, false, false];
-      for (const v of io.values()) has[v.side] = true;
-      bx0 = x0 - gap - (has[2] ? 1 : 0); bx1 = x1 - 1 + gap + (has[0] ? 1 : 0);
-      by0 = y0 - gap - (has[3] ? 1 : 0); by1 = y1 - 1 + gap + (has[1] ? 1 : 0);
+      ux0 = x0; ux1 = x1; uy0 = y0; uy1 = y1;
+      box();
+    };
+    const recomputeFor = (r, ox, oy, ow, oh) => {
+      if (ox === ux0 || oy === uy0 || ox + ow === ux1 || oy + oh === uy1) { recompute(); return; }
+      const p = pos.get(r), b = blocks.get(r);
+      ux0 = Math.min(ux0, p.x); uy0 = Math.min(uy0, p.y); ux1 = Math.max(ux1, p.x + b.w); uy1 = Math.max(uy1, p.y + b.h);
+      box();
     };
     recompute();
     const clampT = (side, t) => (side === 0 || side === 2 ? Math.min(by1 - 1, Math.max(by0 + 1, t)) : Math.min(bx1 - 1, Math.max(bx0 + 1, t)));
@@ -835,7 +861,22 @@ function layoutOnce(T, net0, scale, opts) {
       if (t.r !== undefined) { const p = pos.get(t.r), pin = blocks.get(t.r).pinMap.get(t.key); return [p.x + pin.x, p.y + pin.y]; }
       return ioAt(io.get(t.io));
     };
-    const len = (i) => { const [a, b] = es[i]; const [ax, ay] = at(a), [bx, by] = at(b); return Math.abs(ax - bx) + Math.abs(ay - by); };
+    // A unit end caches its position object and its pin, re-read only when
+    // the unit's block changes (a turn): the map lookups were a tenth of a
+    // Deep compile.
+    const endX = (t) => {
+      if (t.r === undefined) { const v = io.get(t.io); return v.side === 0 ? bx1 : v.side === 2 ? bx0 : clampT(v.side, v.t); }
+      const b = blocks.get(t.r);
+      if (b !== t.b) { t.b = b; t.pin = b.pinMap.get(t.key); t.p = pos.get(t.r); }
+      return t.p.x + t.pin.x;
+    };
+    const endY = (t) => {
+      if (t.r === undefined) { const v = io.get(t.io); return v.side === 1 ? by1 : v.side === 3 ? by0 : clampT(v.side, v.t); }
+      return t.p.y + t.pin.y;               // endX() ran first and filled the cache
+    };
+    // A run's length weighs its loop weight (loops.js), 1 without one.
+    const ew = esEdge.map(e => e.lw ?? 1);
+    const len = (i) => { const e = es[i], a = e[0], b = e[1]; const ax = endX(a), ay = endY(a), bx = endX(b), by = endY(b); return ew[i] * (Math.abs(ax - bx) + Math.abs(ay - by)); };
     const sumLen = (ids) => { let s = 0; for (const i of ids) s += len(i); return s; };
     const clash = (r, x, y) => {
       const b = blocks.get(r);
@@ -916,19 +957,30 @@ function layoutOnce(T, net0, scale, opts) {
     if (!softRounds) legalize();       // a start from forcePlace may overlap
     // A move's change in cost: `fn` makes the move and returns its overlap
     // change (or null to refuse); `undo` puts it back.
-    const tryMove = (ids, fn, undo) => {
-      const before = sumLen(ids) + sumLen(ioEdges) + lambda * bbox();
+    // `mine`: the moved thing's own edges to stubs (the only ones that can
+    // change unless the box does). Lengths are whole numbers, so ioSum is
+    // exactly the sum it stands for and every decision is the same.
+    // `r`: the unit the move shifts or turns, if any (a stub's move leaves
+    // the units' extent alone).
+    const tryMove = (ids, mine, fn, undo, r) => {
+      const x0 = bx0, x1 = bx1, y0 = by0, y1 = by1, u0 = ux0, u1 = ux1, v0 = uy0, v1 = uy1;
+      let ox, oy, ow, oh;
+      if (r !== undefined) { const p = pos.get(r), b = blocks.get(r); ox = p.x; oy = p.y; ow = b.w; oh = b.h; }
+      const mineBefore = sumLen(mine);
+      const before = sumLen(ids) + ioSum + lambda * bbox();
       const dov = fn();
       if (dov === null) return;
-      recompute();
-      const d = sumLen(ids) + sumLen(ioEdges) + lambda * bbox() - before + mu * dov;
-      if (accept(d)) cost += d;
-      else { undo(); recompute(); }
+      if (r !== undefined) recomputeFor(r, ox, oy, ow, oh); else box();
+      const io2 = x0 === bx0 && x1 === bx1 && y0 === by0 && y1 === by1 ? ioSum - mineBefore + sumLen(mine) : sumLen(ioEdges);
+      const d = sumLen(ids) + io2 + lambda * bbox() - before + mu * dov;
+      if (accept(d)) { cost += d; ioSum = io2; }
+      else { undo(); bx0 = x0; bx1 = x1; by0 = y0; by1 = y1; ux0 = u0; ux1 = u1; uy0 = v0; uy1 = v1; }
     };
     const NONE = [];
     for (let round = 0; round < rounds; round++) {
       const soft = round < softRounds;
       if (round === softRounds && softRounds) legalize();
+      ioSum = sumLen(ioEdges);
       for (let m = 0; m < per; m++) {
         if (ioIds.length && rnd() < ioIds.length / (reps.length + ioIds.length)) {
           // A stub: along its side, or (now and then) onto another side,
@@ -942,7 +994,7 @@ function layoutOnce(T, net0, scale, opts) {
             t = side === 0 || side === 2 ? y : x;
           } else t += Math.round((rnd() * 2 - 1) * R);
           if (stubClash(id, side, t)) continue;
-          tryMove(NONE, () => { v.side = side; v.t = t; return 0; }, () => { v.side = old.side; v.t = old.t; });
+          tryMove(NONE, ioOf.get(`io${id}`) || NONE, () => { v.side = side; v.t = t; return 0; }, () => { v.side = old.side; v.t = old.t; });
           continue;
         }
         if (pSwap && rnd() < pSwap) {
@@ -958,12 +1010,13 @@ function layoutOnce(T, net0, scale, opts) {
           cost += d;
           const fi = esEdge[i].from; esEdge[i].from = esEdge[j].from; esEdge[j].from = fi;
           if (a.r !== b.r) {
-            for (const m of [inc, own]) {
+            for (const m of [inc, own, ioOf]) {
               const la = m.get(a.r), lb = m.get(b.r);
               if (la?.includes(i)) la[la.indexOf(i)] = j;
               if (lb?.includes(j)) lb[lb.indexOf(j)] = i;
             }
           }
+          ioSum = sumLen(ioEdges);
           continue;
         }
         if (pTurn && rnd() < pTurn) {
@@ -974,26 +1027,26 @@ function layoutOnce(T, net0, scale, opts) {
           if (!nb || nb === ob) continue;
           const p = pos.get(r), ox = p.x, oy = p.y;
           const nx = ox + Math.floor((ob.w - nb.w) / 2), ny = oy + Math.floor((ob.h - nb.h) / 2);
-          tryMove(own.get(r) || NONE, () => {
+          tryMove(own.get(r) || NONE, ioOf.get(r) || NONE, () => {
             let dov = 0;
             if (soft) { dov -= overlap(r, ox, oy); blocks.set(r, nb); dov += overlap(r, nx, ny); }
             else { blocks.set(r, nb); if (clash(r, nx, ny)) { blocks.set(r, ob); return null; } }
             p.x = nx; p.y = ny;
             return dov;
-          }, () => { blocks.set(r, ob); p.x = ox; p.y = oy; });
+          }, () => { blocks.set(r, ob); p.x = ox; p.y = oy; }, r);
           if (blocks.get(r) === nb) units.get(r).block = nb;
           continue;
         }
         const r = reps[Math.floor(rnd() * reps.length)];
         const p = pos.get(r), x = p.x + Math.round((rnd() * 2 - 1) * R), y = p.y + Math.round((rnd() * 2 - 1) * R);
         const ox = p.x, oy = p.y;
-        tryMove(own.get(r) || NONE, () => {
+        tryMove(own.get(r) || NONE, ioOf.get(r) || NONE, () => {
           let dov = 0;
           if (soft) dov = overlap(r, x, y) - overlap(r, ox, oy);
           else if (clash(r, x, y)) return null;
           p.x = x; p.y = y;
           return dov;
-        }, () => { p.x = ox; p.y = oy; });
+        }, () => { p.x = ox; p.y = oy; }, r);
       }
       T *= 0.9;
       R = Math.max(1, Math.round(R * 0.93));
@@ -1159,7 +1212,7 @@ function layoutOnce(T, net0, scale, opts) {
     for (const e of b.ents) {
       if (e.macro) {
         // A macro's own belt or tunnel end; partners index its ents.
-        entries.push({ type: e.type, dx: p.x + e.x, dy: p.y + e.y, dir: e.dir, flip: false, exit: e.exit, partner: e.partner === null ? null : base + e.partner, emit: null, seed: e.seed, macroMod: e.mod });
+        entries.push({ type: e.type, dx: p.x + e.x, dy: p.y + e.y, dir: e.dir, flip: false, exit: e.exit, partner: e.partner === null ? null : base + e.partner, emit: null, seed: e.seed, macroMod: e.mod, ...(e.lw !== undefined && e.lw !== 1 ? { lw: e.lw } : {}) });
         if (e.type === "under" && e.exit) macroTunnels.push([entries[base + e.partner], entries[entries.length - 1]]);
         continue;
       }
@@ -1249,30 +1302,39 @@ function layoutOnce(T, net0, scale, opts) {
   // the path must hold that many belts: the state then also counts the
   // cells so far (capped at need), and tunnels are off, since a seed sits
   // on a belt.
+  // The search's arrays, made once and stamped per search: allocating and
+  // filling them per route was a fifth of a Deep compile.
+  const maxLV = Math.max(1, ...nets.map(nt => nt.e.seeds.length));
+  const RSZ = N * 5 * maxLV;
+  const rg = new Float64Array(RSZ), rprev = new Int32Array(RSZ), rhow = new Int8Array(RSZ), rstamp = new Uint32Array(RSZ);
+  let rgen = 0;
   function route(k, extra = null) {
     const nt = nets[k];
     const S = nt.from, D = nt.to;
     const sI = idx(S.x, S.y), dI = idx(D.x, D.y);
     const need = Math.max(1, nt.e.seeds.length);
     const LV = need;                       // levels: cells so far, 1..need (capped)
-    const SZ = N * 5 * LV;
-    const g = new Float64Array(SZ).fill(Infinity);
-    const prev = new Int32Array(SZ).fill(-1);
-    const how = new Int8Array(SZ);         // 0 belt step, j an underground jump of j
+    const gen = ++rgen;
+    const gOf = (s) => (rstamp[s] === gen ? rg[s] : Infinity);
+    const setG = (s, v, p, j) => { rstamp[s] = gen; rg[s] = v; rprev[s] = p; rhow[s] = j; };
     const heap = new Heap();
     const hh = (x, y) => Math.abs(x - D.x) + Math.abs(y - D.y);
     const enc = (ci, a, l) => (ci * 5 + a) * LV + (l - 1);
     const s0 = enc(sI, 4, 1);
-    g[s0] = 0;
+    setG(s0, 0, -1, 0);
     heap.push(hh(S.x, S.y), s0);
     let goal = -1;
     const extraCost = (i) => (extra ? extra[i] : 0);
     while (heap.size) {
+      const key = heap.k[0];
       const st = heap.pop();
       const l = (st % LV) + 1, rest = (st - (l - 1)) / LV;
       const ci = Math.floor(rest / 5), a = rest % 5;
       const cx = ci % W, cy = Math.floor(ci / W);
-      const gs = g[st];
+      const gs = rg[st];
+      // A stale entry (the state was reached more cheaply since): expanding
+      // it again relaxes nothing, so skip it.
+      if (key > gs + hh(cx, cy) + 1e-9) continue;
       if (ci === dI) {
         if ((a === 4 || a !== opp(D.face)) && l >= need) { goal = st; break; }
         continue;                                   // the target ends the path
@@ -1285,7 +1347,7 @@ function layoutOnce(T, net0, scale, opts) {
         if (passable(nx, ny, k) && idx(nx, ny) !== sI) {
           const ni = idx(nx, ny), ns = enc(ni, d, Math.min(need, l + 1));
           const ng = gs + cost(ni, false) + turn + extraCost(ni);
-          if (ng < g[ns]) { g[ns] = ng; prev[ns] = st; how[ns] = 0; heap.push(ng + hh(nx, ny), ns); }
+          if (ng < gOf(ns)) { setG(ns, ng, st, 0); heap.push(ng + hh(nx, ny), ns); }
         }
         // An underground jump: entrance here, exit 2..5 on, then straight on.
         if (ci === sI || ci === dI || need > 1) continue;
@@ -1299,7 +1361,7 @@ function layoutOnce(T, net0, scale, opts) {
           if (idx(ex, ey) === dI || idx(ex, ey) === sI || idx(ax, ay) === sI || !passable(ex, ey, k) || !passable(ax, ay, k)) continue;
           const ei = idx(ex, ey), ai = idx(ax, ay), ns = enc(ai, d, 1);
           const ng = gs + cost(ei, false) + cost(ai, false) + UG + turn + extraCost(ei) + extraCost(ai) + ugCost(cx, cy, d, j);
-          if (ng < g[ns]) { g[ns] = ng; prev[ns] = st; how[ns] = j; heap.push(ng + hh(ax, ay), ns); }
+          if (ng < gOf(ns)) { setG(ns, ng, st, j); heap.push(ng + hh(ax, ay), ns); }
         }
       }
     }
@@ -1307,7 +1369,7 @@ function layoutOnce(T, net0, scale, opts) {
     // Back out the path: [{ x, y, kind: "belt" | "in" | "out", dir }].
     const rev = [];
     let st = goal;
-    while (st !== -1) { rev.push(st); st = prev[st]; }
+    while (st !== -1) { rev.push(st); st = rprev[st]; }
     rev.reverse();
     const cellOf = (st) => Math.floor(Math.floor(st / LV) / 5);
     const path = [];
@@ -1315,7 +1377,7 @@ function layoutOnce(T, net0, scale, opts) {
       const ci = cellOf(rev[i]), x = ci % W, y = Math.floor(ci / W);
       const nextSt = rev[i + 1];
       if (nextSt === undefined) { path.push({ x, y, kind: "belt", dir: D.face }); break; }
-      const d = Math.floor(nextSt / LV) % 5, j = how[nextSt];
+      const d = Math.floor(nextSt / LV) % 5, j = rhow[nextSt];
       if (j === 0) path.push({ x, y, kind: "belt", dir: d });
       else {
         path.push({ x, y, kind: "in", dir: d });

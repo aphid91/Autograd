@@ -151,23 +151,30 @@ export function denseLayout(T, net, opts = {}) {
     // A bound below the score -- each run at least its pins' distance, the
     // box at least the bodies' -- and if even that would be refused, the
     // routing is not worth doing: the decision is the same.
-    if (limit < Infinity) {
-      let lb = cellW * (x1 - x0 + 1) * (y1 - y0 + 1);
-      for (const t of todo) lb += t.a === "seed" ? 1 : t.a && t.b ? md(t) + 1 : 2;
-      if (lb > limit) return Infinity;
-    }
+    // A run's length weighs its loop weight (loops.js: `lw`), 1 without one.
+    const lbOf = (t) => (t.e.lw ?? 1) * (t.a === "seed" ? 1 : t.a && t.b ? md(t) + 1 : 2);
+    let rest = 0;
+    for (const t of todo) rest += lbOf(t);
+    if (limit < Infinity && cellW * (x1 - x0 + 1) * (y1 - y0 + 1) + rest > limit) return Infinity;
     todo.sort((p, q) => md(p) - md(q));
     const spans = [], paths = new Map();
-    let fail = 0, tunnelPins = 0, len = 0, bx0 = x0, by0 = y0, bx1 = x1, by1 = y1;
+    let fail = 0, failW = 0, tunnelPins = 0, len = 0, bx0 = x0, by0 = y0, bx1 = x1, by1 = y1;
     for (const t of todo) {
       const path = route(t, box, spans);
-      if (!path) { fail++; continue; }
-      for (const c of path) {
-        usedG[ID(c.x, c.y)] = gen; used[ID(c.x, c.y)] = t.k;
-        len += c.span || 1;
-        if (c.x < bx0) bx0 = c.x; if (c.y < by0) by0 = c.y; if (c.x > bx1) bx1 = c.x; if (c.y > by1) by1 = c.y;
+      rest -= lbOf(t);
+      if (!path) failW += 60 * (t.e.lw ?? 1);       // a heavy run's failure costs as much more
+      else {
+        for (const c of path) {
+          usedG[ID(c.x, c.y)] = gen; used[ID(c.x, c.y)] = t.k;
+          len += (c.span || 1) * (t.e.lw ?? 1);
+          if (c.x < bx0) bx0 = c.x; if (c.y < by0) by0 = c.y; if (c.x > bx1) bx1 = c.x; if (c.y > by1) by1 = c.y;
+        }
+        paths.set(t.k, path);
       }
-      paths.set(t.k, path);
+      // The same bound as it goes -- the runs so far as routed, the rest at
+      // their pins' distance -- so a move that will be refused stops being
+      // routed as soon as that is certain. The decision is unchanged.
+      if (limit < Infinity && len + failW + rest + cellW * (bx1 - bx0 + 1) * (by1 - by0 + 1) > limit) return Infinity;
     }
     // A module's pins must be reachable from outside, over free cells.
     const ioPins = [];
@@ -225,7 +232,8 @@ export function denseLayout(T, net, opts = {}) {
         if (reached(under, p)) tunnelPins++; else fail++;
       }
     }
-    const score = len + cellW * (bx1 - bx0 + 1) * (by1 - by0 + 1) + 60 * fail + TUNNEL_PIN * tunnelPins;
+    const score = len + cellW * (bx1 - bx0 + 1) * (by1 - by0 + 1) + 60 * fail + failW + TUNNEL_PIN * tunnelPins;
+    fail += failW > 0 ? 1 : 0;
     if (!keep) return score;
     return { score, fail, direct, paths, ioPins, box: [bx0, by0, bx1, by1] };
   }
@@ -261,6 +269,21 @@ export function denseLayout(T, net, opts = {}) {
       : (x, y) => Math.max(0, Math.min(x - (box.x0 - 1), box.x1 + 1 - x, y - (box.y0 - 1), box.y1 + 1 - y));
     const push = (k, v) => { hk.push(k); hv.push(v); let i = hk.length - 1; while (i > 0) { const p = (i - 1) >> 1; if (hk[p] <= k) break; hk[i] = hk[p]; hv[i] = hv[p]; i = p; } hk[i] = k; hv[i] = v; };
     const pop = () => { const v = hv[0], lk = hk.pop(), lv = hv.pop(); if (hk.length) { let i = 0; for (;;) { let c = 2 * i + 1; if (c >= hk.length) break; if (c + 1 < hk.length && hk[c + 1] < hk[c]) c++; if (hk[c] >= lk) break; hk[i] = hk[c]; hv[i] = hv[c]; i = c; } hk[i] = lk; hv[i] = lv; } return v; };
+    // A pin walled in on every side cannot be reached: say so at once
+    // rather than searching the whole window to find out (the commonest
+    // failure, and a failed search is the costliest kind). The exact same
+    // answer: the run's last step enters its target from a neighbour, and
+    // its first leaves its source to one (a run from outside may end on
+    // its first cell, the ring, and a run whose two pins share a cell is
+    // that one cell: neither is checked).
+    if (t.a && t.b && !(t.a.x === t.b.x && t.a.y === t.b.y)) {
+      let inOk = false, outOk = false;
+      for (let d = 0; d < 4; d++) {
+        if (free(t.b.x + DX[d], t.b.y + DY[d]) || (t.a.x === t.b.x + DX[d] && t.a.y === t.b.y + DY[d])) inOk = true;
+        if (free(t.a.x + DX[d], t.a.y + DY[d]) || (t.b.x === t.a.x + DX[d] && t.b.y === t.a.y + DY[d])) outOk = true;
+      }
+      if (!inOk || !outOk) return null;
+    }
     if (t.a) { if (!free(t.a.x, t.a.y)) return null; const k = st(t.a.x, t.a.y, 4); setD(k, 1, -1, 0, 1); push(1 + hh(t.a.x, t.a.y), k); }
     else for (let x = box.x0 - 1; x <= box.x1 + 1; x++) for (let y = box.y0 - 1; y <= box.y1 + 1; y++) if (onRing(x, y) && free(x, y)) { const k = st(x, y, 4); setD(k, 1, -1, 0, 1); push(1 + hh(x, y), k); }
     let goal = -1;
@@ -323,6 +346,7 @@ export function denseLayout(T, net, opts = {}) {
   // --- the search ---
   let best = null;
   const restarts = opts.restarts ?? 6, moves = opts.moves ?? 1000 + 700 * N;
+  const meanW = E.length ? E.reduce((a, e) => a + (e.lw ?? 1), 0) / E.length : 1;
   for (let r = 0; r < restarts; r++) {
     let st = null, cur = null;
     for (let tries = 0; tries < 2000 && cur === null; tries++) {
@@ -330,7 +354,9 @@ export function denseLayout(T, net, opts = {}) {
       cur = evaluate(st);
     }
     if (cur === null) continue;
-    const T0 = 4;
+    // Scaled by the runs' mean loop weight (loops.js), or weighted lengths
+    // would anneal that much colder.
+    const T0 = 4 * meanW;
     for (let m = 0; m < moves; m++) {
       const Tm = T0 * Math.pow(0.003, m / moves);
       const i = Math.floor(rnd() * N), old = { ...st[i] };

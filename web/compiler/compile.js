@@ -19,6 +19,7 @@ import { moduleRewriter, exactEntryFor } from "./modlib.js";
 import { instances, subnet, layoutModule, entryFromDense } from "./library.js";
 import { denseLayout, DENSE_VERSION } from "./dense.js";
 import { layoutScore } from "./layout.js";
+import { loopWeights } from "./loops.js";
 import { makeStamp } from "../stamp.js";
 import { layerName, layerColour } from "./modules.js";
 
@@ -53,10 +54,18 @@ function label(text, x, y, colour, side) {
 //                  cache's (opts.cache: compacted by dense.js once per
 //                  signature and settings; new ones are returned in
 //                  `cacheAdds` for the caller to keep)
+//   opts.loops     { guess }: weigh each run by the loops it is in
+//                  (loops.js) -- a known count as itself, one the inputs
+//                  decide as `guess` -- in every program-level layout and
+//                  the score that picks between them. Module blocks are laid
+//                  out unweighted (and cached as before); a block's belts
+//                  weigh what its heaviest internal run does.
 // A netlist as a cache key: its nodes and edges, nothing positional.
 export function netKey(net) {
   const n = net.nodes.map(x => [x.type, x.consts, x.emit ?? null, x.cap ?? null, x.label === "fork" ? 1 : 0]);
-  const e = net.edges.map(x => [x.from, x.to, x.seeds, x.back ? 1 : 0]);
+  // A loop weight joins the key only where there is one, so a key without
+  // loop weights is what it always was.
+  const e = net.edges.map(x => [x.from, x.to, x.seeds, x.back ? 1 : 0, ...(x.lw !== undefined && x.lw !== 1 ? [x.lw] : [])]);
   const str = JSON.stringify([n, e, net.ins, net.outs], (k, v) => (Object.is(v, -0) ? "-0" : v));
   let h1 = 0x811c9dc5, h2 = 0x9e3779b9;
   for (let i = 0; i < str.length; i++) { h1 = Math.imul(h1 ^ str.charCodeAt(i), 0x01000193); h2 = Math.imul(h2 ^ str.charCodeAt(i), 0x85ebca6b) ^ (h2 >>> 13); }
@@ -122,7 +131,14 @@ export function compile(T, source, opts = {}) {
     return null;
   }
 
-  function place(net) {
+  function place(net0) {
+    // The netlist the program-level layouts see: with loop weights, a copy
+    // whose edges carry them (`lw`).
+    let net = net0;
+    if (opts.loops) {
+      const w = loopWeights(net0, opts.loops.guess ?? 1);
+      net = { ...net0, edges: net0.edges.map(e => ({ ...e, lw: w.get(e) })) };
+    }
     const tries = [];
     const attempt = (f) => { try { const l = f(); if (l) tries.push(l); } catch (e) { if (!e.routing) throw e; } };
     attempt(() => layout(T, net, opts.layout));
@@ -143,18 +159,20 @@ export function compile(T, source, opts = {}) {
     if (opts.blocks) {
       const lib = new Map();
       const cell = opts.layout?.weights?.cell ?? 0.25;
-      for (const inst of instances(net)) {
+      // Modules from the unweighted netlist: a block is laid out (and cached)
+      // the same whatever loops its instances sit in.
+      for (const inst of instances(net0)) {
         if (lib.has(inst.sig)) continue;
-        const mine = opts.library?.get(inst.sig) || handModuleEntry(inst) || exactModuleEntry(net, inst);
+        const mine = opts.library?.get(inst.sig) || handModuleEntry(inst) || exactModuleEntry(net0, inst);
         if (mine) { lib.set(inst.sig, mine); continue; }
         const key = `${inst.sig}|${cell}|${DENSE_VERSION}`;
         let e = opts.cache?.get(key);
         if (!e) {
           // dense.js for modules it can solve in a second or two; a bigger
           // one is laid out alone by the main placer.
-          const sub = subnet(net, inst);
+          const sub = subnet(net0, inst);
           const d = inst.members.length <= (opts.denseModuleMax ?? 6) ? denseLayout(T, sub, { pins: true, weights: opts.layout?.weights, restarts: 4 }) : null;
-          e = d ? entryFromDense(d, sub, inst) : layoutModule(T, net, inst, { tries: 2 });
+          e = d ? entryFromDense(d, sub, inst) : layoutModule(T, net0, inst, { tries: 2 });
           opts.cache?.set(key, e);
           cacheAdds.push([key, e]);
         }
@@ -168,9 +186,9 @@ export function compile(T, source, opts = {}) {
       // module made from a stamp, or a layout saved for a signature -- and
       // nothing else is laid out as a block.
       const lib = new Map();
-      for (const inst of instances(net)) {
+      for (const inst of instances(net0)) {
         if (lib.has(inst.sig)) continue;
-        const mine = opts.library?.get(inst.sig) || handModuleEntry(inst) || exactModuleEntry(net, inst);
+        const mine = opts.library?.get(inst.sig) || handModuleEntry(inst) || exactModuleEntry(net0, inst);
         if (mine) lib.set(inst.sig, mine);
       }
       if (lib.size) attempt(() => layout(T, net, { ...opts.layout, library: lib }));

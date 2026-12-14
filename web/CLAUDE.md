@@ -3954,7 +3954,8 @@ source --parse.js--> AST --lower.js--> netlist --layout.js--> stamp
 | `onboard.js` | the stamp on a real `Board` + `Sim`: `lvs()` and `runOnBoard()` |
 | `compile.js` | the front door: source -> `{ net, lay, stamp, pins, census }`, each module type's entries tagged with its layer; `opts.domain` |
 | `dense.js` | the small-net placer: no gap, hand-offs by adjacency, every candidate routed (an experiment) |
-| `modlib.js`, `modsheet.js` | functional modules: matching by function, a module from a stamp, mining the corpus; the stamp menu's sheet |
+| `modlib.js`, `modsheet.js` | functional modules: matching by function, a module from a stamp, mining the corpus, exact modules (a stamp holding state); the stamp menu's sheet |
+| `loops.js` | loop weights: which loops each run is in, a known count or the player's guess, and the dial's curve |
 | `library.js` | the module library: signatures, a module laid out alone, macros' entries, the board round trip (`entryStamp`, `captureEntry`), export/import |
 | `domain.js` | the integer and boolean modes: wire types, how each wire is read, the rewrite they allow, `lowerIn()` |
 | `modules.js` | the module library: the idioms' descriptions, layer names and colours, the weighted cost, the search-driven rewrite |
@@ -4409,6 +4410,74 @@ declares (`modes` in bench.js) through the token simulator, two of them on
 the board, 60 random programs in both modes against the interpreter (equal
 under the contract), and the two pins above.
 
+### Loop weights: belts in loops cost more
+
+A belt inside a loop is travelled once per iteration, and run length is
+latency, so a tile of it is worth that many tiles of a belt travelled once
+per execution. The editor's **loop belts cost more** checkbox turns this
+on, and **runtime loops ×** (1 to 32, curved: `2^(5p)`, the middle about
+5.7, most of the travel at the low end; [compiler/loops.js](compiler/loops.js)
+`guessFromSlider()`) is the guess for a loop whose count the program's
+inputs decide. At 1 those are ordinary belts; at 2, twice as dear.
+
+- **Which loops a node is in** is the lowering's to say: every node made
+  while a loop is being *built* carries the ids of the loops round it
+  (`node.loops`, a stack in `Lowerer.loopStack`); a loop peeled away at
+  compile time is not one. `net.loops` lists them, `{ id, forever, trips }`.
+- **A forever loop weighs 1**: it is the program's execution itself (every
+  program is one, an activation program included).
+- **A known count weighs itself** (at least 1). `tripsOf()` takes the
+  variables the condition reads, grows that set through the body's
+  assignments to them and the tests those sit under, and if every one is a
+  constant at the point the loop is built and none of those expressions
+  reads a stream, runs just that slice in the interpreter
+  (`Interpreter.loopTrips()`). Measured from the build point, so a loop
+  whose first iterations were peeled counts the rest: Bits to number's
+  `for (i < 8)` peels one (its read makes `v` vary) and weighs 7.
+- **Nested loops multiply**; an unknown inside an unknown is guess².
+- **A run is in the loops both its ends are in.** A program input or output
+  takes the loops of the machine at its other end (a read inside a loop is
+  a token per iteration); a seed's run weighs 1; and a run into a loop
+  variable's **entry lane** (`node.entryCh`, the merge's lane a value
+  enters by) is never in the loop it enters -- the first version weighed a
+  read made before a loop as though it ran every iteration. Copy forks and
+  the machines a rewrite puts in were not made inside any loop: they take
+  the loops their neighbours share, an entry lane counting as outside.
+- **Where it applies**: the weight rides each netlist edge (`lw`) and
+  multiplies that run's length in `runLength()` (so `layoutScore()`, which
+  picks between every layout `compile()` tries), the annealer's wire
+  length, and the dense placer's runs, its lower bound and its failure
+  penalty. A block's own belts weigh what its heaviest internal run does.
+  The router is unchanged: scaling one net's whole cost does not change its
+  path. Module blocks are laid out **unweighted** and cached as before, and
+  `netKey()` takes a weight only where it is not 1, so nothing cached
+  without loop weights changes key.
+- **Two things had to scale with it**, found because the first version
+  came out *worse* than the unweighted layout under its own measure: the
+  dense placer's temperature was a fixed 4, so weights of 5 annealed it
+  five times colder (now times the mean weight); and its failure penalty
+  was a fixed 60, so a long heavy run cost more routed than failed (now
+  times the run's weight).
+
+Measured over the corpus (blocks on, tries 4, one seed), each layout's
+weighted length scored the same way, block belts included: the 18 programs
+with no loop but their forever come out identical, and on the 11 with one,
+
+| guess | weighted length, off -> on | area, off -> on |
+|---|---|---|
+| 4 | 34,923 -> **30,495 (-12.7%)** | 14,870 -> 17,930 (+21%) |
+| 8 | 92,675 -> **83,607 (-9.8%)** | 14,870 -> 20,521 (+38%) |
+
+-- the layout trading area for shorter loops, which is what the dial asks
+for. Per program it is noisy (Primes at 4 came out 2% worse, one seed).
+Collatz -21%, Mandelbrot -21%, Run-length encode -16% at 4.
+
+Tests: the counts (a counter, an input-decided count, the peeled
+remainder, a count under a test, nested), the weights (nested products,
+entry lanes and a read before the loop at 1), the dial, and a compile
+with weights on LVS-clean and scored with them. Mutation-tested: the
+entry-lane rule removed, and `tripsOf()` always null, each fail them.
+
 ### Effort, and compiling off the main thread
 
 The editor's **Effort** is `opts.tries` -- Fast 1, Thorough 4, Deep 12 --
@@ -4425,9 +4494,13 @@ to 8 machines), first with an empty cache and then again:
 
 | effort | first: p50 / p80 / slowest | again: p50 / p80 / slowest | score |
 |---|---|---|---|
-| Fast | 1.0 / 4.2 / 15 s | 0.4 / 3.1 / 11 s | 24,805 (-12%) |
-| Thorough | 5.8 / 14.8 / 35 s | 1.6 / 12.3 / 33 s | 23,392 (-17%) |
-| Deep | 11.1 / 40.6 / 121 s | 5.2 / 36.0 / 116 s | 22,569 (-20%) |
+| Fast | 0.6 / 2.3 / 11 s | 0.2 / 1.8 / 11 s | 25,701 (-9%) |
+| Thorough | 3.1 / 7.1 / 30 s | 0.8 / 6.3 / 28 s | 23,215 (-18%) |
+| Deep | 7.0 / 18.7 / 73 s | 2.8 / 15.9 / 76 s | 22,379 (-21%) |
+
+Twice as fast as before the profiling below (Fast p80 4.2 s, Thorough
+14.8, Deep 40.6), the scores unchanged by it; Fast's score moved with the
+dense placer's changes, not the speed-ups.
 
 The score is against the plain layout's 28,173 (the earlier pipeline, 2
 seeds). A compile now lays out twice (plain and as blocks), which is why a
@@ -4444,6 +4517,48 @@ own table in the worker.
 The editor's live machine count stays the float lowering's: a mode's tables
 take seconds to build the first time, too long for a keystroke. The status
 line says so while a mode is on.
+
+#### Where a compile's time went, and what took half of it
+
+A CPU profile of Deep over the corpus (666 s): the main placer 70% --
+the annealer 36% (a third of that its wire-length bookkeeping), the
+router 31% -- and the dense placer 27%, nearly all of it routing. Five
+changes, every one of them **exact** (the corpus scores bit for bit the
+same, checked at Thorough program by program), took it to about half:
+
+- **The router's search arrays are made once per layout** and stamped per
+  search. Each route allocated and `fill()`ed `g`, `prev` and `how` the
+  size of the whole grid times five headings -- for every net, in every
+  one of the ~25 negotiation rounds.
+- **A stale heap entry is skipped** (its key above the state's current
+  cost plus the heuristic). Expanding it again relaxed nothing, since it
+  uses the current cost; it only cost time.
+- **The annealer keeps the stubs' wire length as a running total**
+  (`ioSum`) and re-prices every edge to a stub only when the box moved;
+  otherwise only the moved thing's own. Lengths are whole numbers, so the
+  total is exact and every accept/refuse decision the same. An edge end
+  caches its position object and pin, re-read only when its unit's block
+  changes (a turn), in place of two Map lookups (one string-keyed) per
+  length.
+- **The box is not recomputed from scratch per move**: a refused move puts
+  the saved box back, and an accepted one grows the units' extent by the
+  moved rectangle unless the unit's old rectangle touched its edge (then
+  a full pass).
+- **The dense placer stops routing a move that will be refused** as soon
+  as the runs so far plus the rest's lower bound exceed the Metropolis
+  limit (the bound it already applied once, before routing, now applied
+  after each run). And **a pin walled in on every side fails at once**
+  rather than after searching the whole window -- failed searches were
+  40% of the dense router's work at 10-20x the cost of a successful one.
+  The first version of that check refused a run whose two pins share a
+  cell (two machines one cell apart: a one-belt run), which changed Reverse
+  fours' score; caught by comparing it, instrumented, against the full
+  search on every call.
+
+Tried and **not** kept: rerouting only the congested nets after the first
+negotiation round (incremental PathFinder). 7% faster, but 1.8% worse
+(Run-length encode +11%): rerouting the rest each round with the updated
+prices is what keeps them out of each other's way.
 
 ### The module library
 

@@ -991,3 +991,51 @@ test("an exact module's own token: a seeded run fed by nothing", async () => {
   const lay = layout(T, net, { library: new Map([[inst.sig, ML.exactEntryFor(mod, L.subnet(net, inst), inst)]]) });
   assert.deepEqual(lvs(T, net, lay, placeOnBoard(T, lay)), []);
 });
+
+// --- loop weights ----------------------------------------------------------------
+
+test("a loop's count is known when the inputs cannot change it, and weighs its runs", async () => {
+  const { loopWeights, guessFromSlider, guessToSlider } = await import("../compiler/loops.js");
+  const loopsOf = (src) => lower(T, parse(src)).loops.filter(l => !l.forever).map(l => l.trips);
+  // A counter over constants: known (the emit keeps it from being unrolled).
+  assert.deepEqual(loopsOf(`in a; out y; forever { let x = read(a); for (let i = 0; i < 5; i++) emit(y, x); }`), [5]);
+  // The count is an input: decided at run time.
+  assert.deepEqual(loopsOf(`in n; out s; forever { let k = read(n); let t = 0; while (k > 0) { t = t + k; k = k - 1; } emit(s, t); }`), [null]);
+  // The first iteration is peeled (its read makes v vary): the rest are built.
+  assert.deepEqual(loopsOf(`in bits; out n; forever { let v = 0; for (let i = 0; i < 8; i++) v = v * 2 + read(bits); emit(n, v); }`), [7]);
+  // A count under a test of a constant, and a step of 3.
+  assert.deepEqual(loopsOf(`in a; out y; forever { let x = read(a); let i = 0; while (i < 10) { emit(y, x); if (i < 4) i = i + 1; else i = i + 3; } }`), [6]);
+  // Nested, the inner one's count known, the outer's not: runs inside both
+  // weigh guess x 3, the outer's own weigh guess.
+  const net = lower(T, parse(`in n; out y; forever { let k = read(n); while (k > 0) { for (let j = 0; j < 3; j++) emit(y, k + j); k = k - 1; } }`));
+  assert.deepEqual(net.loops.filter(l => !l.forever).map(l => l.trips), [null, 3]);
+  const w = [...loopWeights(net, 2).values()];
+  assert.ok(w.includes(6) && w.includes(2) && w.includes(1), JSON.stringify([...new Set(w)]));
+  // A loop variable's entry lane, and a stream read outside the loop, weigh 1.
+  const rn = lower(T, parse(`in a; out y; forever { let x = read(a); for (let i = 0; i < 5; i++) emit(y, x); }`));
+  const rw = loopWeights(rn, 1);
+  const byId = new Map(rn.nodes.map(n => [n.id, n]));
+  const entries = rn.edges.filter(e => byId.get(e.to[0]).entryCh === e.to[1]);
+  assert.ok(entries.length && entries.every(e => rw.get(e) === 1), "entry lanes weigh 1");
+  assert.ok(rn.edges.filter(e => byId.get(e.from[0]).type === "input").every(e => rw.get(e) === 1), "a read before the loop weighs 1");
+  assert.ok(rn.edges.some(e => rw.get(e) === 5), "the loop's own runs weigh 5");
+  // Off (every loop counted once), everything weighs 1.
+  const n2 = { ...rn, loops: rn.loops.map(l => ({ ...l, trips: 1 })) };
+  assert.ok([...loopWeights(n2, 1).values()].every(v => v === 1));
+  // The dial: 1 to 32, curved, and its own inverse.
+  assert.equal(guessFromSlider(0), 1);
+  assert.equal(guessFromSlider(1), 32);
+  assert.ok(guessFromSlider(0.5) > 5 && guessFromSlider(0.5) < 6);
+  for (const v of [1, 2, 4, 8, 16, 32]) assert.ok(Math.abs(guessFromSlider(guessToSlider(v)) - v) < 0.06, `${v}`);
+});
+
+test("compiling with loop weights: the board is right, and the score weighs loop belts", async () => {
+  const { runLength } = await import("../compiler/layout.js");
+  const src = `in n; out s; forever { let k = read(n); let t = 0; while (k > 0) { t = t + k; k = k - 1; } emit(s, t); }`;
+  const off = compile(T, src), on = compile(T, src, { loops: { guess: 8 } });
+  for (const out of [off, on]) assert.deepEqual(lvs(T, out.lay.net, out.lay, placeOnBoard(T, out.lay)), []);
+  assert.ok(on.lay.entries.some(e => (e.edge?.lw ?? 1) === 8), "the loop's runs carry its weight");
+  const tiles = on.lay.entries.filter(e => e.type === "belt").length;
+  assert.ok(runLength(on.lay) > tiles, "and the run length weighs them");
+  assert.ok(off.lay.entries.every(e => (e.edge?.lw ?? e.lw ?? 1) === 1), "off: no run carries a weight");
+});

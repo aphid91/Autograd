@@ -69,6 +69,28 @@ export class Interpreter {
     return this.prog.outs.map(d => r.outputs[d.name][0]);
   }
 
+  // How many times `while (cond) body` runs from `vars` (name -> value), or
+  // null if it would read a stream, does not end within `limit`, or fails.
+  // The lowering asks this of a loop whose count the program's inputs cannot
+  // change (lower.js tripsOf()), for the layout's loop weights.
+  loopTrips(cond, body, vars, limit = 1e6) {
+    this.fuel = Infinity;
+    this.stack = [];
+    this.inputs = new Map(this.prog.ins.map(d => [d.name, { v: [], at: 0 }]));
+    this.outputs = new Map(this.prog.outs.map(d => [d.name, []]));
+    this.queues = new Map((this.prog.queues || []).map(d => [d.name, { v: [], cap: d.cap, d }]));
+    this.maxOut = Infinity;
+    const env = new Env(new Map(vars));
+    let n = 0;
+    try {
+      while (this.test(cond, env)) {
+        if (++n > limit) return null;
+        this.scoped(body, env);
+      }
+    } catch { return null; }
+    return n;
+  }
+
   burn(s) {
     if (--this.fuel < 0) throw new Stop("fuel");
   }
