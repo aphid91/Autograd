@@ -1226,3 +1226,19 @@ test("module calls: every misuse is an error that says so", () => {
   assert.match(err(`in a; out y; fn f(x) { return x; } f(a); y = a;`), /a call on its own does nothing/);
   assert.match(err(`use "compare-exchange" ce; in a, b; out y; ce(a, b).lo; y = a;`), /cannot also pick one/);
 });
+
+// --- the language guide ------------------------------------------------------------
+
+test("every program in LANGUAGE.md compiles, and on the board it agrees with the interpreter", async () => {
+  // The guide's complete programs are its ```c blocks (fragments are ```cpp);
+  // the ones using modules use these two, by these names.
+  const md = readFileSync(new URL("../LANGUAGE.md", import.meta.url), "utf8");
+  const blocks = [...md.matchAll(/```c\n([\s\S]*?)```/g)].map(m => m[1]);
+  assert.ok(blocks.length >= 10, `only ${blocks.length} programs found`);
+  for (const src of blocks) {
+    const { bindDevices } = await import("../compiler/devices.js");
+    const prog = bindDevices(T, parse(src), [ACC_MOD, CE_MOD]);
+    const ins = Object.fromEntries(prog.ins.map((d, k) => [d.name, [3, 7, 0, 12, 1, 5, 0, 2].map(v => v + k)]));
+    await deviceAgrees(src, ins, [ACC_MOD, CE_MOD]);
+  }
+});

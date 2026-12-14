@@ -3920,7 +3920,10 @@ checked in Chromium (record a script, preview, play, Reset: stuck at tick
 [compiler/](compiler/) turns a C-like program into a **stamp** of machines,
 belts and underground pairs: the program *is* the circuit, no CPU, no
 instruction fetch. The design and its reasoning are in
-[compiler.md](compiler.md); this is what was built. The panel's
+[compiler.md](compiler.md); this is what was built. **The language itself,
+for someone writing programs, is [LANGUAGE.md](LANGUAGE.md)** -- every
+construct, what it costs, and how the netlist is generated; a test compiles
+every program in it and checks it on the board. The panel's
 **Compiler** folder opens a full-screen editor ([compiler/editor.js](compiler/editor.js),
 wearing the assembler's styles): every keystroke re-parses and re-lowers, so
 errors and the machine count are live; **Netlist** shows what the program
@@ -4704,9 +4707,77 @@ port, which take different numbers of values -- are used through `emit`
 and `read`; a function wrapping them is the method (`fn pop() { emit(s.pop,
 1); return read(s.top); }`).
 
-Next: method headers stored with a module, and modules written in the
-language (`device stack { ... }`), of which a queue would be the built-in
-case.
+#### Remaining phases (not built)
+
+Phases 1 (`use`, `emit`/`read` on ports) and 2 (calls) are done; the user
+asked to stop there and try them first. What is left, designed far enough
+to pick up:
+
+**Phase 3: methods stored with a module.** A stateful module whose ports do
+not line up (a stack: a value port, an operation port, an output) is used
+through `emit`/`read`, and the wrapping functions are written in every
+program that uses it. Store them with the module instead:
+
+- **Data:** `module.methods`, source text of ordinary `fn` definitions in
+  which `self` names the instance: `fn push(v) { emit(self.v, v);
+  emit(self.op, 1); return v; } fn pop() { emit(self.op, -1); return
+  read(self.top); }`. Kept in the library like the rest of the module, so
+  it exports and imports with it.
+- **Syntax:** `s.push(x)` and `let t = s.pop();` -- a dotted call. Parser:
+  `id . id (` in `primary()` (and as a statement in `simple()`, where it is
+  a `callstmt`), giving `{ k: "call", name: "s.push", ... }`.
+- **Binding:** in `bindDevices()`, for each instance, parse the methods
+  (a parse of the text alone: `fnDef` only), rename each to `s#m#push`,
+  replace `self.` with `s.` in every stream, add them to `prog.fns`, and
+  rename calls `s.push(...)` to them -- before `desugarCalls()` and the
+  port check, so the ports inside methods are checked and made canonical
+  like any others. Errors in a method name the module and the method.
+- **A method with nothing to return** has to return something today (a
+  function must end in `return`). Either let methods omit it (a `void`
+  method usable only as a statement), or keep the rule and document
+  `return 0;`. The first is nicer and touches `fnDef()`.
+- **UI:** a text box in the module sheet (modsheet.js) and the Modules
+  view's Edit, checked by parsing on save.
+- **Tests:** a stack built from a stamp with push/pop methods, through
+  the interpreter and the board; a method calling another method; a
+  method error's message.
+
+**Phase 4: modules written in the language.** `device NAME { in ...; out
+...; queue ...; fn ...; <body> }` at the top level: a sub-program whose
+streams are the module's ports. Then a module needs no stamp at all, and a
+queue is the built-in case of the same idea.
+
+- **Lowering:** parse the block as its own program (it is one: the same
+  grammar), `lower()` it to a netlist, and wrap it as a module
+  `{ kind: "module", name, inputs, outputs, net, exact: true }` added to
+  the list `bindDevices()` binds against -- so `use NAME s;`, calls and
+  methods all work unchanged, and the instance is laid out as a block by
+  signature like any module (and cached).
+- **The oracle:** the interpreter should run the device's *source*, not
+  its compiled netlist (phase 1's `makeRunner()` runs the netlist, which
+  is fine for a stamp but would make a source device its own oracle).
+  The same Kahn argument gives a cheap way: rerun
+  `new Interpreter(sub).runStreams(inputsSoFar)` on each read and take
+  the next value -- no coroutine needed.
+- **Open questions:** devices using devices (allow, forbid cycles); a
+  device's top-level code (runs once, before its `forever`, as a stream
+  program's does); whether `queue q[16]` should become
+  `use queue(16) q` with `q.push`/`q.pop` (keep the old spelling either
+  way -- saved programs use it).
+
+**Known gaps, any phase:**
+
+- **Deadlock is not checked.** Emitting many values into an instance
+  before reading any can jam the belts between them (as a queue can). The
+  token simulator could run each compiled program with small capacities
+  on random inputs and warn; the domain rewrites already have a
+  simulator-based safety net to copy from (domain.js `lowerIn()`).
+- **Arrays of instances** (`use acc s[4]`, `s[i].a`) would need constant
+  indices at least -- a runtime index is a mux over instances.
+- **The interpreter's runner is quadratic** (it reruns the module on
+  everything emitted so far for each read). Fine as an oracle; a long
+  stream through an instance in the editor's interpreter would want an
+  incremental token simulator.
 
 ### Experiments on the score
 
