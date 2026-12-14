@@ -4655,10 +4655,58 @@ and the rewriter allowed in each fail them. Checked in Chromium: a
 program `use`-ing a library module counts its machines live and compiles
 on the worker with the module's layer.
 
-Next (phase 2 and on): call sugar (`let y = f(a, b)` for a module whose
-ports line up), multiple results, method headers stored with a module, and
-modules written in the language (`device stack { ... }`), of which a queue
-would be the built-in case.
+#### Calling an instance like a function
+
+When a module's ports line up -- one value in on each input and one out on
+each output per call, as a pure function's do -- it can be called:
+
+```
+y = f(a, b);                     // one argument per input, its one output
+h = ce(a, b).hi;                 // one output of several, by name
+let (lo, hi) = ce(a, b);         // all of them; _ drops one
+(lo, hi) = ce(a, b);             // assigned
+s(x);                            // alone, for its effect on a stateful module
+```
+
+All of it is **desugared in `bindDevices()`** into phase 1 (`desugarCalls()`),
+so the interpreter and the lowering do not know calls exist. An expression
+call becomes a call to a generated function (`f#call#k`, a name no program
+can spell) that emits each argument to its port, reads **every** output and
+returns output k. The statement forms become: the arguments into
+temporaries, the emits, then a read per output. The instance is still one,
+shared by every call.
+
+Two rules carry the semantics, and each is mutation-tested:
+
+- **Every call reads every output**, even the ones it does not return.
+  An output left unread keeps its value on the belt, and the next call's
+  read of it gets that one: `ce(a, b).hi - ce(a, b).lo` came out wrong
+  the moment the generated function read only the output it returned.
+- **Every argument is evaluated before any emit.** A nested call to the
+  same instance in an argument (`let (m, n) = ce(ce(a, b).lo, c)`) emits
+  its own tokens; emitting this call's first argument before evaluating
+  its second would interleave the two calls' tokens on the input ports.
+  An expression call gets this for free (a function's arguments are
+  evaluated first); the statement forms use temporaries for it.
+
+**A program using only calls stays an activation program** (`y = f(a, b);`
+with `in`/`out` as variables): only a raw `emit`/`read` on a port makes it
+a stream program, so the parser no longer forces stream mode for `use`.
+
+Errors: the wrong number of arguments (with the module's inputs listed);
+a call to a module with several outputs that takes neither one nor all
+(the message names both forms); an unknown output; the wrong number of
+names; `.port` or a tuple on a plain function; a plain function's call
+alone ("does nothing", as before); a call alone that picks an output.
+
+Modules whose ports do not line up -- a stack with a push port and a pop
+port, which take different numbers of values -- are used through `emit`
+and `read`; a function wrapping them is the method (`fn pop() { emit(s.pop,
+1); return read(s.top); }`).
+
+Next: method headers stored with a module, and modules written in the
+language (`device stack { ... }`), of which a queue would be the built-in
+case.
 
 ### Experiments on the score
 

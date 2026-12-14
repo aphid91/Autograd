@@ -1189,3 +1189,40 @@ test("a module written as a program, made from its stamp, is used with its own l
   assert.ok(lay.entries.some(e => e.macroMod !== undefined), "laid out as its block");
   assert.deepEqual(lvs(T, lay.net, lay, placeOnBoard(T, lay)), []);
 });
+
+test("calling a module instance like a function: one value per input, its outputs back", async () => {
+  // An activation program: calls alone do not make it a stream program.
+  let r = await deviceAgrees(`use acc s; in x; out y; y = s(x);`, { x: [1, 2, 3, 4] }, [ACC_MOD]);
+  assert.deepEqual(r.I.outputs.y, [1, 3, 6, 10]);
+  // One output of several, by name -- every call still reads them all, or
+  // the one it left would answer the next call.
+  r = await deviceAgrees(`use "compare-exchange" ce; in a, b; out y; y = ce(a, b).hi - ce(a, b).lo;`, { a: [5, 1, 7], b: [2, 9, 7] }, [CE_MOD]);
+  assert.deepEqual(r.I.outputs.y, [3, 8, 0]);
+  // All of them; `_` drops one; nested calls in the arguments (evaluated
+  // before any emit, or they would interleave with this call's).
+  r = await deviceAgrees(`use "compare-exchange" ce; in a, b, c; out lo, mid, hi;
+     let (x, y) = ce(a, b); let (p, q) = ce(y, c); let (u, _) = ce(x, p); lo = u; mid = ce(x, p).hi; hi = q;`, { a: [5, 1, 7, 3], b: [2, 9, 7, 8], c: [3, 0, 10, 1] }, [CE_MOD]);
+  assert.deepEqual([r.I.outputs.lo, r.I.outputs.mid, r.I.outputs.hi], [[2, 0, 7, 1], [3, 1, 7, 3], [5, 9, 10, 8]]);
+  r = await deviceAgrees(`use "compare-exchange" ce; in a, b, c; out y; let (m, n) = ce(ce(a, b).lo, ce(c, b).hi); y = m * 10 + n;`, { a: [5, 1], b: [2, 9], c: [3, 4] }, [CE_MOD]);
+  assert.deepEqual(r.I.outputs.y, [23, 19]);
+  r = await deviceAgrees(`use "compare-exchange" ce; in a, b; out lo, hi; lo = 0; hi = 0; (lo, hi) = ce(a, b);`, { a: [5, 1], b: [2, 9] }, [CE_MOD]);
+  assert.deepEqual(r.I.outputs.lo, [2, 1]);
+  // A call alone, for its effect on a stateful module, in a branch too.
+  r = await deviceAgrees(`use acc s; in x; out y; s(x); if (x > 1) s(x); y = s(0);`, { x: [1, 2, 3] }, [ACC_MOD]);
+  assert.deepEqual(r.I.outputs.y, [1, 5, 11]);
+  r = await deviceAgrees(`use acc s; in x; out y; forever { let v = read(x); if (v > 2) { emit(y, s(v)); } else { s(1); emit(y, v); } }`, { x: [1, 5, 2, 7] }, [ACC_MOD]);
+  assert.deepEqual(r.I.outputs.y, [1, 6, 2, 14]);
+  assert.equal(r.out.net.modules.filter(m => m.type === "acc").length, 1, "one instance for every call");
+});
+
+test("module calls: every misuse is an error that says so", () => {
+  const err = (src) => { try { compile(T, src, { modules: [ACC_MOD, CE_MOD] }); } catch (e) { return e.msg || e.message; } return null; };
+  assert.match(err(`use acc s; in x; out y; y = s(x, x);`), /takes 1 value, one per input \(a\), not 2/);
+  assert.match(err(`use "compare-exchange" ce; in a, b; out y; y = ce(a, b);`), /has 2 outputs \(lo, hi\): take them all with let \(lo, hi\)/);
+  assert.match(err(`use "compare-exchange" ce; in a, b; out y; y = ce(a, b).mid;`), /no output 'mid'/);
+  assert.match(err(`use "compare-exchange" ce; in a, b; out y; let (p, q, r) = ce(a, b); y = p;`), /2 outputs \(lo, hi\), not 3/);
+  assert.match(err(`in a; out y; fn f(x) { return x; } y = f(a).hi;`), /only a module instance's call has named outputs/);
+  assert.match(err(`in a; out y; fn f(x) { return x; } let (p, q) = f(a); y = p;`), /'f' is not one/);
+  assert.match(err(`in a; out y; fn f(x) { return x; } f(a); y = a;`), /a call on its own does nothing/);
+  assert.match(err(`use "compare-exchange" ce; in a, b; out y; ce(a, b).lo; y = a;`), /cannot also pick one/);
+});

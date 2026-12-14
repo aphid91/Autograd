@@ -19,6 +19,23 @@
 // A port is named by its name with anything that is not a letter, digit or
 // underscore dropped ("in 0" is in0), or by position: in0, in1... for the
 // inputs and out0... for the outputs.
+//
+// Calls (phase 2): an instance called like a function -- one argument per
+// input port, in order -- is desugared here into what phase 1 already
+// compiles, so neither the interpreter nor the lowering knows calls exist:
+//   f(a, b)            a call to a generated function `f#call#k`: it emits
+//                      each argument to its port, then reads EVERY output
+//                      and returns output k (the only one, or .port's).
+//                      Reading them all is the point: an output a call left
+//                      unread would hand its value to the next call.
+//   let (x, y) = f(..) the arguments into temporaries (all evaluated before
+//   (x, y) = f(..)     any emit, or a nested call to the same instance would
+//   f(..);             interleave its tokens with this one's), the emits,
+//                      then a read per output -- `_`, or none for a call
+//                      alone, drops it.
+// The ports must line up: a function-like module takes one value on each
+// input per call and gives one on each output. Anything else -- a stack
+// with a push port and a pop port -- is used through emit and read.
 
 import { CompileError } from "./parse.js";
 import { simulate } from "./tokensim.js";
@@ -57,6 +74,7 @@ export function bindDevices(T, prog, modules = []) {
     d.run = makeRunner(T, def.net);
     devs.set(d.name, d);
   }
+  desugarCalls(prog, devs);
   // Every port a read or an emit names: it must exist, and face the right
   // way; then its canonical stream.
   const fix = (s) => {
@@ -76,6 +94,87 @@ export function bindDevices(T, prog, modules = []) {
   fix(prog.body);
   for (const fn of prog.fns.values()) { fix(fn.body); fix(fn.ret); }
   return prog;
+}
+
+// --- calls ------------------------------------------------------------------------
+
+function desugarCalls(prog, devs) {
+  let tmp = 0;
+  const at = (n) => ({ line: n.line, col: n.col });
+  const check = (call) => {
+    const d = devs.get(call.name);
+    const nIn = d.inNames.length;
+    if (call.args.length !== nIn) throw new CompileError(`'${call.name}' (an instance of ${d.module}) takes ${nIn} value${nIn === 1 ? "" : "s"}, one per input (${d.inNames.join(", ")}), not ${call.args.length}`, call.line, call.col);
+    return d;
+  };
+  const emits = (d, vals, n) => vals.map((v, j) => ({ k: "emit", stream: `${d.name}.#i${j}`, op: "emit", value: v, ...at(n) }));
+  const read = (d, m, n) => ({ k: "read", stream: `${d.name}.#o${m}`, op: "read", ...at(n) });
+  // The function a call becomes, one per instance and output returned.
+  const fnFor = (d, k, n) => {
+    const name = `${d.name}#call#${k}`;
+    if (!prog.fns.has(name)) {
+      const params = d.inNames.map((_, j) => `p${j}`);
+      prog.fns.set(name, {
+        name, params, ...at(n),
+        body: [...emits(d, params.map(q => ({ k: "var", name: q, ...at(n) })), n), ...d.outNames.map((_, m) => ({ k: "let", name: `r${m}`, value: read(d, m, n), ...at(n) }))],
+        ret: { k: "var", name: `r${k}`, ...at(n) },
+      });
+    }
+    return name;
+  };
+  // Expressions: f(a, b) and f(a, b).port.
+  const expr = (e) => {
+    if (!e || typeof e !== "object") return;
+    if (Array.isArray(e)) { e.forEach(expr); return; }
+    if (e.k === "tuple") { expr(e.value.args); return; }
+    if (e.k === "callstmt") { expr(e.call.args); return; }
+    if (e.k === "call" && devs.has(e.name)) {
+      const d = check(e);
+      expr(e.args);
+      let k;
+      if (e.pick !== undefined) {
+        if (!d.outPorts.has(e.pick)) throw new CompileError(`'${d.module}' has no output '${e.pick}' (its outputs: ${d.outNames.join(", ")})`, e.line, e.col);
+        k = d.outPorts.get(e.pick);
+      } else if (d.outNames.length === 1) k = 0;
+      else throw new CompileError(`'${e.name}' has ${d.outNames.length} outputs (${d.outNames.join(", ")}): take them all with let (${d.outNames.join(", ")}) = ${e.name}(...), or one with ${e.name}(...).${d.outNames[0]}`, e.line, e.col);
+      e.name = fnFor(d, k, e);
+      delete e.pick;
+      return;
+    }
+    for (const v of Object.values(e)) if (typeof v === "object") expr(v);
+  };
+  // Statements: let (x, y) = f(..), (x, y) = f(..), and f(..) alone.
+  const expand = (s) => {
+    const call = s.k === "tuple" ? s.value : s.call;
+    const d = check(call);
+    if (call.pick !== undefined) throw new CompileError("a call taking all its outputs cannot also pick one", call.line, call.col);
+    const names = s.k === "tuple" ? s.names : [];
+    if (s.k === "tuple" && names.length !== d.outNames.length) throw new CompileError(`'${call.name}' has ${d.outNames.length} output${d.outNames.length === 1 ? "" : "s"} (${d.outNames.join(", ")}), not ${names.length}`, s.line, s.col);
+    const out = [];
+    const args = call.args.map(a => { const t = `#t${tmp++}`; out.push({ k: "let", name: t, value: a, ...at(s) }); return { k: "var", name: t, ...at(s) }; });
+    out.push(...emits(d, args, s));
+    d.outNames.forEach((_, m) => {
+      const name = names[m];
+      if (!name || name === "_") out.push({ k: "let", name: `#t${tmp++}`, value: read(d, m, s), ...at(s) });
+      else if (s.decl) out.push({ k: "let", name, value: read(d, m, s), ...at(s) });
+      else out.push({ k: "assign", name, value: read(d, m, s), ...at(s) });
+    });
+    return out;
+  };
+  const sugar = (s) => s && (s.k === "tuple" || s.k === "callstmt");
+  const list = (arr) => arr.flatMap(x => (sugar(x) ? expand(x) : [stmt(x)]));
+  const one = (s) => (sugar(s) ? { k: "block", body: expand(s), ...at(s) } : stmt(s));
+  const stmt = (s) => {
+    if (!s) return s;
+    if (s.k === "block") s.body = list(s.body);
+    else if (s.k === "if") { s.then = one(s.then); s.else = s.else ? one(s.else) : s.else; }
+    else if (s.k === "while" || s.k === "forever") s.body = one(s.body);
+    return s;
+  };
+  expr(prog.body);
+  for (const fn of [...prog.fns.values()]) { expr(fn.body); expr(fn.ret); }
+  prog.body = list(prog.body);
+  for (const fn of prog.fns.values()) fn.body = list(fn.body);
 }
 
 // The interpreter's view of an instance: run(inputs) -> outputs, each an

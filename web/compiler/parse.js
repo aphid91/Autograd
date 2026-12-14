@@ -24,6 +24,12 @@
 // so the parser only checks that `s` is an instance (devices.js does the
 // rest, once the library is known).
 //
+// And called like a function, when its ports line up (devices.js):
+//   let y = f(a, b);          // one argument per input, its one output
+//   let h = ce(a, b).hi;      // one output of several, by name
+//   let (lo, hi) = ce(a, b);  // all of them (_ drops one); also (lo, hi) = ...
+//   s(x);                     // for its effect on a stateful module
+//
 // parse(source) -> Program, or throws CompileError { msg, line, col }.
 
 export class CompileError extends Error {
@@ -136,6 +142,8 @@ export function parse(src) {
         const args = [];
         if (!at(")")) { do args.push(expr()); while (at(",") && next()); }
         expect(")");
+        // A module instance's call may pick one of its outputs: ce(a, b).hi
+        if (at(".")) { next(); const port = expect("id", "an output's name"); return { k: "call", name: tok.s, args, pick: port.s, ...pos(tok) }; }
         return { k: "call", name: tok.s, args, ...pos(tok) };
       }
       return { k: "var", name: tok.s, ...pos(tok) };
@@ -193,6 +201,21 @@ export function parse(src) {
       expect(")");
       return { k: "emit", stream: st.name, op: tok.s, value, ...pos(tok) };
     }
+    // let (lo, hi) = ce(a, b);  /  (lo, hi) = ce(a, b);  -- a module
+    // instance's outputs, all of them (devices.js).
+    const tupleAt = (k) => peek(k).t === "(" && peek(k + 1).t === "id" && [",", ")"].includes(peek(k + 2).t);
+    if ((DECL.has(tok.t) && tupleAt(1)) || tupleAt(0)) {
+      const decl = DECL.has(tok.t);
+      if (decl) next();
+      next();
+      const names = [];
+      do names.push(expect("id", "a name").s); while (at(",") && next());
+      expect(")");
+      expect("=", "'=' and a module's call");
+      const value = expr();
+      if (value.k !== "call") fail("only a module's call gives several values", tok);
+      return { k: "tuple", decl, names, value, ...pos(tok) };
+    }
     if (DECL.has(tok.t)) {
       next();
       const name = expect("id", "a name");
@@ -216,7 +239,14 @@ export function parse(src) {
         if (op.t !== "=") value = { k: "binary", op: op.t[0], l: { k: "var", name: name.s, ...pos(name) }, r: value, ...pos(op) };
         return { k: "assign", name: name.s, value, ...pos(name) };
       }
-      if (op.t === "(") fail("a call on its own does nothing: functions have no side effects", name);
+      if (op.t === "(") {
+        // Only a module instance's call does something on its own; which
+        // names are instances is checked once the whole program is read.
+        p--;
+        const call = primary();
+        if (at(".")) fail("a call on its own keeps none of its outputs", peek());
+        return { k: "callstmt", call, ...pos(name) };
+      }
       fail(`expected '=' after '${name.s}', found '${op.s}'`, op);
     }
     return fail(`expected a statement, found '${tok.s}'${endTok ? "" : ""}`);
@@ -391,7 +421,9 @@ function hasEffects(s, fns, seen = new Set()) {
 }
 
 export function normalize(prog) {
-  const stream = prog.queues.length > 0 || (prog.devices || []).length > 0 || hasEffects(prog.body, prog.fns) ||
+  // Module calls alone (f(a, b)) leave a program an activation program:
+  // only a raw emit or read on a port makes it a stream program.
+  const stream = prog.queues.length > 0 || hasEffects(prog.body, prog.fns) ||
     [...prog.fns.values()].some(fn => hasEffects(fn.body, prog.fns) || hasEffects(fn.ret, prog.fns));
   prog.mode = stream ? "stream" : "activation";
   checkStreams(prog);
@@ -417,6 +449,9 @@ function checkStreams(prog) {
   const walk = (s) => {
     if (!s || typeof s !== "object") return;
     if (Array.isArray(s)) { s.forEach(walk); return; }
+    if (s.k === "callstmt" && !devs.has(s.call.name)) throw new CompileError("a call on its own does nothing: functions have no side effects", s.line, s.col);
+    if (s.k === "tuple" && !devs.has(s.value.name)) throw new CompileError(`only a module instance's call gives several values, and '${s.value.name}' is not one`, s.line, s.col);
+    if (s.k === "call" && s.pick !== undefined && !devs.has(s.name)) throw new CompileError(`'${s.name}(...).${s.pick}': only a module instance's call has named outputs`, s.line, s.col);
     if ((s.k === "read" || s.k === "emit") && (s.stream.includes(".") || devs.has(s.stream))) {
       // A module instance's port: that the port exists is devices.js's to say.
       const [dev] = s.stream.split(".");
