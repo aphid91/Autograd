@@ -4680,9 +4680,55 @@ read off the board's own simulation of the stamp with a belt on every kept
 port; constants are Sources docked against their port; the layout is the
 stamp itself, pins named by the member port they serve (`i@m.ch`), so an
 instance leaving an output unused still finds the rest. Refused, with a
-reason: a machine that does not always fire, a seeded belt, a constant
-reached by belt, an open input left unnamed, a belt that goes nowhere, an
-input fed twice or not at all.
+reason: a constant reached by belt, an open input left unnamed, a belt that
+goes nowhere, an input fed twice or not at all, a seed on an input's or an
+output's run. A kept output's test belt points at a free cell (straight on
+if it can), never into a run of the stamp's, which it would join -- the
+first version did, and broke a stamp of `loop variable` into "a belt goes
+nowhere".
+
+#### Exact modules: a stamp that holds state
+
+A stamp with a **Route**, a **Merge** or a **seeded run** becomes an *exact*
+module (`mod.exact`) rather than being refused. Matching by trying values
+is only safe for pure machines: a Route emits on one output chosen by the
+data, a Merge leaves the lane it did not select loaded, and a seed is a
+token from before the first activation -- all invisible to a fingerprint of
+values, and any of them could make a swapped-in piece emit a different
+number of tokens.
+
+So an exact module is never rewritten in. It stands in only where a piece
+of a program is **wired exactly like it** (`exactEntryFor()`, from
+`compile()` for each module instance, before the cache): the same machines
+with the same constants, every member port fed the same way -- the same run
+from the same member port carrying the same seeds in the same order, its
+own token on the same port, or an input -- and every output the piece uses
+one the module keeps. Members are matched by a backtracking search over
+type-and-constant-equal pairs, so the stamp's machine order is free. Then
+the two behave the same token for token, whatever the timing, and the
+module's layout (the stamp) is the instance's block, with its members and
+`i@m.ch` pins renamed to the instance's. Back flags (lowering bookkeeping)
+and seeds on an input's run (which ride outside the block) are ignored.
+
+- **A seeded run fed by nothing** is the module's own token (the lowering's
+  `seed` node), not an input: `openPorts()` reports it as `kind: "seed"`
+  with its values, and the sheet shows it as such.
+- **Your modules are tried with blocks off too**: with "modules as blocks"
+  unticked, `compile()` still tries a layout where your own (exact or
+  functional, or a signature layout you saved) are blocks and nothing else
+  is.
+- Checked on the corpus: every stateful gadget's own layout, made a stamp,
+  made a module, matched its instance and compiled LVS-clean (25 of 25 that
+  build), several better than the plain layout (GCD 330.8 to 294.8,
+  Factorial 303 to 283, Bits to number 786.5 to 696).
+- **It found a layout bug**: a **one-member** macro block was taken for a
+  lone machine, so the annealer's turns and the final orientation pass put
+  a bare machine in its place and dropped its belts -- a block whose only
+  run is its token lost the token. Blocks are excluded from both.
+- Tests: the instance matches and not with another token or constant, LVS
+  with blocks on and off, never rewritten in; a synthetic one-Merge module
+  whose control is its own seed. Mutation-tested: seeds not compared, and
+  the one-member macro fix reverted, each fail them.
 
 **Mined** (`mine()`, the Modules view's *Find modules in the corpus*):
 every connected piece of 2 to 5 pure machines with 1 to 3 inputs and 1 to 2

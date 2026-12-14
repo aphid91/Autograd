@@ -23,7 +23,12 @@ export function openModuleMaker(T, stamp, stampName) {
     return ops && ops[p.ch]?.[0] === T.sim.OPS.OP_IN;
   };
   let nIn = 0, nOut = 0;
-  const rows = ports.map(p => ({ p, name: p.kind === "in" ? `in ${nIn++}` : `out ${nOut++}`, keep: p.kind === "in" || !passOut(p) }));
+  const rows = ports.map(p => ({ p, name: p.kind === "in" ? `in ${nIn++}` : p.kind === "seed" ? "seed" : `out ${nOut++}`, keep: p.kind !== "out" || !passOut(p) }));
+  // Route, Merge or a seed: the module holds state, and is used only where
+  // a piece of a program is wired exactly like it (modlib.js).
+  const PURE = new Set(["shear", "mac", "max", "floor", "recip", "swap"]);
+  const exact = stamp.entries.some(e => (e.type === "belt" && e.seed !== null && e.seed !== undefined)
+    || (e.type !== "belt" && e.type !== "under" && e.type !== "source" && !PURE.has(typeByName(T, e.type)?.td.name ?? e.type)));
   const root = document.createElement("div");
   root.className = "sheetwrap";
   root.dataset.open = "true";
@@ -37,7 +42,9 @@ export function openModuleMaker(T, stamp, stampName) {
       <div class="modsheet-ports"></div>
       <div class="modsheet-err" style="color:#e06c75;min-height:1.2em"></div>
       <button type="button" class="b sheet-btn" data-act="save">Save module</button>
-      <div class="modsheet-help" style="opacity:.7;font-size:.85em">Every open input is one of the module's inputs. The compiler puts the module in place of any piece of a program that computes the same thing (bit for bit, or as the program's Values contract reads it), wherever that is no more machines.</div>
+      <div class="modsheet-help" style="opacity:.7;font-size:.85em">${exact
+        ? "Every open input is one of the module's inputs; a seeded run fed by nothing is the module's own token. This one holds state (a Route, a Merge or a seed), so the compiler uses its layout only where a piece of a program is wired exactly like it: the same machines and constants, the same runs with the same seeds."
+        : "Every open input is one of the module's inputs. The compiler puts the module in place of any piece of a program that computes the same thing (bit for bit, or as the program's Values contract reads it), wherever that is no more machines."}</div>
     </div>`;
   document.body.append(root);
   const q = (s) => root.querySelector(s);
@@ -57,16 +64,16 @@ export function openModuleMaker(T, stamp, stampName) {
   }
   rows.forEach((r, i) => {
     const [cx, cy] = r.p.cell;
-    svg += `<circle cx="${X(cx) + S / 2}" cy="${Y(cy) + S / 2}" r="${S * 0.42}" fill="${r.p.kind === "in" ? "#3aa7c8" : "#5fb86a"}"/>`;
+    svg += `<circle cx="${X(cx) + S / 2}" cy="${Y(cy) + S / 2}" r="${S * 0.42}" fill="${r.p.kind === "in" ? "#3aa7c8" : r.p.kind === "seed" ? "#c8a03a" : "#5fb86a"}"/>`;
     svg += `<text x="${X(cx) + S / 2}" y="${Y(cy) + S / 2 + 4}" font-size="${S * 0.5}" fill="#000" text-anchor="middle">${i + 1}</text>`;
   });
   q(".modsheet-pic").innerHTML = svg + "</svg>";
   q(".modsheet-ports").innerHTML = rows.map((r, i) => `
     <div class="namerow">
       <span style="min-width:2.5em">${i + 1}</span>
-      <span style="min-width:7em">${r.p.kind === "in" ? "input" : `<label><input type="checkbox" data-keep="${i}" ${r.keep ? "checked" : ""}> output</label>`}</span>
-      <span style="min-width:6em;opacity:.7">${esc(r.p.type)} ${r.p.kind} ${r.p.ch}</span>
-      <input type="text" data-name="${i}" value="${esc(r.name)}" maxlength="16" spellcheck="false" aria-label="Port ${i + 1} name">
+      <span style="min-width:7em">${r.p.kind === "in" ? "input" : r.p.kind === "seed" ? "seed" : `<label><input type="checkbox" data-keep="${i}" ${r.keep ? "checked" : ""}> output</label>`}</span>
+      <span style="min-width:6em;opacity:.7">${esc(r.p.type)} ${r.p.kind === "seed" ? "in" : r.p.kind} ${r.p.ch}</span>
+      ${r.p.kind === "seed" ? `<span style="opacity:.7">its own token${r.p.seeds.length > 1 ? "s" : ""}: ${r.p.seeds.map(v => esc(String(v))).join(", ")}</span>` : `<input type="text" data-name="${i}" value="${esc(r.name)}" maxlength="16" spellcheck="false" aria-label="Port ${i + 1} name">`}
     </div>`).join("") || `<div>This stamp has no open ports: nothing could go in or come out.</div>`;
   root.addEventListener("input", (e) => {
     const i = e.target.dataset?.name;
@@ -96,6 +103,6 @@ export function openModuleMaker(T, stamp, stampName) {
     lib.set(key, res.module);
     try { putLibrary(lib); } catch (err) { q(".modsheet-err").textContent = err.message; return; }
     close();
-    toast(`Module "${res.module.name}" saved: ${res.module.inputs.length} in, ${res.module.outputs.length} out. The compiler uses it wherever a piece computes the same thing.`);
+    toast(`Module "${res.module.name}" saved: ${res.module.inputs.length} in, ${res.module.outputs.length} out. The compiler uses it wherever a piece ${res.module.exact ? "is wired exactly like it" : "computes the same thing"}.`);
   });
 }

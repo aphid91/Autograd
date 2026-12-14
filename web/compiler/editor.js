@@ -473,7 +473,7 @@ function libraryView(net) {
   // Your modules: made from a stamp (the stamp menu's Make module...) or
   // added from the corpus. Each replaces any piece computing what it does.
   out.push(`<div class="asm-bin-msg"><b>Your modules</b> -- make one from a stamp (long press it, Make module...), or find them in the corpus. Each goes wherever a piece of a program computes the same thing, on a layer of its name.</div>`);
-  mods.forEach((m, i) => out.push(`<div class="asm-row cc-row"><span class="asm-word">${esc(m.name)}</span><span class="asm-src">${m.inputs.length} in, ${m.outputs.length} out, ${membersOf(m)} machine${membersOf(m) === 1 ? "" : "s"}${m.hand ? ", your layout" : m.mined ? `, mined (${m.mined.uses} uses)` : ""}
+  mods.forEach((m, i) => out.push(`<div class="asm-row cc-row"><span class="asm-word">${esc(m.name)}</span><span class="asm-src">${m.inputs.length} in, ${m.outputs.length} out, ${membersOf(m)} machine${membersOf(m) === 1 ? "" : "s"}${m.exact ? ", exact wiring (holds state)" : ""}${m.hand ? ", your layout" : m.mined ? `, mined (${m.mined.uses} uses)` : ""}
       <button type="button" class="b asm-btn" data-act2="mod-rename" data-k="${esc(`module:${m.name}`)}">Rename</button>
       ${m.entry ? `<button type="button" class="b asm-btn" data-act2="mod-paste" data-k="${esc(`module:${m.name}`)}">Edit on board</button>` : ""}
       <button type="button" class="b asm-btn danger" data-act2="mod-remove" data-k="${esc(`module:${m.name}`)}">Remove</button></span></div>`));

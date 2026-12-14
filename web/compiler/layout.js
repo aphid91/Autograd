@@ -877,7 +877,9 @@ function layoutOnce(T, net0, scale, opts) {
     const rnd = () => ((s = (s * 1664525 + 1013904223) >>> 0) / 2 ** 32);
     // Which units may turn: a lone machine (a unit's orientation is fixed by
     // its docking; a queue's serpentine has one).
-    const turnable = opts.annealTurn === false ? [] : reps.filter(r => units.get(r)?.nodes.length === 1 && byId.get(r).type !== "fifo");
+    // A one-member macro is not a lone machine: turning it as one would put
+    // a bare machine in place of the block, its belts and tokens lost.
+    const turnable = opts.annealTurn === false ? [] : reps.filter(r => units.get(r)?.nodes.length === 1 && !units.get(r).block?.macro && byId.get(r).type !== "fifo");
     const pTurn = turnable.length ? 0.25 * turnable.length / reps.length : 0;
     const anySide = opts.stubSides !== "lr";
     const pSwap = !opts.copySwap || !nLeaves ? 0 : 0.5 * nLeaves / (nLeaves + reps.length);
@@ -1025,7 +1027,7 @@ function layoutOnce(T, net0, scale, opts) {
     const ri = new Map(reps.map((r, i) => [r, i]));
     const units = reps.map(r => {
       const b = blocks.get(r), p = P0.pos.get(r);
-      return { w: b.w, h: b.h, x: p.x + b.w / 2, y: p.y + b.h / 2, turn: unitsMap.get(r)?.nodes.length === 1 && byId.get(r).type !== "fifo" };
+      return { w: b.w, h: b.h, x: p.x + b.w / 2, y: p.y + b.h / 2, turn: unitsMap.get(r)?.nodes.length === 1 && !b.macro && byId.get(r).type !== "fifo" };
     });
     const pins = [], edges = [], ioPin = new Map();
     const pinOf = (id, kind, ch) => {
@@ -1106,7 +1108,7 @@ function layoutOnce(T, net0, scale, opts) {
   if (opts.turn !== false) {
     for (let pass = 0; pass < 2; pass++) {
       for (const n of net.nodes) {
-        if (!isMachine(n) || n.type === "fifo" || units.get(repOf(n.id)).nodes.length > 1) continue;
+        if (!isMachine(n) || n.type === "fifo" || units.get(repOf(n.id)).nodes.length > 1 || units.get(repOf(n.id)).block?.macro) continue;
         const p = P.pos.get(n.id), cur = blocks.get(n.id);
         const ends = net.edges.filter(e => (e.from[0] === n.id || e.to[0] === n.id) && byId.get(e.from[0]).type !== "seed");
         let best = null;

@@ -15,7 +15,7 @@ import { parse } from "./parse.js";
 import { lower, census, machineInfo } from "./lower.js";
 import { layout } from "./layout.js";
 import { lowerIn } from "./domain.js";
-import { moduleRewriter } from "./modlib.js";
+import { moduleRewriter, exactEntryFor } from "./modlib.js";
 import { instances, subnet, layoutModule, entryFromDense } from "./library.js";
 import { denseLayout, DENSE_VERSION } from "./dense.js";
 import { layoutScore } from "./layout.js";
@@ -83,7 +83,10 @@ export function compile(T, source, opts = {}) {
   // piece computing what it computes -- in float mode bit for bit, under a
   // contract as that contract reads values.
   const mods = (opts.modules || []).filter(m => m && m.net);
-  const extra = mods.length ? moduleRewriter(mods, { mode: domain || "float", slack: 4 }) : null;
+  // Exact modules (state: a Route, a Merge, a seed) are not rewritten in:
+  // they stand in for a piece wired exactly like them (exactModuleEntry()).
+  const fmods = mods.filter(m => !m.exact), xmods = mods.filter(m => m.exact);
+  const extra = fmods.length ? moduleRewriter(fmods, { mode: domain || "float", slack: 4 }) : null;
   const lowerAt = (seed) => (domain || extra ? lowerIn(T, prog, domain || "float", { orderSeed: seed, extra }) : lower(T, prog, { ...opts.lower, orderSeed: seed }));
   const nets = [];
   for (let s = 0; s < Math.max(1, opts.orders || 1); s++) nets.push(lowerAt(s));
@@ -100,7 +103,7 @@ export function compile(T, source, opts = {}) {
   // whose internal edges are exactly the module's; anything else is laid out
   // by signature like the rest.
   function handModuleEntry(inst) {
-    const mod = mods.find(m => m.name === inst.type && m.entry);
+    const mod = fmods.find(m => m.name === inst.type && m.entry);
     if (!mod) return null;
     const nMem = mod.net.nodes.filter(n => n.type !== "input" && n.type !== "output").length;
     if (inst.members.length !== nMem) return null;
@@ -109,6 +112,14 @@ export function compile(T, source, opts = {}) {
     const want = new Set(mod.net.edges.filter(e => e.from[0] < nMem && e.to[0] < nMem).map(e => `${e.from[0]}.${e.from[1]}>${e.to[0]}.${e.to[1]}`));
     if (have.size !== want.size || [...want].some(k => !have.has(k))) return null;
     return { ...mod.entry, sig: inst.sig };
+  }
+
+  // An exact module's layout, for an instance wired exactly like it.
+  function exactModuleEntry(net, inst) {
+    if (!xmods.length) return null;
+    const sub = subnet(net, inst);
+    for (const m of xmods) { const e = exactEntryFor(m, sub, inst); if (e) return e; }
+    return null;
   }
 
   function place(net) {
@@ -134,7 +145,7 @@ export function compile(T, source, opts = {}) {
       const cell = opts.layout?.weights?.cell ?? 0.25;
       for (const inst of instances(net)) {
         if (lib.has(inst.sig)) continue;
-        const mine = opts.library?.get(inst.sig) || handModuleEntry(inst);
+        const mine = opts.library?.get(inst.sig) || handModuleEntry(inst) || exactModuleEntry(net, inst);
         if (mine) { lib.set(inst.sig, mine); continue; }
         const key = `${inst.sig}|${cell}|${DENSE_VERSION}`;
         let e = opts.cache?.get(key);
@@ -152,6 +163,17 @@ export function compile(T, source, opts = {}) {
       // Only the tight spacings: past them the blocks are not paying, and
       // the plain layout is already in hand.
       attempt(() => layout(T, net, { ...opts.layout, library: lib, scales: [0.5, 0.75] }));
+    } else if (mods.length || opts.library?.size) {
+      // Blocks off: the player's own layouts still get their chance -- a
+      // module made from a stamp, or a layout saved for a signature -- and
+      // nothing else is laid out as a block.
+      const lib = new Map();
+      for (const inst of instances(net)) {
+        if (lib.has(inst.sig)) continue;
+        const mine = opts.library?.get(inst.sig) || handModuleEntry(inst) || exactModuleEntry(net, inst);
+        if (mine) lib.set(inst.sig, mine);
+      }
+      if (lib.size) attempt(() => layout(T, net, { ...opts.layout, library: lib }));
     }
     if (!tries.length) { const e = new Error("could not lay it out"); e.routing = true; throw e; }
     tries.sort((a, b) => layoutScore(a, opts.layout || {}) - layoutScore(b, opts.layout || {}));

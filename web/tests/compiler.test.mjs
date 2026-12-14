@@ -849,13 +849,15 @@ test("a stamp that cannot be a module is refused, with a reason", async () => {
   const outs = [{ port: ports.find(p => p.kind === "out").id, name: "y" }];
   // An open input left out.
   assert.match(ML.moduleFromStamp(T, stamp, { name: "x", inputs: [], outputs: outs }).error, /every open input/);
-  // A seeded belt.
+  // Seeds on its runs are not refused: they make it an exact module.
   const seeded = { ...stamp, entries: stamp.entries.map(e => (e.type === "belt" ? { ...e, seed: 1 } : e)) };
-  if (seeded.entries.some(e => e.type === "belt")) assert.ok(ML.moduleFromStamp(T, seeded, { name: "x", inputs: ports.filter(p => p.kind === "in").map(p => ({ port: p.id, name: "i" })), outputs: outs }).error);
-  // A machine that does not always fire.
+  const sm = ML.moduleFromStamp(T, seeded, { name: "x", inputs: ports.filter(p => p.kind === "in").map(p => ({ port: p.id, name: "i" })), outputs: outs });
+  assert.ok(!sm.error && sm.module.exact, sm.error);
+  // A machine that does not always fire is not refused: it makes an exact module.
   const m = { entries: [{ type: "merge", dx: 0, dy: 0, dir: 0, flip: false, exit: false, partner: null, emit: null, seed: null }], w: 2, h: 1, notes: [] };
   const mp = ML.openPorts(T, m);
-  assert.match(ML.moduleFromStamp(T, m, { name: "x", inputs: mp.filter(p => p.kind === "in").map(p => ({ port: p.id, name: "i" })), outputs: [{ port: mp.find(p => p.kind === "out").id, name: "o" }] }).error, /cannot be in a module/);
+  const mm = ML.moduleFromStamp(T, m, { name: "x", inputs: mp.filter(p => p.kind === "in").map(p => ({ port: p.id, name: "i" })), outputs: [{ port: mp.find(p => p.kind === "out").id, name: "o" }] });
+  assert.ok(!mm.error && mm.module.exact, mm.error);
   // No name.
   assert.match(ML.moduleFromStamp(T, stamp, { name: " ", inputs: [], outputs: outs }).error, /name/);
 });
@@ -918,4 +920,74 @@ test("runs take the layer of what made their value", async () => {
       });
     }
   }
+});
+
+// A stamp holding state (a Route, a Merge, a seed) becomes an *exact*
+// module: it stands in only where a piece is wired exactly like it.
+async function exactFrom(net, inst, name = "mine") {
+  const L = await import("../compiler/library.js"), ML = await import("../compiler/modlib.js");
+  const stamp = L.entryStamp(T, L.layoutModule(T, net, inst, { tries: 1 }));
+  const ports = ML.openPorts(T, stamp);
+  const r = ML.moduleFromStamp(T, stamp, { name,
+    inputs: ports.filter(p => p.kind === "in").map(p => ({ port: p.id, name: `i${p.id}` })),
+    outputs: ports.filter(p => p.kind === "out").map(p => ({ port: p.id, name: `o${p.id}` })) });
+  assert.ok(!r.error, r.error);
+  return { stamp, ports, mod: r.module };
+}
+
+test("a stamp with state becomes an exact module, used where a piece is wired alike", async () => {
+  const L = await import("../compiler/library.js"), ML = await import("../compiler/modlib.js");
+  const { EXAMPLES } = await import("../compiler/examples.js");
+  const src = EXAMPLES.find(e => e.name.startsWith("Reverse fours")).text;
+  const net = lower(T, parse(src));
+  const turns = L.instances(net).filter(i => i.type === "in turn");
+  assert.ok(turns.length >= 2);
+  const { mod } = await exactFrom(net, turns[0]);
+  assert.ok(mod.exact, "merges and seeded rings: exact");
+  // It matches its own instance, and the entry is the instance's.
+  const e = ML.exactEntryFor(mod, L.subnet(net, turns[0]), turns[0]);
+  assert.ok(e);
+  assert.equal(e.sig, turns[0].sig);
+  // Not one with other seeds: change a token and nothing matches.
+  const other = { ...mod, net: { ...mod.net, edges: mod.net.edges.map(x => (x.seeds.length ? { ...x, seeds: x.seeds.map(v => v + 7) } : x)) } };
+  assert.equal(ML.exactEntryFor(other, L.subnet(net, turns[0]), turns[0]), null, "seeds are part of the wiring");
+  // Not one with another constant.
+  const ci = mod.net.nodes.findIndex(n => Object.keys(n.consts).length);
+  if (ci >= 0) {
+    const nodes = mod.net.nodes.map((n, i) => (i === ci ? { ...n, consts: Object.fromEntries(Object.entries(n.consts).map(([k, v]) => [k, v + 3])) } : n));
+    assert.equal(ML.exactEntryFor({ ...mod, net: { ...mod.net, nodes } }, L.subnet(net, turns[0]), turns[0]), null, "constants too");
+  }
+  // Compiled with it -- blocks on or off -- the board does what the program says.
+  for (const blocks of [false, true]) {
+    const out = compile(T, src, { modules: [mod], blocks });
+    assert.deepEqual(lvs(T, out.lay.net, out.lay, placeOnBoard(T, out.lay)), [], `blocks ${blocks}`);
+  }
+  // Never rewritten in as a functional module.
+  const out = compile(T, src, { modules: [mod] });
+  assert.equal(out.net.modules.filter(m => m.type === mod.name).length, 0);
+});
+
+test("an exact module's own token: a seeded run fed by nothing", async () => {
+  const L = await import("../compiler/library.js"), ML = await import("../compiler/modlib.js");
+  // One Merge in a module: lanes from outside, its control a seed of -1.
+  const net = { nodes: [
+    { id: 0, type: "merge", consts: {}, mod: 0 }, { id: 1, type: "seed", consts: {}, value: -1 },
+    { id: 2, type: "input", consts: {}, index: 0, name: "a" }, { id: 3, type: "input", consts: {}, index: 1, name: "b" },
+    { id: 4, type: "output", consts: {}, index: 0, name: "y" }],
+  edges: [{ from: [2, 0], to: [0, 0], seeds: [] }, { from: [3, 0], to: [0, 1], seeds: [] },
+    { from: [1, 0], to: [0, 2], seeds: [-1] }, { from: [0, 0], to: [4, 0], seeds: [] }],
+  ins: [2, 3], outs: [4], modules: [{ id: 0, type: "pick" }] };
+  const [inst] = L.instances(net);
+  assert.equal(inst.seeds.length, 1);
+  const { ports, mod } = await exactFrom(net, inst);
+  const sp = ports.filter(p => p.kind === "seed");
+  assert.equal(sp.length, 1, "the seed's run is the module's own");
+  assert.deepEqual(sp[0].seeds, [-1]);
+  assert.ok(mod.net.nodes.some(n => n.type === "seed"));
+  assert.ok(ML.exactEntryFor(mod, L.subnet(net, inst), inst));
+  const flipped = { ...net, edges: net.edges.map(e => (e.seeds.length ? { ...e, seeds: [1] } : e)) };
+  const [inst2] = L.instances(flipped);
+  assert.equal(ML.exactEntryFor(mod, L.subnet(flipped, inst2), inst2), null, "another token, another module");
+  const lay = layout(T, net, { library: new Map([[inst.sig, ML.exactEntryFor(mod, L.subnet(net, inst), inst)]]) });
+  assert.deepEqual(lvs(T, net, lay, placeOnBoard(T, lay)), []);
 });

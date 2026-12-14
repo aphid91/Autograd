@@ -71,7 +71,7 @@ function topoMembers(net, nMem) {
   while (q.length) { const i = q.shift(); out.push(i); for (const j of succ[i]) if (!--indeg[j]) q.push(j); }
   return out.length === nMem ? out : null;
 }
-export function membersOf(mod) { return mod.net.nodes.filter(n => n.type !== "input" && n.type !== "output").length; }
+export function membersOf(mod) { return mod.net.nodes.filter(n => n.type !== "input" && n.type !== "output" && n.type !== "seed").length; }
 
 // The module's outputs on input arrays X: one array per output.
 export function evalModule(mod, X, n) {
@@ -436,7 +436,10 @@ export function openPorts(T, stamp) {
       const pin = [first[0] - STEPS[t.dir][0], first[1] - STEPS[t.dir][1]];
       if (occupied.has(`${pin[0]},${pin[1]}`)) continue;
       const e = entryAtRow.get(seg.dstRow);
-      out.push({ id: out.length, kind: "in", type: typeByName(T, stamp.entries[e].type)?.td.name ?? stamp.entries[e].type, e, ch: seg.dstCh, cell: first, pin, face: t.dir, belt: true });
+      // A seeded run fed by nothing is not an input: it is the module's own
+      // token (the lowering's "seed" node), part of what the module is.
+      const seeds = runSeeds(seg, beltAt, ox, oy);
+      out.push({ id: out.length, kind: seeds.length ? "seed" : "in", type: typeByName(T, stamp.entries[e].type)?.td.name ?? stamp.entries[e].type, e, ch: seg.dstCh, cell: first, pin, face: t.dir, belt: true, ...(seeds.length ? { seeds } : {}) });
     } else if (seg.srcRow && !seg.dstRow && entryAtRow.has(seg.srcRow)) {
       const h = beltAt.get(`${last[0]},${last[1]}`);
       if (!h) continue;
@@ -449,21 +452,43 @@ export function openPorts(T, stamp) {
   return out;
 }
 
+// A run's seeds, tail to head: the order layout.js lays an edge's `seeds`.
+function runSeeds(seg, beltAt, ox, oy) {
+  const out = [];
+  for (const [x, y] of seg.cells) {
+    const b = beltAt.get(`${x - ox},${y - oy}`);
+    if (b && b.seed !== null && b.seed !== undefined) out.push(Math.fround(b.seed));
+  }
+  return out;
+}
+
 // choices: { name, inputs: [{ port: id, name }], outputs: [{ port: id, name }] }
 // (outputs not listed are discarded). -> { module } or { error }.
 export function moduleFromStamp(T, stamp, choices) {
+  const M = machineInfo(T);
   const ports = openPorts(T, stamp);
   const byPort = new Map(ports.map(p => [p.id, p]));
   if (!choices.name?.trim()) return { error: "give the module a name" };
   const ins = choices.inputs.map(c => ({ ...byPort.get(c.port), name: c.name }));
   const outs = choices.outputs.map(c => ({ ...byPort.get(c.port), name: c.name }));
   if (ins.some(p => !p.kind) || outs.some(p => !p.kind)) return { error: "a port that is not on the stamp" };
+  if (ins.some(p => p.kind !== "in") || outs.some(p => p.kind !== "out")) return { error: "an input that is not an open input, or an output that is not an open output" };
   if (!outs.length) return { error: "a module needs an output" };
   const unnamedIn = ports.filter(p => p.kind === "in" && !ins.some(q => q.id === p.id));
   if (unnamedIn.length) return { error: `every open input must be one of the module's inputs (${unnamedIn.length} left over)` };
   // The board's view, with a belt on every kept port: runs into the inputs,
   // out of the outputs, so its own segments say what joins what.
-  const extra = [...ins, ...outs].filter(p => !p.belt).map(p => ({ type: "belt", dx: p.cell[0], dy: p.cell[1], dir: p.testDir, flip: false, exit: false, partner: null, emit: null, seed: null }));
+  // An output's belt points at a free cell -- straight on if it can --
+  // never into a run of the stamp's, which it would join (captureEntry()'s
+  // rule).
+  const taken = new Set([...ins, ...outs].map(p => `${p.cell[0]},${p.cell[1]}`));
+  for (const e of stamp.entries) {
+    if (e.type === "belt" || e.type === "under") { taken.add(`${e.dx},${e.dy}`); continue; }
+    const o = M.get(typeByName(T, e.type)?.td.name ?? e.type)?.td.orient[`${e.dir}${e.flip ? 1 : 0}`];
+    if (o) for (let x = 0; x < o.w; x++) for (let y = 0; y < o.h; y++) taken.add(`${e.dx + x},${e.dy + y}`);
+  }
+  const aim = (p) => p.kind === "in" ? p.testDir : [p.testDir, (p.testDir + 1) % 4, (p.testDir + 3) % 4].find(d => !taken.has(`${p.cell[0] + STEPS[d][0]},${p.cell[1] + STEPS[d][1]}`)) ?? p.testDir;
+  const extra = [...ins, ...outs].filter(p => !p.belt).map(p => ({ type: "belt", dx: p.cell[0], dy: p.cell[1], dir: aim(p), flip: false, exit: false, partner: null, emit: null, seed: null }));
   const entries = [...stamp.entries.map(e => ({ ...e })), ...extra];
   let P;
   try { P = placeOnBoard(T, { entries, w: stamp.w + 2, h: stamp.h + 2 }); } catch (e) { return { error: `the stamp does not fit together: ${e.message}` }; }
@@ -479,14 +504,22 @@ export function moduleFromStamp(T, stamp, choices) {
     memberOfRow.set(rowOf(e), members.length);
     members.push({ e: i, type: t });
   });
-  const bad = members.find(m => !PURE_SET.has(m.type));
-  if (bad) return { error: `a ${bad.type} cannot be in a module: only Shear, Mac, Max, Floor, 1/x and Swap, which fire on every input` };
-  if (stamp.entries.some(e => e.type === "belt" && e.seed !== null && e.seed !== undefined)) return { error: "a seeded belt cannot be in a module" };
+  // Pure machines and no seeds: a functional module, put in place of any
+  // piece computing the same thing. Anything else -- a Route, a Merge, a
+  // seeded run -- holds state or decides when values flow, which trying
+  // values cannot see, so it is an *exact* module: used only where a piece
+  // of a program is wired exactly like it (exactEntryFor()).
+  const seeded = stamp.entries.some(e => e.type === "belt" && e.seed !== null && e.seed !== undefined);
+  const exact = seeded || members.some(m => !PURE_SET.has(m.type));
+  const beltAt = new Map(stamp.entries.filter(e => e.type === "belt").map(e => [`${e.dx},${e.dy}`, e]));
+  const seedRuns = ports.filter(p => p.kind === "seed");
   const nodes = members.map((m, i) => ({ id: i, type: m.type, consts: {} }));
   const edges = [];
   const inNode = (k) => members.length + k, outNode = (k) => members.length + ins.length + k;
+  const seedNode = (k) => members.length + ins.length + outs.length + k;
   ins.forEach((p, k) => nodes.push({ id: inNode(k), type: "input", consts: {}, name: p.name, index: k }));
   outs.forEach((p, k) => nodes.push({ id: outNode(k), type: "output", consts: {}, name: p.name, index: k }));
+  seedRuns.forEach((p, k) => nodes.push({ id: seedNode(k), type: "seed", consts: {}, value: p.seeds[0] }));
   const direct = [];
   // Hand-offs: a Source's is a constant; a machine's is an internal edge.
   for (const [r1, c1, r2, c2] of sim.edges) {
@@ -500,27 +533,32 @@ export function moduleFromStamp(T, stamp, choices) {
   for (const s of sim.segments.values()) {
     const first = `${s.cells[0][0]},${s.cells[0][1]}`, last = `${s.cells[s.cells.length - 1][0]},${s.cells[s.cells.length - 1][1]}`;
     const ki = ins.findIndex(p => cellOf(p) === first), ko = outs.findIndex(p => cellOf(p) === last);
+    const kz = seedRuns.findIndex(p => cellOf(p) === first);
+    const sd = runSeeds(s, beltAt, ox, oy);
     if (s.srcRow && sources.has(s.srcRow)) return { error: "a constant's Source must sit against the port it feeds, not reach it by belt" };
+    if (sd.length && (ki >= 0 || ko >= 0)) return { error: "a seed on a module's input or output run: put it on a run inside" };
+    if (kz >= 0 && !s.srcRow && s.dstRow && memberOfRow.has(s.dstRow)) { edges.push({ from: [seedNode(kz), 0], to: [memberOfRow.get(s.dstRow), s.dstCh], seeds: sd }); continue; }
     if (ki >= 0 && !s.srcRow && s.dstRow && memberOfRow.has(s.dstRow)) { edges.push({ from: [inNode(ki), 0], to: [memberOfRow.get(s.dstRow), s.dstCh], seeds: [] }); continue; }
     if (ko >= 0 && s.srcRow && memberOfRow.has(s.srcRow) && !s.dstRow) { edges.push({ from: [memberOfRow.get(s.srcRow), s.srcCh], to: [outNode(ko), 0], seeds: [] }); continue; }
-    if (s.srcRow && s.dstRow && memberOfRow.has(s.srcRow) && memberOfRow.has(s.dstRow)) { edges.push({ from: [memberOfRow.get(s.srcRow), s.srcCh], to: [memberOfRow.get(s.dstRow), s.dstCh], seeds: [] }); continue; }
+    if (s.srcRow && s.dstRow && memberOfRow.has(s.srcRow) && memberOfRow.has(s.dstRow)) { edges.push({ from: [memberOfRow.get(s.srcRow), s.srcCh], to: [memberOfRow.get(s.dstRow), s.dstCh], seeds: sd }); continue; }
     return { error: `a belt at ${s.cells[0][0] - ox},${s.cells[0][1] - oy} goes nowhere useful` };
   }
   // Every member input fed once, by a constant, an edge or an input.
   for (let m = 0; m < members.length; m++) {
-    const nIn = { shear: 2, mac: 3, max: 2, floor: 1, recip: 1, swap: 3 }[members[m].type];
+    const nIn = M.get(members[m].type)?.nIn ?? 0;
     for (let ch = 0; ch < nIn; ch++) {
       const n = (nodes[m].consts[ch] !== undefined ? 1 : 0) + edges.filter(e => e.to[0] === m && e.to[1] === ch).length;
       if (n !== 1) return { error: `a ${members[m].type}'s input ${ch} is ${n ? "fed twice" : "not fed"}` };
     }
   }
   const net = { nodes, edges, ins: ins.map((_, k) => inNode(k)), outs: outs.map((_, k) => outNode(k)), modules: [] };
-  const mod = { kind: "module", name: choices.name.trim(), inputs: ins.map(p => p.name), outputs: outs.map(p => p.name), net, hand: true };
-  if (!topoMembers(net, members.length)) return { error: "its machines loop back on themselves" };
+  const mod = { kind: "module", name: choices.name.trim(), inputs: ins.map(p => p.name), outputs: outs.map(p => p.name), net, hand: true, ...(exact ? { exact: true } : {}) };
+  // A loop is a functional module's mistake, and an exact one's state.
+  if (!exact && !topoMembers(net, members.length)) return { error: "its machines loop back on themselves" };
   // The layout: the stamp, pins on the kept ports' cells, by member port.
   const ents = stamp.entries.map(e => {
     const o = { type: e.type, x: e.dx, y: e.dy, dir: e.dir, flip: !!e.flip };
-    if (e.type === "belt") o.seed = null;
+    if (e.type === "belt") o.seed = exact ? (e.seed ?? null) : null;
     if (e.type === "under") { o.exit = !!e.exit; o.partner = e.partner ?? null; }
     const row = rowOf(e);
     if (memberOfRow.has(row)) o.m = memberOfRow.get(row);
@@ -545,4 +583,85 @@ export function moduleFromStamp(T, stamp, choices) {
     ents: ents.map(e => ({ ...e, x: e.x - x0, y: e.y - y0 })), pins: pins.map(p => ({ ...p, x: p.x - x0, y: p.y - y0 })),
   };
   return { module: mod };
+}
+
+// --- exact modules -----------------------------------------------------------------
+//
+// A module holding state -- a Route, a Merge, a seeded run -- is used only
+// where a piece of a program is wired exactly like it: the same machines
+// with the same constants, the same runs between them with the same seeds
+// in the same order, its own tokens (seed nodes) on the same ports, an input
+// on every port the piece takes from outside, and every output the piece
+// uses among the module's. Then the two do the same thing token for token,
+// whatever the timing, and the module's layout can stand in.
+//
+// exactEntryFor(mod, sub, inst) -> a library entry for the instance (its
+// signature, members and ports renamed to the instance's), or null.
+// `sub` is subnet(net, inst). Back flags are the lowering's bookkeeping and
+// are ignored, and so are an input run's seeds, which stay on the run the
+// program's router lays outside the block.
+function wiring(net) {
+  const isMem = (n) => n.type !== "input" && n.type !== "output" && n.type !== "seed";
+  const nMem = net.nodes.filter(isMem).length;
+  if (net.nodes.some((n, i) => isMem(n) !== (i < nMem))) return null;      // members first
+  const fed = new Map();            // "m.ch" -> { kind: "edge" | "seed" | "in", from?, seeds }
+  const outs = new Set();
+  for (const e of net.edges) {
+    const a = net.nodes[e.from[0]], b = net.nodes[e.to[0]];
+    if (b.type === "output") { outs.add(`${e.from[0]}.${e.from[1]}`); continue; }
+    const k = `${e.to[0]}.${e.to[1]}`;
+    if (fed.has(k)) return null;
+    if (a.type === "input") fed.set(k, { kind: "in", input: a.index });
+    else if (a.type === "seed") fed.set(k, { kind: "seed", seeds: e.seeds || [] });
+    else fed.set(k, { kind: "edge", from: e.from, seeds: e.seeds || [] });
+  }
+  return { nMem, nodes: net.nodes, fed, outs };
+}
+const sameSeeds = (a, b) => a.length === b.length && a.every((v, i) => Object.is(Math.fround(v), Math.fround(b[i])));
+const sameConsts = (a, b) => {
+  const ka = Object.keys(a), kb = Object.keys(b);
+  return ka.length === kb.length && ka.every(k => k in b && Object.is(Math.fround(a[k]), Math.fround(b[k])));
+};
+export function exactEntryFor(mod, sub, inst) {
+  if (!mod.exact || !mod.entry || !mod.net) return null;
+  const A = wiring(mod.net), B = wiring(sub);
+  if (!A || !B || A.nMem !== B.nMem || A.fed.size !== B.fed.size) return null;
+  const n = A.nMem, map = new Array(n).fill(-1), used = new Array(n).fill(false);
+  // A member's in-ports agree once both ends of each are mapped.
+  const portOk = (i) => {
+    for (const [k, fa] of A.fed) {
+      const [m, ch] = k.split(".").map(Number);
+      if (m !== i && !(fa.kind === "edge" && fa.from[0] === i)) continue;
+      if (map[m] < 0 || (fa.kind === "edge" && map[fa.from[0]] < 0)) continue;
+      const fb = B.fed.get(`${map[m]}.${ch}`);
+      if (!fb || fb.kind !== fa.kind) return false;
+      if (fa.kind === "edge" && (fb.from[0] !== map[fa.from[0]] || fb.from[1] !== fa.from[1] || !sameSeeds(fa.seeds, fb.seeds))) return false;
+      if (fa.kind === "seed" && !sameSeeds(fa.seeds, fb.seeds)) return false;
+    }
+    return true;
+  };
+  const go = (i) => {
+    if (i === n) return true;
+    const a = A.nodes[i];
+    for (let j = 0; j < n; j++) {
+      const b = B.nodes[j];
+      if (used[j] || b.type !== a.type || !sameConsts(a.consts || {}, b.consts || {})) continue;
+      map[i] = j; used[j] = true;
+      if (portOk(i) && go(i + 1)) return true;
+      map[i] = -1; used[j] = false;
+    }
+    return false;
+  };
+  if (!go(0)) return null;
+  // Every output the piece uses must be one the module keeps.
+  const back = new Map(map.map((j, i) => [j, i]));
+  for (const k of B.outs) { const [m, ch] = k.split(".").map(Number); if (!A.outs.has(`${back.get(m)}.${ch}`)) return null; }
+  const re = (port) => port.replace(/^([io])@(\d+)\.(\d+)$/, (_, io, m, ch) => `${io}@${map[Number(m)]}.${ch}`);
+  const e = mod.entry;
+  return {
+    ...e, sig: inst.sig, type: inst.type, exactOf: mod.name,
+    ents: e.ents.map(x => ({ ...x, ...(x.m !== undefined ? { m: map[x.m] } : {}), ...(x.dockFor ? { dockFor: [map[x.dockFor[0]], x.dockFor[1]] } : {}) })),
+    pins: e.pins.map(p => ({ ...p, port: re(p.port) })),
+    direct: (e.direct || []).map(d => d.replace(/^(\d+)\.(\d+)>(\d+)\.(\d+)$/, (_, a, b, c, d2) => `${map[Number(a)]}.${b}>${map[Number(c)]}.${d2}`)),
+  };
 }
