@@ -1,0 +1,399 @@
+# Graph3D: the board as a tangle of springs
+
+A design record and spec. It holds the brainstorm that produced the idea,
+the decisions taken, the model, and the build plan. The first slice is
+built (see "Slice 1: what was built"); everything after that section is
+still a plan.
+
+## The idea
+
+A board is a directed graph that the 2D grid happens to embed:
+
+- **vertices** are gates (machines);
+- **edges** are belt runs. Each run is a bounded FIFO whose capacity and
+  latency are set by its length.
+
+Graph3D throws the grid away and embeds that graph in 3D as a physical
+object:
+
+- **A run of length L becomes a chain of L small masses joined by L+1
+  springs.** Two gates joined directly (no belt) get a single spring. A
+  3-tile run gets 3 beads and 4 springs.
+- **A gate is a rigid body** (an oblong box). Its ports sit at fixed places
+  on its surface, so a chain pulls at a lever arm and can turn it.
+- **Springs are heavily damped, and there is an adjustable temperature**
+  that kicks every body at random. Lower it and the tangle settles; raise
+  it and it wriggles.
+- **Tokens ride the chains**, one bead per tile, as items ride a belt. The
+  simulation underneath is the game's own exact tick.
+
+The long belts should read as spaghetti between oblong gates.
+
+### Why
+
+It started from the compiler's annealer (`compiler/layout.js`). The
+annealer works, but it is slow, and watching an annealer is both fun and a
+debugging aid. Then came the thought that **routing is vastly easier in
+3D**: an underground belt is a tiny peephole into a third dimension. And a
+3D annealer is little more than a physics simulation. So why not model
+circuits with physics semantics directly, and see what that looks like?
+
+The deeper attraction is a **structure-rewriting rule that falls out
+naturally**. That rule is Parks' algorithm (below): runs that grow when they
+fill and shrink when they idle.
+
+## Conclusions from the brainstorm
+
+These are kept here so the reasoning survives even if the conversation does
+not.
+
+### What works, and why it is sound
+
+- **The graph already exists, twice.** The compiler's netlist plus
+  `compiler/tokensim.js` is exactly "machines joined by bounded FIFOs, no
+  routing". On the board side, belts never merge (`take_dir()` picks one
+  source), so every segment is exactly one edge from a port to a port:
+  - a dangling run is a chain with a free end;
+  - a seeded closed loop with no gate is a free-floating ring.
+
+  The 2D board is one embedding of the graph; Graph3D is another.
+- **`compiler/force.js` is the 2D ancestor**: rigid bodies, springs pin to
+  pin, cooling noise. Its measured lesson was that a settled blob says
+  nothing about routing. Graph3D does not try to route, so that lesson does
+  not bite here.
+- **Kahn determinism makes dynamic capacity safe.** Every machine is a
+  deterministic Kahn process: Route, Merge and Swap decide on *values*,
+  never on which input arrived first. So a program's output streams do not
+  depend on buffer capacities at all; only timing and deadlock do. Changing
+  run lengths mid-run therefore cannot change the answer. It can only cause
+  or cure a deadlock. (`tokensim.js` already relies on this.)
+
+  **Exceptions:** buttons and keyboards inject live input, so their *timing*
+  is part of the program; Pixels record order. Neither breaks the rule for
+  the streams in between.
+- **"A full run grows instead of deadlocking" is Parks' algorithm** (T. M.
+  Parks, *Bounded Scheduling of Process Networks*, 1995). When a Kahn
+  network is stuck only because buffers are full (an *artificial*
+  deadlock), grow the smallest full buffer and carry on. This provably
+  finds a bounded execution whenever one exists. The proposed rewrite rule
+  has a pedigree and a theorem behind it.
+- **3D is genuinely easier for routing.** In 2D a graph's area grows as the
+  square of its bisection width; in 3D its volume grows only as the 1.5
+  power. Wire length (latency, here) scales roughly as n^(1/3) rather than
+  n^(1/2). Graph3D does not route, so this is motivation, not mechanism.
+
+### Feasibility
+
+- **Scale is modest.** Real boards are hundreds to a few thousand gates and
+  roughly 5-20k belt tiles. The profiling board `test` has 3.4k machines,
+  16.5k belts and 1.6k underground ends. That is tens of thousands of
+  particles: comfortable for a GPU, borderline for a CPU at 60 Hz.
+- **WebGPU is the GPU path.**
+  - WebGL2 has no compute shaders, so collision hashing and constraint
+    accumulation would mean painful ping-pong textures.
+  - WebGPU ships in Chrome (desktop and Android) and Safari 26.
+  - A later CUDA + OptiX port for high-quality rendering on an RTX 5060 is
+    expected. Keep the physics in plain, data-parallel kernels so it ports
+    mechanically.
+  - **Headless Chromium here runs WebGPU on SwiftShader**: a localhost page
+    plus `--enable-unsafe-webgpu`. Note `about:blank` has no
+    `navigator.gpu`, since it is not a secure context. The adapter allows
+    **8 storage buffers per shader stage**, which is the binding budget
+    every kernel below is written to.
+- **XPBD, not springs.** Long chains of stiff, heavily damped springs in
+  series are the textbook *stiff system*: explicit spring integration needs
+  a tiny timestep and still explodes. Position-based dynamics with
+  substeps (XPBD, "small steps") is unconditionally stable, and a rope is
+  its canonical demo. Temperature becomes a random velocity kick (Langevin)
+  and damping becomes velocity decay.
+- **The closed form cannot survive a length change by itself.** It is the
+  reason a board edit drops every item. But it can be **re-encoded** at a
+  window boundary (see "Re-encoding a run"), which is what lets the exact
+  tick and the rewriting coexist.
+- **The clocks differ.** The tick runs at thousands per second, the physics
+  at frame rate. So the geometry must read *windowed statistics*, never
+  per-tick events.
+
+### Pain points identified
+
+1. **Passing through each other.** Without chain-on-chain collision the
+   noodles pass straight through one another, and any graph embeds in 3D
+   anyway. With collision you get permanent knots. Graph3D collides, for
+   the look; it is not a routing claim.
+2. **Shrinking is constrained in three ways:**
+   - only empty capacity can be removed;
+   - a cycle's capacity must stay above the tokens it holds;
+   - shrink and Parks-style grow oscillate without hysteresis.
+3. **Runaway growth.** Ballooning, tension-driven growth and Parks' growth
+   together inflate everything. That calls for a total bead budget.
+4. **Nondeterminism.** GPU physics is not bit-reproducible. That is fine
+   while geometry does not feed back into the tick. Once it does (slice 3),
+   *timing* becomes run-dependent, though outputs stay Kahn-determinate.
+5. **Masses need tuning.** Long chains are floppy and would dominate a
+   light gate, so gates are heavy and beads light.
+
+### Ideas raised and parked
+
+- **The squash** (flatten 3D to a plane, counting crossings as tunnels) and
+  **buffer sizing for the 2D compiler**. Both were dropped: Graph3D is
+  *not* meant to feed back into the 2D board or the compiler (decision 1).
+- **Temperature-gated permeability**: hot chains pass through each other,
+  cold ones are solid. That is an anneal over topology that unties knots
+  solid chains cannot. Cheap to try: one flag on the collision pass.
+- **Watching the existing annealer** by streaming `layout.js` snapshots to
+  the 2D renderer. Separable, cheap, and not part of this work.
+
+## Decisions
+
+The answers to the brainstorm's open questions:
+
+1. **Purpose: a viewer and a new substrate.** The substrate is specifically
+   for growing and shrinking belt chains. It does **not** embed back into
+   the 2D board and is **not** a compiler aid. It is an experiment in
+   representing computational structure differently, with a natural
+   structure-rewriting rule (Parks) falling out.
+2. **Input: a board, or a bare netlist.**
+   - A *board* is just a way of specifying initial conditions: the netlist,
+     each chain's length, and every part's position, all on one plane, with
+     only undergrounds dipping into the third dimension.
+   - A bare *netlist* gets random or uniform initial conditions.
+3. **Time structure: windows of exact ticks.** Run many (probably
+   thousands of) exact closed-form ticks, read averaged statistics over
+   that window, optionally rewrite the graph (with hysteresis), then run
+   more exact ticks. No tick-for-tick match with the 2D board is required
+   once rewriting is on. Rewrites are rare relative to ticks, roughly at
+   frame rate, and so is the physics.
+4. **No editing in 3D.** Editing happens on the 2D board or in a program.
+5. **3D gate geometry: whatever is simplest.** A gate is a box of its
+   placed footprint, one cell deep, with ports on its side faces exactly
+   where the 2D ports are. Top and bottom carry nothing. Revisit later.
+6. **WebGPU now**, with a CUDA + OptiX port expected on success.
+
+## The model
+
+### The graph
+
+| board | graph |
+|---|---|
+| a machine | a **gate**: a rigid box, w x h x 1 cells, ports at face midpoints |
+| a segment of length L | a **chain** of L beads, L+1 springs, from an output port to an input port |
+| a direct hand-off (machine abutting machine) | a chain of **0 beads**: one spring, port to port |
+| a run with no producer / consumer | a chain with a **free end** |
+| a closed loop with no machine | a **ring**: its last bead springs to its first |
+| a buried underground tile | an ordinary bead (its position counts toward L) |
+
+L is the sim's `seg.length`: cells plus buried tiles. Bead `k` stands for
+closed-form position `k` (in cells, from the tail cell's centre), so bead
+`L-1` is the head cell. Position `L` is the hand-off into the next machine,
+drawn at the input port.
+
+A chain's capacity is the sim's: `L/d + 1` items at spacing `d`.
+
+### Initial conditions
+
+- **From a board.** Everything sits in the board's plane (world z = 0,
+  board x and y kept, centred on the board's middle):
+  - a gate at its footprint's centre, unrotated;
+  - a bead at its cell's centre;
+  - a buried bead lowered to z = -1 between its two ends.
+
+  So the first frame is the 2D board seen from above.
+- **Scatter.** Gates at random in a cube sized to the board's extent, and
+  each chain's beads along the straight line between its two ports, with
+  jitter. This is the "random initial conditions" case, and it is also
+  available for a board.
+- **From a netlist** (slice 2). Gate positions random or on a grid, and
+  chain lengths uniform (a dial) or from the netlist's FIFO capacities.
+
+### Time: windows
+
+Each frame:
+
+1. Run `n` exact ticks: the tick rate, divided by the frame rate.
+2. *(slice 2)* Fold that window's statistics into running averages, and
+   apply any rewrite whose hysteresis has expired.
+3. Run the physics: a fixed number of substeps per frame.
+4. Draw the bodies, and the tokens at their closed-form positions
+   (interpolated with the clock's `alpha`).
+
+The tick and the physics never wait for each other. The tick does not read
+geometry at all until slice 3.
+
+### Physics
+
+A deliberately simple position-based solver, entirely on the GPU, with
+everything in **gather** form: each thread writes only its own body. That
+means no float atomics, which WGSL lacks, and it ports straight to CUDA.
+
+**State.**
+- Beads: position, previous position, velocity, inverse mass.
+- Gates: position and orientation quaternion, their previous values,
+  linear and angular velocity, mass, and a scalar inertia.
+- Gates use a scalar inertia rather than a tensor, which is plenty for a
+  viewer.
+
+**Each frame** runs S substeps (default 8). Each substep:
+
+1. **Predict.** Velocity decays by `exp(-damping dt)`. A Langevin kick of
+   `sqrt(2 damping T dt / m) * N(0,1)` is added per axis (and per rotation
+   axis for gates). Positions then advance.
+2. **Hash.** Beads and gate collision spheres (one per footprint cell) are
+   inserted into a uniform hash grid of 1-cell buckets. Each bucket holds a
+   fixed number of slots filled by an atomic counter, so no prefix sum is
+   needed. A full bucket drops the extra entry, which costs a missed
+   collision, never corruption.
+3. **Solve**, K Jacobi iterations (default 2), ping-ponging positions:
+   - **Bead pass**, one thread per bead, gathering:
+     - its two spring constraints (to a neighbour bead, or to a port anchor
+       on a gate);
+     - a bending term pulling it toward the midpoint of its neighbours;
+     - at a port, an alignment term pulling the first or last bead out
+       along the port's normal (so a noodle leaves its port square on);
+     - collisions with beads (not its own chain neighbours within 2) and
+       with gate spheres.
+
+     Corrections are averaged.
+   - **Gate pass**, one thread per gate, gathering the same constraints
+     from the gate's side:
+     - every port's spring (to its bead, or to the other gate's port for a
+       direct edge) and its alignment term;
+     - its spheres' collisions with beads and with other gates.
+
+     It sums a linear and an angular correction (the standard rigid XPBD
+     generalised inverse mass, `1/M + |r x n|^2 / I`), averages them, and
+     applies them.
+
+   Both sides use the same formula, so the two gathers are consistent.
+4. **Velocity** = (position - previous) / dt. For a gate, angular velocity
+   comes from the orientation change.
+
+A weak pull toward the origin stops the whole tangle drifting off. Units
+are cells. The defaults: bead radius 0.35, chain rest length 1, port-to-bead
+rest 0.5, gate sphere radius 0.45, port-to-port rest 0.2.
+
+### Drawing
+
+A WebGPU render pass reading the physics buffers directly. **Nothing is
+read back to the CPU.**
+
+- **Chains** are capsule impostors, one per spring: a camera-facing quad
+  with a ray-capsule test per pixel that writes depth. Consecutive capsules
+  share their end spheres, so a chain reads as one smooth noodle. Tinted by
+  recent activity (the run's last push or pop, as the 2D afterglow does).
+- **Gates** are lit boxes in the machine's own colour, brightened by recent
+  firing. Ports are small spheres: blue for inputs, red for outputs.
+- **Tokens** are sphere impostors, green above zero and red at or below, as
+  on the board. The CPU uploads one record per item per frame (chain, its
+  closed-form position, its value). The vertex shader places it by
+  interpolating between beads, so token placement needs no readback either.
+- Orbit camera: drag to orbit, the wheel or a pinch to zoom, and
+  right-drag or a two-finger drag to pan.
+
+## Slice 1: what was built
+
+A standalone page, **`graph3d.html`**, beside the editor and sharing its
+modules:
+
+| file | role |
+|---|---|
+| [graph3d/graph.js](graph3d/graph.js) | pure: Sim -> graph (gates, ports, chains, beads, initial positions); tokens from the tick's state. Node-tested |
+| [graph3d/physics.js](graph3d/physics.js) | the WebGPU solver: buffers and the WGSL kernels |
+| [graph3d/render.js](graph3d/render.js) | the WebGPU renderer: capsules, spheres, boxes |
+| [graph3d/main.js](graph3d/main.js) | the page: load a board, tick it, drive the physics, the camera and the controls |
+
+- **The tick is the game's own.** A `FastSim` (or plain `Sim` where it is
+  unsupported) is compiled from the board and stepped `rate / fps` times a
+  frame. Tokens come from its ring arrays through the closed form.
+- **The boards on offer**: the bundled saves, the presentations' boards,
+  the browser's own saves (the editor's autosaves included, newest first),
+  or an `.npz` file.
+- **Controls**: play/pause and the tick rate; temperature, damping,
+  bending, substeps and iterations; **Board layout** (back to the board's
+  initial conditions) and **Scatter**.
+
+**Not in slice 1:** any rewriting, netlist input, window statistics beyond
+the afterglow, or tokens held inside gates.
+
+## Slice 2: windows and Parks
+
+- **A graph-native tick.** The rewrite changes L, and the board-derived
+  `Sim` cannot express a run whose length differs from its cells. But
+  `FastSim`'s arrays are already graph-shaped: per run there is `L`, the
+  ring, and the source and destination lanes; per gate there are the
+  channels and the opcodes. So build a `FastSim` straight from a graph (or a
+  netlist), and let a rewrite change one run's `L` (and its ring capacity)
+  between windows. That is also what makes netlist input possible.
+- **Re-encoding a run.** Materialise every item's position at the window
+  boundary, change L, and re-encode:
+  - set the anchor to the head's position;
+  - set each item's entry tick to `t - pos / v`.
+
+  Packed items satisfy both terms of the `min`, and free items the
+  unblocked one, so the closed form reproduces exactly the materialised
+  state. Adding a bead at the *tail* end shifts every position up by one;
+  adding it at the head end shifts nothing. Pick one and state it.
+- **Statistics per window:**
+  - per run: mean occupancy, pushes and pops, and the share of the window
+    the run spent full with its producer blocked;
+  - per gate: fires, and ticks starved or blocked.
+
+  Needs per-gate fire counters in `FastSim` and the C step: one increment
+  per fire.
+- **Rewrite rules**, each with hysteresis (a run must qualify for H
+  consecutive windows) and a cooldown after a change:
+  - **Parks' grow.** If the network made no progress over a window (no
+    fires) and some run is full with its producer blocked, grow the
+    *smallest* such run by one bead. That is the theorem's rule.
+  - **Throughput grow** (a heuristic, not Parks): a run full and its
+    producer blocked for most of the window grows.
+  - **Shrink**: a run whose occupancy stayed well under capacity for H
+    windows loses an *empty* bead, never below its peak occupancy plus
+    one, and never so a cycle drops to its token count.
+  - **Budget**: optionally conserve total beads, taking growth from the
+    slackest runs.
+- **Geometry follows.** A grown chain gains a bead at the end it grew; a
+  shrunk one loses its bead and its two springs merge. Bead buffers are
+  re-laid on the CPU and re-uploaded at a window boundary. That is rare by
+  design, so a full re-upload is acceptable. The rest positions carry over,
+  so the tangle does not jump.
+- **Checks.**
+  - Outputs against the interpreter (`compiler/interp.js`), as
+    `tokensim.js`'s tests do, on programs that deadlock at small
+    capacities: Parks must make them finish.
+  - Re-encoding must leave every item's position unchanged: an exact
+    comparison, mutation-tested.
+
+## Slice 3: geometry driven by tokens (stretch)
+
+- **Tension-driven length.** Shorten the rest length while a chain is
+  slack, and pop a bead when it falls below a threshold. Lengthen it when
+  the chain is in tension, and add a bead above one. Capacity follows the
+  bead count. This is the "annealer" form: geometry decides capacity.
+- **Full runs grow** (Parks, from slice 2) rather than backing up.
+- **A bead holding a token gets a larger radius**, so busy chains take up
+  space.
+- **Gates shrink slowly, and firing inflates them**, so active parts of the
+  machine balloon.
+
+Together these make buffering self-organise toward where traffic is. They
+need the bead budget, or everything grows. Timing then depends on the
+physics, which is nondeterministic on a GPU, while outputs stay
+Kahn-determinate.
+
+## Later
+
+- The CUDA port, with OptiX for rendering (path-traced noodles).
+- Temperature-gated permeability.
+- Tokens held inside gates (a gate's channels, at its ports).
+
+## Open questions
+
+- Should a direct gate-to-gate hand-off have a geometric length at all?
+  Today it has capacity 0 (only the zones) and latency 1. In slice 3, may it
+  grow into a run?
+- What is a "port" on a 3D gate? Kept as the 2D faces. Ports on top and
+  bottom would let gates stack.
+- How should hysteresis be scaled: in windows, or in ticks? Windows change
+  length with the rate and frame rate, so probably ticks.
+- Is collision part of the substrate's semantics, or only the look? Today
+  it is only the look.
