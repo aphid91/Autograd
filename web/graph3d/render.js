@@ -13,14 +13,15 @@
 
 import { SPHERE_R } from "./physics.js";
 
-export const CAPSULE_R = 0.2, TOKEN_R = 0.3, PORT_R = 0.12;
+export const PORT_R = 0.12;
 
 const CAMERA = /* wgsl */ `
 struct Cam {
   viewProj: mat4x4f,
   eye: vec4f, right: vec4f, up: vec4f,
   light: vec4f,
-  misc: vec4f,     // x: port base, y: unused, z: token count, w: unused
+  misc: vec4f,     // x: port base, y: gate scale, z: noodle radius, w: token radius
+  opts: vec4f,     // x: rest scale
 };
 @group(0) @binding(0) var<uniform> C: Cam;
 
@@ -69,7 +70,7 @@ fn anchor(p: u32) -> vec3f {
   let base = u32(C.misc.x);
   let e = stat[base + p * 3u];
   let g = bitcast<u32>(e.w);
-  return gs[g * 2u].xyz + qrot(gs[g * 2u + 1u], e.xyz);
+  return gs[g * 2u].xyz + qrot(gs[g * 2u + 1u], e.xyz * C.misc.y);
 }
 fn endPos(r: i32) -> vec3f {
   if (r >= 0) { return pos[u32(r)].xyz; }
@@ -134,7 +135,7 @@ const SPRINGS = CAMERA + ENDS + /* wgsl */ `
 @vertex fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> Imp {
   let s = springs[ii];
   let a = endPos(s.x); let b = endPos(s.y);
-  let r = ${CAPSULE_R};
+  let r = C.misc.z;
   let m = (a + b) * 0.5;
   let R = length(b - a) * 0.5 + r;
   let p = billboard(m, R, vi);
@@ -144,38 +145,66 @@ const SPRINGS = CAMERA + ENDS + /* wgsl */ `
 }
 ` + CAPSULE_FS;
 
-const TOKENS = CAMERA + ENDS + /* wgsl */ `
+// A point along a chain at closed-form position p: bead k at position k,
+// the destination port one step past the last bead, the source port one
+// step before the first.
+const CHAIN = /* wgsl */ `
 @group(0) @binding(4) var<storage, read> chains: array<vec4i>;    // beadStart, L, src port, dst port
 @group(0) @binding(5) var<storage, read> tokens: array<vec4f>;    // chain, pos, value, 0
+@group(0) @binding(6) var<storage, read> heat: array<f32>;        // per chain
+fn chainPoint(c: vec4i, p0: f32) -> vec3f {
+  let L = c.y;
+  if (L <= 0) { return vec3f(0.0); }
+  let first = pos[u32(c.x)].xyz;
+  if (p0 < 0.0) { return select(first, mix(anchor(u32(c.z)), first, clamp(p0 + 1.0, 0.0, 1.0)), c.z >= 0); }
+  let p = min(p0, f32(L));
+  if (p <= f32(L - 1)) {
+    let k = i32(floor(p));
+    let k2 = min(k + 1, L - 1);
+    return mix(pos[u32(c.x + k)].xyz, pos[u32(c.x + k2)].xyz, p - f32(k));
+  }
+  let last = pos[u32(c.x + L - 1)].xyz;
+  return select(last, mix(last, anchor(u32(c.w)), p - f32(L - 1)), c.w >= 0);
+}
+`;
+
+const TOKENS = CAMERA + ENDS + CHAIN + /* wgsl */ `
 @vertex fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> Imp {
   let tk = tokens[ii];
   let c = chains[u32(tk.x)];
-  let L = c.y;
-  var m: vec3f;
-  let p = clamp(tk.y, 0.0, f32(L));
-  if (L <= 0) {
-    m = vec3f(0.0);
-  } else if (p <= f32(L - 1)) {
-    let k = i32(floor(p));
-    let k2 = min(k + 1, L - 1);
-    m = mix(pos[u32(c.x + k)].xyz, pos[u32(c.x + k2)].xyz, p - f32(k));
-  } else {
-    let last = pos[u32(c.x + L - 1)].xyz;
-    m = select(last, mix(last, anchor(u32(c.w)), p - f32(L - 1)), c.w >= 0);
-  }
-  let pos4 = billboard(m, ${TOKEN_R}, vi);
+  let m = chainPoint(c, tk.y);
+  let r = C.misc.w;
+  let pos4 = billboard(m, r, vi);
   let col = select(vec3f(0.92, 0.3, 0.28), vec3f(0.35, 0.9, 0.42), tk.z > 0.0);
-  return Imp(C.viewProj * pos4, pos4.xyz, m, m, vec4f(col, ${TOKEN_R}));
+  return Imp(C.viewProj * pos4, pos4.xyz, m, m, vec4f(col, r));
 }
 ` + SPHERE_FS;
+
+// Snake mode: a token is a swollen stretch of its own noodle -- a capsule of
+// the token radius along the chain, centred on the token, in the noodle's
+// colour. Its half-length along the chain follows the radius so a small
+// token is a short bump and a big one a long swallowed lump.
+const SNAKE = CAMERA + ENDS + CHAIN + /* wgsl */ `
+@vertex fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> Imp {
+  let tk = tokens[ii];
+  let c = chains[u32(tk.x)];
+  let r = C.misc.w;
+  let h = 0.6 * r / max(C.opts.x, 0.05);   // along the chain, in positions
+  let a = chainPoint(c, tk.y - h); let b = chainPoint(c, tk.y + h);
+  let m = (a + b) * 0.5;
+  let p = billboard(m, length(b - a) * 0.5 + r, vi);
+  let base = mix(vec3f(0.42, 0.44, 0.48), vec3f(0.95, 0.78, 0.38), heat[u32(tk.x)]);
+  return Imp(C.viewProj * p, p.xyz, a, b, vec4f(base, r));
+}
+` + CAPSULE_FS;
 
 const PORTS = CAMERA + ENDS + /* wgsl */ `
 @vertex fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> Imp {
   let m = anchor(ii);
   let isOut = stat[u32(C.misc.x) + ii * 3u + 2u].y;
   let col = select(vec3f(0.35, 0.55, 1.0), vec3f(1.0, 0.4, 0.35), isOut > 0.5);
-  let p = billboard(m, ${PORT_R}, vi);
-  return Imp(C.viewProj * p, p.xyz, m, m, vec4f(col, ${PORT_R}));
+  let p = billboard(m, ${PORT_R} * C.misc.y, vi);
+  return Imp(C.viewProj * p, p.xyz, m, m, vec4f(col, ${PORT_R} * C.misc.y));
 }
 ` + SPHERE_FS;
 
@@ -195,7 +224,7 @@ struct V { @builtin(position) pos: vec4f, @location(0) n: vec3f, @location(1) c:
   if (axis == 0u) { lp = vec3f(sgn, uv.x, uv.y); n = vec3f(sgn, 0, 0); }
   else if (axis == 1u) { lp = vec3f(uv.y, sgn, uv.x); n = vec3f(0, sgn, 0); }
   else { lp = vec3f(uv.x, uv.y, sgn); n = vec3f(0, 0, sgn); }
-  let he = stat[g * 2u].xyz - vec3f(0.06, 0.06, 0.1);
+  let he = stat[g * 2u].xyz * C.misc.y - vec3f(0.06, 0.06, 0.1) * C.misc.y;
   let q = gs[g * 2u + 1u];
   let wp = gs[g * 2u].xyz + qrot(q, lp * he);
   let c = colour[g];
@@ -231,7 +260,7 @@ export class Renderer {
     this.tokenData = new Float32Array(Math.max(1, g.itemCap + 1) * 4);
     this.nTokens = 0;
     this.r = {
-      cam: device.createBuffer({ size: 144, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST }),
+      cam: device.createBuffer({ size: 160, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST }),
       springs: buf(springs), chains: buf(chains),
       heat: buf(this.heat), colour: buf(this.colour), tokens: buf(this.tokenData),
     };
@@ -257,10 +286,14 @@ export class Renderer {
       return { p, group };
     };
     this.springs = pipe(SPRINGS, [B.pos0, B.gs0, B.stat, R.springs, R.heat]);
-    this.tokens = pipe(TOKENS, [B.pos0, B.gs0, B.stat, R.chains, R.tokens]);
+    this.tokens = pipe(TOKENS, [B.pos0, B.gs0, B.stat, R.chains, R.tokens, R.heat]);
+    this.snake = pipe(SNAKE, [B.pos0, B.gs0, B.stat, R.chains, R.tokens, R.heat]);
     this.ports = pipe(PORTS, [B.pos0, B.gs0, B.stat]);
     this.boxes = pipe(BOXES, [B.gs0, B.stat, R.colour]);
-    this.camData = new Float32Array(36);
+    this.camData = new Float32Array(40);
+    // The sizes, set from main.js's slewed values each frame.
+    this.sizes = { gateScale: 1, noodleR: 0.2, tokenR: 0.3, restScale: 1 };
+    this.snakeMode = false;
     this.depthTex = null;
     this.showPorts = true;
   }
@@ -286,7 +319,9 @@ export class Renderer {
     c.set(cam.viewProj, 0);
     c.set([...cam.eye, 1], 16); c.set([...cam.right, 0], 20); c.set([...cam.up, 0], 24);
     c.set([0.35, 0.55, 0.75, 0], 28);
-    c.set([this.phys.portBase, 0, this.nTokens, 0], 32);
+    const z = this.sizes;
+    c.set([this.phys.portBase, z.gateScale, z.noodleR, z.tokenR], 32);
+    c.set([z.restScale, 0, 0, 0], 36);
     this.device.queue.writeBuffer(this.r.cam, 0, c);
     const pass = enc.beginRenderPass({
       colorAttachments: [{ view, clearValue: { r: 0.075, g: 0.08, b: 0.095, a: 1 }, loadOp: "clear", storeOp: "store" }],
@@ -296,7 +331,7 @@ export class Renderer {
     go(this.boxes, 36, this.nGates);
     go(this.springs, 6, this.nSprings);
     if (this.showPorts) go(this.ports, 6, this.nPorts);
-    go(this.tokens, 6, this.nTokens);
+    go(this.snakeMode ? this.snake : this.tokens, 6, this.nTokens);
     pass.end();
   }
 

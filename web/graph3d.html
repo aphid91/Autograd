@@ -21,7 +21,9 @@
   .row output { text-align: right; color: var(--dim); font-variant-numeric: tabular-nums; }
   .row input[type=range] { width: 100%; }
   .buttons { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
-  #stats { position: fixed; left: 8px; bottom: 8px; color: var(--dim); font-variant-numeric: tabular-nums; white-space: pre; pointer-events: none; font-size: 12px; }
+  #stats { position: fixed; left: 8px; top: 48px; color: var(--dim); font-variant-numeric: tabular-nums; white-space: pre; pointer-events: none; font-size: 12px; text-shadow: 0 0 3px #000; }
+  #stats.hidden { display: none; }
+  #panel h4 { margin: 10px 0 2px; font-size: 11px; color: var(--dim); font-weight: 600; }
   #msg { position: fixed; inset: 0; display: none; align-items: center; justify-content: center; text-align: center; padding: 24px; color: var(--fg); }
   #msg.show { display: flex; }
   a { color: var(--acc); }
@@ -37,6 +39,7 @@
   <button id="play">Play</button>
   <input id="rate" type="number" min="0" max="100000" step="1" value="30" title="Ticks per second" style="width: 80px">
   <button id="reset" title="Tick 0, every item gone, seeds back on">Reset</button>
+  <button id="statsBtn" class="on" title="Show the frame and token readout">Stats</button>
 </div>
 <div id="panel">
   <h3 id="ptitle">Physics</h3>
@@ -48,9 +51,17 @@
     <div class="row"><label for="speed">Time scale</label><input id="speed" type="range" min="0" max="4" step="0.05"><output></output></div>
     <div class="row"><label for="substeps">Substeps</label><input id="substeps" type="range" min="1" max="32" step="1"><output></output></div>
     <div class="row"><label for="iters">Iterations</label><input id="iters" type="range" min="1" max="6" step="1"><output></output></div>
+    <div class="row" title="Each correction times this, on both sides of every constraint (momentum conserved). 0: each body averages its corrections (steadier, but leaks momentum in tangles)"><label for="relax">Relaxation</label><input id="relax" type="range" min="0" max="1" step="0.01"><output></output></div>
+    <h4>Sizes (sliders set a target; the view eases there)</h4>
+    <div class="row"><label for="gateScale">Gate scale</label><input id="gateScale" type="range" min="0" max="1" step="0.001"><output></output></div>
+    <div class="row"><label for="restScale">Segment length</label><input id="restScale" type="range" min="0" max="1" step="0.001"><output></output></div>
+    <div class="row"><label for="tokenR">Token size</label><input id="tokenR" type="range" min="0" max="1" step="0.001"><output></output></div>
+    <div class="row"><label for="noodleR">Noodle width</label><input id="noodleR" type="range" min="0" max="1" step="0.001"><output></output></div>
+    <div class="row" title="How fast a size moves toward its slider: doublings per second"><label for="slew">Resize speed</label><input id="slew" type="range" min="0" max="1" step="0.001"><output></output></div>
     <div class="buttons">
       <button id="collide" class="on">Collide</button>
       <button id="ports" class="on">Ports</button>
+      <button id="snake" title="Tokens as swollen stretches of noodle, not spheres">Snake</button>
       <button id="layout" title="Back to the board's own layout">Board layout</button>
       <button id="scatter" title="Random initial conditions">Scatter</button>
       <button id="frame" title="Fit the view">Frame</button>

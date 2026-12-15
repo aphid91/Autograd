@@ -283,6 +283,74 @@ relaxes. That is the noodle physics, not drift: measured on `cpu.npz` at
 temperature 0, nothing moves with bending off, and a mean of 1.5 cells in
 1.5 s with it at 0.15.
 
+#### Bending, and momentum
+
+Each bead carries a bend constraint over three consecutive beads,
+`C = x_j - (x_prev + x_next) / 2`, with a straight rest shape. A port end
+has none (the alignment term does that job). The gradient is 1 at the
+middle bead and -1/2 at each neighbour, so a correction moves the middle
+bead one way and its neighbours half as far the other. In gather form a
+bead takes its share of three such constraints: its own, and the ones
+centred on its two neighbours.
+
+**The first version applied only the bead's own term**: a net force from
+nowhere. Every curved chain crawled toward its centre of curvature. This
+was what showed as energy and momentum appearing in tangles. Measured on
+`cpu.npz` from the board layout at temperature 0, with collisions off, it
+moved the centre of mass 0.064 cells in 20 frames; with bending off, 0.000.
+
+**The second leak was Jacobi averaging.** Each body divided its summed
+corrections by its own constraint count. The two sides of a constraint
+then apply *different* fractions of their equal-and-opposite corrections
+wherever their counts differ, which is everywhere in a dense tangle full of
+collisions. Averaging is the standard way to keep Jacobi stable, but it
+trades away momentum conservation. **Relaxation** (default 0.4) replaces
+it: every correction is multiplied by one global factor, the same on both
+sides of every constraint, so momentum is conserved exactly. Its slider at
+0 brings averaging back.
+
+Measured (same test, the centre of mass over 20 frames):
+
+| | collisions off | collisions on |
+|---|---|---|
+| original (own-term bending, averaging) | 0.064 | -- |
+| reciprocal bending, averaging | 0.001 | 0.002 |
+| reciprocal bending, relaxation 0.4 | **0.000** | **0.000** |
+
+**The speed clamp (60 cells/s) also breaks momentum, and should.** A
+scattered start is stretched far past rest, its first corrections imply
+huge velocities, and clamping them removes momentum unevenly. That is a
+safety valve against explosions, not a solver property; the table above
+uses the board layout, which stays far below it.
+
+**What is left is the solver's ordinary limit.** Too few substeps or
+iterations for a stiff, dense tangle leave constraints unconverged.
+Chains then stretch and wobble, and damping does more of the work. The
+answer is more substeps (better than more iterations for XPBD), or a lower
+time scale.
+
+#### Sizes, slewed
+
+Four sizes are sliders: gate scale, segment length (the bead-to-bead rest
+length; a port's rest follows), token size and noodle width. **A slider
+sets a target, and each frame the live value moves toward it by at most a
+set number of doublings a second** (Resize speed), in log space. Jumping a
+size in one frame is a large constraint violation everywhere at once:
+doubling a gate leaves every port's noodle at half its rest length. That is
+what explodes. All four reach the GPU as uniforms, so slewing costs no
+buffer writes:
+- the gate scale multiplies port offsets, collision spheres and the drawn
+  box;
+- the segment length scales every bead rest, tunnels' included;
+- a bead's collision radius is 1.75 times the noodle's drawn radius;
+- the hash cell grows to span the widest contact.
+
+Mass and inertia stay as they were.
+
+**Snake mode** draws a token as a swollen stretch of its own noodle instead
+of a coloured sphere. It is a capsule of the token's radius laid *along the
+chain* around the token's position, in the noodle's colour.
+
 ### Drawing
 
 A WebGPU render pass reading the physics buffers directly. **Nothing is
@@ -320,8 +388,13 @@ modules:
   the browser's own saves (the editor's autosaves included, newest first),
   or an `.npz` file.
 - **Controls**: play/pause and the tick rate; temperature, damping,
-  bending, substeps and iterations; **Board layout** (back to the board's
-  initial conditions) and **Scatter**.
+  bending, port alignment, time scale, substeps, iterations and
+  relaxation; the four slewed sizes and the resize speed; Snake, Ports and
+  Collide; **Board layout** (back to the board's initial conditions),
+  **Scatter** and **Frame**.
+- **The readout** (board, counts, tick, ticks/s, tokens, GPU frames/s) sits
+  at the top left, under the bar. **Stats** hides it, and the choice is
+  remembered.
 
 - **Reached** from the editor's **Board > Open in 3D view**: the board as it
   stands is saved to the browser as `(3D view)` and a new tab opens on it.
@@ -424,6 +497,83 @@ Together these make buffering self-organise toward where traffic is. They
 need the bead budget, or everything grows. Timing then depends on the
 physics, which is nondeterministic on a GPU, while outputs stay
 Kahn-determinate.
+
+## Feasibility of three requests, and where they go
+
+### Tweakpane for the controls (practical; small): do next, before slice 2
+
+The editor's panel is the vendored Tweakpane 4.0.5, and `style.css`
+carries its theme (`--tp-*` variables), so the 3D page can match by
+loading both. Every control maps across:
+- the sliders become bindings with min, max and step;
+- the toggles become checkboxes;
+- the board picker becomes a list;
+- the actions become buttons;
+- Physics, Sizes and View become folders.
+
+The one wrinkle is the decade-spanning sliders (temperature, damping, the
+sizes). Tweakpane has no log scale, so bind a proxy holding the slider
+position and show the real value through the binding's `format`.
+
+A slewed size binds to `target`, which already is the slider's meaning.
+It is a few hours' work, and best done before slice 2 adds its own
+controls (window length, hysteresis, the bead budget), so those are born in
+Tweakpane.
+
+### Shared view settings with the editor (practical; small to medium): with or just after slice 2
+
+Everything needed is already readable from the 3D page, which is the same
+origin and already loads the board:
+- **The editor's view preferences** are one localStorage key,
+  `gates.web.pane.v1`. It holds the six status colours, the afterglow
+  (ticks or seconds, and its sluggishness), the truthiness switch and
+  colours, and the layer-status dials. Reading it at load, and on the
+  `storage` event, means a change in an editor tab shows live in the 3D tab.
+  The 3D page should *read* and never write: the editor owns it.
+- **Layers** are in the save itself: the table is the `layers` blob
+  `Board` already parses, and membership is each row's `F_LAYER` slot. So
+  layer tints per gate and per chain (a run takes its first cell's layer,
+  as the editor's labels do) are free.
+- **Truthiness**: the fast tick already keeps a truth bit per gate and per
+  run (`truthAt()`, `runTruth`) whenever `truthOn` is set.
+- **Status colours** (running / blocked / starved, and moving / stalled /
+  empty) are the one real piece of work. The editor works them out in its
+  own `main.js` (`gateStatus()`, `beltStatus()`) against a `Sim`, while the
+  3D page ticks a `FastSim`. Either port those two functions to the fast
+  tick's arrays (cleanest; also wanted by slice 2's window statistics,
+  which need the same per-gate starved and blocked flags), or `writeTo()` a
+  mirror `Sim` once a frame (simplest; costs O(board) a frame).
+
+The renderer needs a colour per chain rather than today's single heat
+value: a vec4 per chain beside the per-gate colours.
+
+### Audio (practical; medium): after slice 2
+
+Most of it exists. The fast tick has the audio hook (`FastSim.audio`, a
+`ChunkTap`), which produces exactly what the synth consumes: per-run
+activity and per-group fire counts. The synth (`audio-dsp.js`, in its
+worklet) is pure and reusable as it stands. So the tick side and the sound
+side carry over, and the 3D-specific parts are two.
+
+**Changing geometry.** A run's drone pitch comes from its length
+(min-length Hz x min length / L). A run that grows therefore *slides down
+in pitch*: doubling its length drops it an octave. That is a good thing:
+Parks' rewrites become audible as glides, with structure-rewriting heard
+as harmony moving. Mechanically, a rewrite must retune that run's voice
+rather than rebuild the recorder. That means a "length changed" message to
+the worklet, with the pitch slewed like the sizes so it glides rather than
+steps. A run that is created or removed allocates or frees a voice, as a
+rebuild does now. **Do it after slice 2**, because the graph-native tick
+replaces the board-derived run table the audio keys on.
+
+**Spatial audio in 3D.** The editor weights each run and gate by its
+distance from a 2D box (`space.js`). In 3D the listener is the camera, and
+the distance is to each run's beads, which live on the GPU. A small
+reduce kernel can compute a gain per run (nearest bead to the camera, or
+distance to the view frustum), read back a few times a second
+(`nRuns` floats, asynchronously, never stalling a frame). The synth's
+existing per-run gains take it from there. Plain non-spatial audio needs
+none of this and could come first.
 
 ## Later
 

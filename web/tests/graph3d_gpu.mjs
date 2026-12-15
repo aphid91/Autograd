@@ -60,7 +60,7 @@ const frames = async (n) => {
 
 // The physics, read back: bead positions and gate states.
 const readBack = () => page.evaluate(async () => {
-  const s = window.graph3d, r = await s.phys.read(), g = s.graph;
+  const s = window.graph3d, r = await s.phys.read(), g = s.graph, rs = s.phys.p.restScale;
   const bead = (i) => [r.beads[i * 4], r.beads[i * 4 + 1], r.beads[i * 4 + 2]];
   let maxAbs = 0, finite = true, worst = 0, sum = 0, n = 0;
   for (let i = 0; i < g.nBeads * 4; i++) { if (!Number.isFinite(r.beads[i])) finite = false; else maxAbs = Math.max(maxAbs, Math.abs(r.beads[i])); }
@@ -69,7 +69,7 @@ const readBack = () => page.evaluate(async () => {
     if (a < 0 || b < 0) continue;
     const p = bead(a), q = bead(b), d = Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]);
     const buried = g.beadXYZ[a * 3 + 2] !== 0 || g.beadXYZ[b * 3 + 2] !== 0;   // a buried tile starts below the board
-    const e = Math.abs(d - 1);
+    const e = Math.abs(d / rs - 1);   // relative to the (slewed) rest length
     sum += e; n++;
     if (!buried) worst = Math.max(worst, e);
   }
@@ -130,6 +130,37 @@ await page.evaluate(() => window.graph3d.frameLive());
 await page.evaluate(() => { const c = window.graph3d.cam; c.yaw = 0.5; c.pitch = 0.35; });
 await frames(2);
 await shot(join(outDir, "graph3d_scatter.png"));
+
+// 4. Sizes: big jumps in every slider at once must ease in without an
+// explosion -- the slew is what stops it -- and reach their targets.
+await page.evaluate(() => {
+  const s = window.graph3d;
+  s.phys.p.temperature = 0.3;
+  Object.assign(s.target, { gateScale: 3, restScale: 2, tokenR: 0.8, noodleR: 0.45 });
+  document.getElementById("snake").click();
+});
+await frames(60);
+const big = await readBack();
+const reached = await page.evaluate(() => JSON.stringify(window.graph3d.sizes));
+console.log("sized up:", { finite: big.finite, maxAbs: big.maxAbs.toFixed(1), meanStretch: big.meanStretch.toFixed(3), sizes: reached });
+if (!big.finite) await fail("sizes: a non-finite position");
+if (big.maxAbs > 5000) await fail(`sizes: something flew off (${big.maxAbs})`);
+await page.evaluate(() => window.graph3d.frameLive());
+await frames(2);
+// Aim at a token, or the picture is of a quiet patch with nothing to show.
+await page.evaluate(async () => {
+  const s = window.graph3d, r = await s.phys.read(), g = s.graph, t = s.ren.tokenData;
+  for (let i = 0; i < s.ren.nTokens; i++) {
+    const c = g.chains[t[i * 4]];
+    if (c.L <= 0) continue;
+    const b = c.beadStart + Math.min(c.L - 1, Math.floor(t[i * 4 + 1]));
+    s.cam.target = [r.beads[b * 4], r.beads[b * 4 + 1], r.beads[b * 4 + 2]];
+    break;
+  }
+  s.cam.dist = 25; s.cam.yaw = 0.4; s.cam.pitch = 0.5;
+});
+await frames(2);
+await shot(join(outDir, "graph3d_snake.png"));
 
 const bad = errors.filter(e => !/GPU stall due to ReadPixels|powerPreference|Unrecognized feature/.test(e));
 if (bad.length) await fail(`browser errors:\n${bad.join("\n")}`);

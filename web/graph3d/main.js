@@ -30,6 +30,45 @@ window.graph3d = state;
 
 // --- the controls ---------------------------------------------------------------------
 // Sliders map 0..1 onto a curve where a range spans decades.
+const logMap = (lo, hi) => ({ to: (s) => lo * (hi / lo) ** s, from: (v) => Math.log(v / lo) / Math.log(hi / lo) });
+const fmt2 = (v) => v.toFixed(2);
+
+// The sizes: a slider sets a TARGET, and each frame the live value moves
+// toward it by at most `slew` doublings a second, in log space (so growing
+// and shrinking take the same time, and no frame jumps). A size jumped in
+// one frame -- a gate doubled with its ports' noodles at rest length -- is
+// a huge constraint violation all at once, which is what explodes.
+const SIZES = {
+  gateScale: { ...logMap(0.25, 4), fmt: fmt2 },
+  restScale: { ...logMap(0.25, 4), fmt: fmt2 },
+  tokenR: { ...logMap(0.05, 2), fmt: fmt2 },
+  noodleR: { ...logMap(0.03, 1), fmt: fmt2 },
+};
+const target = { gateScale: 1, restScale: 1, tokenR: 0.3, noodleR: DEFAULTS.noodleR };
+const sizes = { ...target };
+let slew = 1;   // doublings per second
+for (const [key, m] of Object.entries(SIZES)) {
+  const el = $(key), out = el.parentElement.querySelector("output");
+  el.value = m.from(target[key]);
+  out.textContent = m.fmt(target[key]);
+  el.addEventListener("input", () => { target[key] = m.to(Number(el.value)); out.textContent = m.fmt(target[key]); });
+}
+{
+  const m = logMap(0.1, 8), el = $("slew"), out = el.parentElement.querySelector("output");
+  el.value = m.from(slew); out.textContent = fmt2(slew);
+  el.addEventListener("input", () => { slew = m.to(Number(el.value)); out.textContent = fmt2(slew); });
+}
+function slewSizes(dt) {
+  const f = 2 ** (slew * dt);
+  for (const k of Object.keys(sizes)) {
+    const c = sizes[k], t = target[k];
+    sizes[k] = c < t ? Math.min(t, c * f) : Math.max(t, c / f);
+  }
+  if (state.phys) Object.assign(state.phys.p, { gateScale: sizes.gateScale, restScale: sizes.restScale, noodleR: sizes.noodleR });
+  if (state.ren) Object.assign(state.ren.sizes, sizes);
+}
+state.sizes = sizes; state.target = target;
+
 const SLIDERS = {
   temp: { key: "temperature", to: (s) => 20 * s ** 3, from: (v) => Math.cbrt(v / 20), fmt: (v) => v.toFixed(v < 1 ? 3 : 2) },
   damp: { key: "damping", to: (s) => 0.1 * 300 ** s, from: (v) => Math.log(v / 0.1) / Math.log(300), fmt: (v) => v.toFixed(v < 1 ? 2 : 1) },
@@ -38,8 +77,12 @@ const SLIDERS = {
   speed: { key: "speed", to: Number, from: Number, fmt: (v) => v.toFixed(2) },
   substeps: { key: "substeps", to: Number, from: Number, fmt: String },
   iters: { key: "iterations", to: Number, from: Number, fmt: String },
+  relax: { key: "relax", to: Number, from: Number, fmt: (v) => (v > 0 ? v.toFixed(2) : "avg") },
 };
+// The solver's settings, less the sizes: those come from slewSizes() alone,
+// or a physics slider (which copies all of these across) would snap them.
 const params = { ...DEFAULTS };
+for (const k of ["gateScale", "restScale", "noodleR"]) delete params[k];
 for (const [id, s] of Object.entries(SLIDERS)) {
   const el = $(id), out = el.parentElement.querySelector("output");
   el.value = s.from(params[s.key]);
@@ -54,6 +97,12 @@ $("ptitle").onclick = () => $("panel").classList.toggle("closed");
 const toggle = (id, fn) => { $(id).onclick = () => { const on = !$(id).classList.contains("on"); $(id).classList.toggle("on", on); fn(on); }; };
 toggle("collide", (on) => { params.collide = on; if (state.phys) state.phys.p.collide = on; });
 toggle("ports", (on) => { if (state.ren) state.ren.showPorts = on; });
+toggle("snake", (on) => { if (state.ren) state.ren.snakeMode = on; });
+// The readout at the top, and whether it shows, kept across visits.
+const STATS_KEY = "gates.graph3d.stats.v1";
+const showStats = (on) => { $("stats").classList.toggle("hidden", !on); $("statsBtn").classList.toggle("on", on); try { localStorage.setItem(STATS_KEY, on ? "1" : "0"); } catch { /* private mode */ } };
+showStats(localStorage.getItem(STATS_KEY) !== "0");
+$("statsBtn").onclick = () => showStats($("stats").classList.contains("hidden"));
 $("layout").onclick = () => state.phys?.layoutBoard();
 $("scatter").onclick = () => {
   if (!state.phys) return;
@@ -205,6 +254,8 @@ function rebuildView() {
   Object.assign(state.phys.p, params);
   state.ren = new Renderer(state.device, state.context, state.format, state.phys);
   state.ren.showPorts = $("ports").classList.contains("on");
+  state.ren.snakeMode = $("snake").classList.contains("on");
+  slewSizes(0);
   state.heat = new Float32Array(Math.max(4, state.graph.chains.length));
   state.gateHeat = new Float32Array(Math.max(1, state.graph.gates.length));
 }
@@ -282,6 +333,7 @@ function loop(now) {
   if (canvas.width !== w || canvas.height !== hgt) { canvas.width = w; canvas.height = hgt; }
 
   state.ticks += tickWindow(dt);
+  slewSizes(dt);
   // One frame in flight at most. Nothing else waits for the GPU, so on a
   // slow one (a phone, or SwiftShader in tests) frames would queue faster
   // than they ran, and anything reading back -- or the next input -- would
@@ -291,7 +343,7 @@ function loop(now) {
   const enc = state.device.createCommandEncoder();
   state.phys.step(enc, Math.min(state.gpuDt + dt, 1 / 30));
   state.gpuDt = 0;
-  state.ren.draw(enc, target(w, hgt), w, hgt, orbit(state.cam, w / hgt));
+  state.ren.draw(enc, drawTarget(w, hgt), w, hgt, orbit(state.cam, w / hgt));
   state.device.queue.submit([enc.finish()]);
   state.inflight = true;
   state.gpuFrames++; state.gpuTotal = (state.gpuTotal || 0) + 1;
@@ -309,7 +361,7 @@ function loop(now) {
 }
 
 // Where a frame is drawn: the canvas, or (?offscreen) a texture of its size.
-function target(w, h) {
+function drawTarget(w, h) {
   if (!state.offscreen) return state.context.getCurrentTexture().createView();
   if (!state.tex || state.tex.width !== w || state.tex.height !== h) {
     state.tex?.destroy();
@@ -320,6 +372,7 @@ function target(w, h) {
 
 // The last offscreen frame as a PNG data URL (tests).
 state.frameLive = frameLive;
+state.scatter = (rnd) => scatterPositions(state.graph, rnd);
 state.snapshot = async () => {
   const tex = state.tex, d = state.device;
   if (!tex) return null;

@@ -17,16 +17,29 @@ import { NONE } from "./graph.js";
 export const DEFAULTS = {
   temperature: 0.3,   // energy per degree of freedom, in bead-mass cells^2/s^2
   damping: 3,         // 1/s: velocity decays as exp(-damping t)
-  bend: 0.15,         // 0..1: pull toward the neighbours' midpoint, per iteration
+  bend: 0.15,         // 0..1: stiffness of the straightening term (reciprocal: see SOLVE)
   align: 0.3,         // 0..1: pull a port's bead out along the port's normal
   substeps: 8,
   iterations: 1,      // Jacobi sweeps per substep, in pairs (A->B->A)
   speed: 1,           // physics seconds per real second
   centre: 0,          // 1/s^2: a pull toward the origin (off: it squeezes the board; thermal kicks are zero-mean)
   collide: true,
+  // How a body combines its constraints' corrections in a Jacobi sweep.
+  // > 0: every correction times this one factor, on both sides of every
+  // constraint -- momentum is conserved exactly. 0: the old way, each body
+  // dividing its sum by its own count, which is more stable but leaks
+  // momentum wherever the two sides' counts differ (dense tangles).
+  relax: 0.4,
+  // The sizes, all slewed by main.js (a slider sets a target):
+  gateScale: 1,       // gates' size, ports and collision spheres with them
+  restScale: 1,       // bead-to-bead rest length (one tile at 1); a port's rest follows
+  noodleR: 0.2,       // the drawn noodle radius; a bead collides at NOODLE_TO_BEAD times it
 };
 
-export const BEAD_R = 0.35, SPHERE_R = 0.45;
+// A bead's collision radius against its drawn radius.
+export const NOODLE_TO_BEAD = 1.75;
+
+export const SPHERE_R = 0.45;   // a gate's collision sphere per cell, at gate scale 1
 const BEAD_MASS = 1, GATE_MASS_PER_CELL = 4;
 const SLOTS = 8;                 // hash-bucket capacity
 const WG = 64;
@@ -37,7 +50,8 @@ struct Params {
   bend: f32, align: f32, beadR: f32, sphereR: f32,
   nBeads: u32, nGates: u32, nSpheres: u32, hashMask: u32,
   portBase: u32, sphereBase: u32, slots: u32, seed: u32,
-  collide: u32, maxSpeed: f32, pad1: u32, pad2: u32,
+  collide: u32, maxSpeed: f32, gateScale: f32, restScale: f32,
+  relax: f32, cellSize: f32, pad1: u32, pad2: u32,
 };
 @group(0) @binding(0) var<uniform> P: Params;
 
@@ -61,7 +75,7 @@ fn gauss3(a: u32, b: u32) -> vec3f {
   let r2 = sqrt(-2.0 * log(unit(h3))); let t2 = 6.2831853 * unit(h4);
   return vec3f(r1 * cos(t1), r1 * sin(t1), r2 * cos(t2));
 }
-fn cellOf(x: vec3f) -> vec3i { return vec3i(floor(x)); }
+fn cellOf(x: vec3f) -> vec3i { return vec3i(floor(x / P.cellSize)); }
 fn bucket(c: vec3i) -> u32 {
   let h = (u32(c.x) * 73856093u) ^ (u32(c.y) * 19349663u) ^ (u32(c.z) * 83492791u);
   return h & P.hashMask;
@@ -141,7 +155,7 @@ fn put(obj: u32, x: vec3f) {
   if (s >= P.nSpheres) { return; }
   let e = stat[P.sphereBase + s];
   let g = bitcast<u32>(e.w);
-  put(i, gs[g * 2u].xyz + qrot(gs[g * 2u + 1u], e.xyz));
+  put(i, gs[g * 2u].xyz + qrot(gs[g * 2u + 1u], e.xyz * P.gateScale));
 }
 `;
 
@@ -166,12 +180,12 @@ fn anchorOf(p: u32) -> Anchor {
   let e0 = stat[P.portBase + p * 3u]; let e1 = stat[P.portBase + p * 3u + 1u]; let e2 = stat[P.portBase + p * 3u + 2u];
   let g = bitcast<u32>(e0.w);
   let gp = gIn[g * 2u].xyz; let gq = gIn[g * 2u + 1u];
-  return Anchor(gp + qrot(gq, e0.xyz), qrot(gq, e1.xyz), e2.x, g, gp);
+  return Anchor(gp + qrot(gq, e0.xyz * P.gateScale), qrot(gq, e1.xyz), e2.x * P.restScale, g, gp);
 }
 fn sphereAt(s: u32) -> vec4f {   // centre, gate (bitcast)
   let e = stat[P.sphereBase + s];
   let g = bitcast<u32>(e.w);
-  return vec4f(gIn[g * 2u].xyz + qrot(gIn[g * 2u + 1u], e.xyz), e.w);
+  return vec4f(gIn[g * 2u].xyz + qrot(gIn[g * 2u + 1u], e.xyz * P.gateScale), e.w);
 }
 
 @compute @workgroup_size(${WG}) fn beads(@builtin(global_invocation_id) id: vec3u) {
@@ -189,7 +203,7 @@ fn sphereAt(s: u32) -> vec4f {   // centre, gate (bitcast)
     if (r == ${NONE}) { continue; }
     var q: vec3f; var wo: f32; var rl: f32;
     if (r >= 0) {
-      let o = posIn[u32(r)]; q = o.xyz; wo = o.w; rl = rest[i][side];
+      let o = posIn[u32(r)]; q = o.xyz; wo = o.w; rl = rest[i][side] * P.restScale;
     } else {
       let an = anchorOf(u32(-2 - r));
       q = an.a; rl = an.rest;
@@ -209,7 +223,35 @@ fn sphereAt(s: u32) -> vec4f {   // centre, gate (bitcast)
     }
     ends[side] = q; both += 1u;
   }
-  if (both == 2u && P.bend > 0.0) { acc += ((ends[0] + ends[1]) * 0.5 - x) * P.bend; n += 1.0; }
+  // Bending, reciprocal. The constraint centred on bead j is
+  // C = x_j - (x_prev + x_next) / 2, over three beads (never a port end:
+  // the alignment term does that job there). Its gradient is 1 at j and
+  // -1/2 at each neighbour, so a correction moves j one way and the two
+  // neighbours half as far the other -- equal and opposite, no net force.
+  // This bead takes its share of three such constraints: its own, and the
+  // ones centred on its prev and next. The first version applied only the
+  // own term, a net force from nothing that made every curved chain crawl.
+  if (P.bend > 0.0) {
+    if (inf.x >= 0 && inf.y >= 0) {
+      let a = posIn[u32(inf.x)]; let b = posIn[u32(inf.y)];
+      let c = x - (a.xyz + b.xyz) * 0.5;
+      let sc = 1.0 / (w + 0.25 * (a.w + b.w));
+      acc += -w * sc * c * P.bend; n += 1.0;
+    }
+    for (var side = 0u; side < 2u; side++) {
+      let j = select(inf.y, inf.x, side == 0u);
+      if (j < 0) { continue; }
+      let ji = info[u32(j)];
+      // j's other neighbour: its prev if we are its next, else its next.
+      // (WGSL's select(f, t, c) is t when c: side 1 -> ji.y.)
+      let k = select(ji.x, ji.y, side == 1u);
+      if (k < 0) { continue; }
+      let bj = posIn[u32(j)]; let bk = posIn[u32(k)];
+      let c = bj.xyz - (bk.xyz + x) * 0.5;
+      let sc = 1.0 / (bj.w + 0.25 * (bk.w + w));
+      acc += 0.5 * w * sc * c * P.bend; n += 1.0;
+    }
+  }
   if (P.collide != 0u) {
     let c0 = cellOf(x);
     for (var dz = -1; dz <= 1; dz++) { for (var dy = -1; dy <= 1; dy++) { for (var dx = -1; dx <= 1; dx++) {
@@ -234,7 +276,7 @@ fn sphereAt(s: u32) -> vec4f {   // centre, gate (bitcast)
       }
     }}}
   }
-  posOut[i] = vec4f(x + acc / max(n, 1.0), w);
+  posOut[i] = vec4f(x + acc * select(1.0 / max(n, 1.0), P.relax, P.relax > 0.0), w);
 }
 
 @compute @workgroup_size(${WG}) fn gates(@builtin(global_invocation_id) id: vec3u) {
@@ -314,7 +356,7 @@ fn sphereAt(s: u32) -> vec4f {   // centre, gate (bitcast)
       }}}
     }
   }
-  let k = 1.0 / max(n, 1.0);
+  let k = select(1.0 / max(n, 1.0), P.relax, P.relax > 0.0);
   gOut[g * 2u] = vec4f(p + dp * k, invM);
   gOut[g * 2u + 1u] = normalize(q + 0.5 * qmul(vec4f(dth * k, 0.0), q));
 }
@@ -400,7 +442,7 @@ export class Physics {
 
     const buf = (bytes, usage = STORAGE) => device.createBuffer({ size: Math.max(16, bytes), usage });
     const B = this.b = {
-      params: buf(80, GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST),
+      params: buf(96, GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST),
       pos0: buf(nB * 16), pos1: buf(nB * 16), prev: buf(nB * 16), vel: buf(nB * 16),
       info: buf(info.byteLength),
       rest: buf(graph.beadRest.byteLength),
@@ -436,7 +478,7 @@ export class Physics {
       solveBA: [so.pipes, so.group([B.pos1, B.pos0, B.info, B.gs1, B.gs0, B.stat, B.grid, B.rest])],
       velocity: [ve.pipes, ve.group([B.pos0, B.prev, B.vel, B.gs0, B.gprev, B.gvel])],
     };
-    this.paramsData = new ArrayBuffer(80);
+    this.paramsData = new ArrayBuffer(96);
     this.layoutBoard();
   }
 
@@ -473,10 +515,13 @@ export class Physics {
     const f = new Float32Array(this.paramsData), u = new Uint32Array(this.paramsData);
     f[0] = dt; f[1] = Math.exp(-p.damping * dt);
     f[2] = Math.sqrt(Math.max(0, 2 * p.damping * p.temperature * dt));
-    f[3] = p.centre; f[4] = p.bend; f[5] = p.align; f[6] = BEAD_R; f[7] = SPHERE_R;
+    const beadR = p.noodleR * NOODLE_TO_BEAD, sphR = SPHERE_R * p.gateScale;
+    f[3] = p.centre; f[4] = p.bend; f[5] = p.align; f[6] = beadR; f[7] = sphR;
     u[8] = this.nB; u[9] = this.nG; u[10] = this.nS; u[11] = this.H - 1;
     u[12] = this.portBase; u[13] = this.sphereBase; u[14] = SLOTS; u[15] = (this.frame++ * 2654435761) >>> 0;
-    u[16] = p.collide ? 1 : 0; f[17] = 60;
+    u[16] = p.collide ? 1 : 0; f[17] = 60; f[18] = p.gateScale; f[19] = p.restScale;
+    // A hash cell must span the widest contact, or a 27-cell search misses it.
+    f[20] = p.relax; f[21] = Math.max(1, 2 * beadR, beadR + sphR, 2 * sphR);
     this.device.queue.writeBuffer(this.b.params, 0, this.paramsData);
     const pass = enc.beginComputePass();
     const run = ([pipes, group], entry, n) => {
