@@ -70,7 +70,7 @@ fn anchor(p: u32) -> vec3f {
   let base = u32(C.misc.x);
   let e = stat[base + p * 3u];
   let g = bitcast<u32>(e.w);
-  return gs[g * 2u].xyz + qrot(gs[g * 2u + 1u], e.xyz * C.misc.y);
+  return gs[g * 2u].xyz + qrot(gs[g * 2u + 1u], e.xyz * (C.misc.y * stat[g * 2u].z));
 }
 fn endPos(r: i32) -> vec3f {
   if (r >= 0) { return pos[u32(r)].xyz; }
@@ -132,6 +132,7 @@ const SPHERE_FS = /* wgsl */ `
 const SPRINGS = CAMERA + ENDS + /* wgsl */ `
 @group(0) @binding(4) var<storage, read> springs: array<vec4i>;   // a, b, chain, 0
 @group(0) @binding(5) var<storage, read> heat: array<vec4f>;      // per chain: colour, rewrite flash
+@group(0) @binding(6) var<storage, read> thick: array<f32>;       // per chain: noodle width factor (activity sizes)
 // A chain's colour (worked out on the CPU: graph3d/status.js); a rewrite
 // flashes it cyan (grown) or magenta (shrunk), fading.
 fn chainColour(h: vec4f) -> vec3f {
@@ -141,7 +142,7 @@ fn chainColour(h: vec4f) -> vec3f {
 @vertex fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> Imp {
   let s = springs[ii];
   let a = endPos(s.x); let b = endPos(s.y);
-  let r = C.misc.z;
+  let r = C.misc.z * thick[u32(s.z)];
   let m = (a + b) * 0.5;
   let R = length(b - a) * 0.5 + r;
   let p = billboard(m, R, vi);
@@ -210,8 +211,10 @@ const PORTS = CAMERA + ENDS + /* wgsl */ `
   let m = anchor(ii);
   let isOut = stat[u32(C.misc.x) + ii * 3u + 2u].y;
   let col = select(vec3f(0.35, 0.55, 1.0), vec3f(1.0, 0.4, 0.35), isOut > 0.5);
-  let p = billboard(m, ${PORT_R} * C.misc.y, vi);
-  return Imp(C.viewProj * p, p.xyz, m, m, vec4f(col, ${PORT_R} * C.misc.y));
+  let g = bitcast<u32>(stat[u32(C.misc.x) + ii * 3u].w);
+  let r = ${PORT_R} * C.misc.y * stat[g * 2u].z;
+  let p = billboard(m, r, vi);
+  return Imp(C.viewProj * p, p.xyz, m, m, vec4f(col, r));
 }
 ` + SPHERE_FS;
 
@@ -231,7 +234,8 @@ struct V { @builtin(position) pos: vec4f, @location(0) n: vec3f, @location(1) c:
   if (axis == 0u) { lp = vec3f(sgn, uv.x, uv.y); n = vec3f(sgn, 0, 0); }
   else if (axis == 1u) { lp = vec3f(uv.y, sgn, uv.x); n = vec3f(0, sgn, 0); }
   else { lp = vec3f(uv.x, uv.y, sgn); n = vec3f(0, 0, sgn); }
-  let he = stat[g * 2u].xyz * C.misc.y - vec3f(0.06, 0.06, 0.1) * C.misc.y;
+  let sc = C.misc.y * stat[g * 2u].z;   // the global gate scale times the gate's own
+  let he = vec3f(stat[g * 2u].xy, 0.5) * sc - vec3f(0.06, 0.06, 0.1) * sc;
   let q = gs[g * 2u + 1u];
   let wp = gs[g * 2u].xyz + qrot(q, lp * he);
   let base = colour[g].rgb;
@@ -269,6 +273,7 @@ export class Renderer {
       cam: device.createBuffer({ size: 160, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST }),
       springs: buf(springs), chains: buf(chains),
       heat: buf(this.heat), colour: buf(this.colour), tokens: buf(this.tokenData),
+      thick: buf(this.thick = new Float32Array(Math.max(4, g.chains.length)).fill(1)),
     };
     const R = this.r;
     const depth = { format: "depth24plus", depthWriteEnabled: true, depthCompare: "less" };
@@ -291,7 +296,7 @@ export class Renderer {
       const group = device.createBindGroup({ layout, entries: [R.cam, ...buffers].map((b, i) => ({ binding: i, resource: { buffer: b } })) });
       return { p, group };
     };
-    this.springs = pipe(SPRINGS, [B.pos0, B.gs0, B.stat, R.springs, R.heat]);
+    this.springs = pipe(SPRINGS, [B.pos0, B.gs0, B.stat, R.springs, R.heat, R.thick]);
     this.tokens = pipe(TOKENS, [B.pos0, B.gs0, B.stat, R.chains, R.tokens, R.heat]);
     this.snake = pipe(SNAKE, [B.pos0, B.gs0, B.stat, R.chains, R.tokens, R.heat]);
     this.ports = pipe(PORTS, [B.pos0, B.gs0, B.stat]);
@@ -321,8 +326,9 @@ export class Renderer {
   // Per frame: each chain's colour and flash (C * 4) and each gate's
   // colour (G * 4), as status.js fills them, and the token records
   // (fillTokens()), `n` of them.
-  upload(chains, gates, nTokens) {
+  upload(chains, gates, nTokens, thick = null) {
     const d = this.device.queue;
+    if (thick) d.writeBuffer(this.r.thick, 0, thick);
     d.writeBuffer(this.r.heat, 0, chains);
     d.writeBuffer(this.r.colour, 0, gates);
     this.nTokens = nTokens;

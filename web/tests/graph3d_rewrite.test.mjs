@@ -244,3 +244,62 @@ test("slack runs shrink after hysteresis, never below the peak or Parks' floor",
   }
   assert.ok(shrunk > 10, `vacuous: ${shrunk} shrinks`);
 });
+
+// Found on a player's save (cpu5_3): Parks gave up when the smallest full
+// run of a deadlock had no reserved slots left, never trying another full
+// run of the same deadlock -- which stayed deadlocked for good.
+test("Parks grows the next full run when the smallest cannot grow", () => {
+  const sim = ring();
+  const graph = buildGraph(sim);
+  const f = new FastSim(sim);
+  // Run 0 is at its reservation: only run 1 can take a bead.
+  const rw = new Rewriter(graph, { windowTicks: 200, capOf: (r) => (r === 0 ? 5 : 20) });
+  let ch = [];
+  for (let w = 0; w < 4 && !ch.length; w++) { for (let t = 0; t < 200; t++) f.step(); ch = rw.observe(f); }
+  assert.equal(ch.length, 1);
+  assert.equal(ch[0].run, 1, "the other full run");
+  assert.equal(rw.stats.refused, 0);
+});
+
+// ...and only the grown run was floored, so a shrink took the other full
+// run's bead back as soon as flow resumed, recreating the deadlock: a
+// ratchet, one run gaining a bead and the other losing one each cycle.
+test("every full run of a deadlock is floored, not just the one grown", () => {
+  const sim = ring();
+  const graph = buildGraph(sim);
+  let f = new FastSim(sim);
+  const rw = new Rewriter(graph, { windowTicks: 200, shrink: true, shrinkWindows: 1, cooldown: 0, slackFrac: 1 });
+  let ch = [];
+  for (let w = 0; w < 4 && !ch.length; w++) { for (let t = 0; t < 200; t++) f.step(); ch = rw.observe(f); }
+  assert.equal(ch.filter(c => c.why === "parks").length, 1);
+  assert.ok(rw.floor[0] >= 5 && rw.floor[1] >= 5, `floors ${rw.floor[0]}, ${rw.floor[1]}`);
+  // Applied, and run on with shrinking eager: neither run goes below 5.
+  f.writeTo(sim);
+  for (const c of ch) resizeRun(sim, sim.order[c.run], c.L);
+  f = new FastSim(sim);
+  for (let w = 0; w < 12; w++) {
+    for (let t = 0; t < 200; t++) f.step();
+    const more = rw.observe(f);
+    if (!more.length) continue;
+    f.writeTo(sim);
+    for (const c of more) { assert.ok(c.L >= 5, `${c.why} took run ${c.run} to ${c.L}`); resizeRun(sim, sim.order[c.run], c.L); }
+    f = new FastSim(sim);
+  }
+  assert.equal(findDeadlocks(f, f.tick - 200).length, 0, "and it stays running");
+});
+
+test("the shrink budget spreads a wave over windows", async () => {
+  const sim = await load(SAVES[0]);
+  const graph = buildGraph(sim);
+  const f = new FastSim(sim);
+  const rw = new Rewriter(graph, { windowTicks: 300, shrink: true, shrinkWindows: 2, shrinkBudget: 0.01 });
+  const budget = Math.max(1, Math.floor(0.01 * f.N));
+  let most = 0;
+  for (let w = 0; w < 8; w++) {
+    for (let t = 0; t < 300; t++) f.step();
+    const ch = rw.observe(f);
+    most = Math.max(most, ch.filter(c => c.why === "slack").length);
+  }
+  assert.equal(most, budget, "a full window's worth, never more");
+  assert.ok(rw.stats.deferred > 0, "vacuous: nothing was ever over budget");
+});

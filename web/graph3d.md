@@ -557,13 +557,77 @@ and nothing in the bead arrays moves:
 **Reset rebuilds the view** when any run was rewritten, because a fresh
 Sim has the board's own lengths: Reset restores the substrate too.
 
+### A ratchet on a player's save, and the rules that followed
+
+**The bug (cpu5_3).** After several shrinks, a 3-gate deadlock with two
+full runs, 1013 (24 beads) and 1003 (1 bead), stayed for good. Two
+mistakes compounded:
+1. **Only the run Parks grew got a floor.** Parks grew 1003 by one and flow
+   resumed. But 1013 had been just as full in the deadlock, looked slack
+   again once flow resumed, and was shrunk, which recreated the deadlock.
+   So each cycle 1003 gained a bead and 1013 lost one (24 → 23 → … → 16): a
+   ratchet.
+2. **Parks gave up when its run could not grow.** 1003 started at one
+   bead, so its reserved slots ran out at 9. From window 151 the deadlock
+   was found every window and nothing grew, though 1013 had room.
+
+Fixed: every full run of an artificial deadlock is floored at its current
+length, and Parks grows the smallest full run that *can* grow. On the same
+save, with shrinking as aggressive as before, the deadlock now happens
+once and is resolved for good. A test on the ring fixture pins each fix,
+and each fails with its fix reverted.
+
+**Shrinks were waves.** Every run's slack count started together, so
+hysteresis plus cooldown made a 6-window period: 977 runs shrank in one
+window on cpu5_3, then 638, 525, 359, … and the board jumped. Now at most
+`shrinkBudget` of the runs (2% by default; panel: "shrinks / window")
+shrink in a window, the longest-slack first, and the rest wait their turn.
+The largest window fell to 27 shrinks.
+
+**Rest easing** (Physics > rest easing, 2 s by default). A resize first
+scales the chain's bead-to-bead rests so its total rest length is what it
+was (old total ÷ new total, tunnels included), then eases the factor back
+to 1 (`Physics.setRestMul()`, written for that chain's slots only). A
+shrink no longer snaps a noodle a tile tighter, and a grow no longer
+leaves new beads crushed.
+
+**Two more ways to grow**, both off by default (Rewriting folder), with
+Parks kept as the safety net:
+- **When busy**: a run whose occupancy (items over capacity, averaged over
+  the window, then smoothed across windows with weight 0.5) stays above
+  `busyFrac` (70%) for `busyWindows` (2) windows grows. This is the
+  "backed-up runs get room" heuristic. Its known cost is that a run behind
+  a slow consumer stays busy however long it is, so it grows to its
+  reservation.
+- **When taut**: a run whose noodle stays more than `tensionAbove` (30%)
+  longer than its rest for `tensionWindows` (2) windows grows.
+  [graph3d/tension.js](graph3d/tension.js) measures it from a readback
+  every 0.4 s (length over rest length, ports included, rest easing
+  honoured; exact against a scaled layout in tests). **A run stretched
+  past half the threshold is never shrunk**, so the two cannot chase each
+  other.
+  - It is a strong rule on a warm board. At a 15% threshold on cpu5_3, at
+    temperature 0.3, it grew 7,788 runs against 6,750 shrinks in 251
+    windows.
+  - It is the one rule that makes *geometry* decide capacity: slice 3's
+    "tension-driven length".
+
+**Activity sizes** (Sizes > activity sizes). Each gate is sized by how
+recently it fired, exp(−age / memory), smoothed over the same memory in
+real time so a burst does not flicker, between a cold size and a hot size.
+Each noodle is sized the same way by its run's last push or pop.
+- A gate's size is physical: a per-gate factor in its static header
+  (`Physics.setGateScales()`) that scales its ports and collision spheres
+  as well as its box. So busy parts of the machine push their neighbours
+  apart.
+- A noodle's is drawn only. Its collision radius stays the global one; a
+  per-bead radius would want the rest buffer widened and re-uploaded
+  every frame.
+
 ### What slice 2 left out
 
 - Netlist input (above).
 - Direct hand-offs growing into runs: a hand-off has no ring in the tick.
-- The throughput heuristic (a run its producer is blocked on for most of
-  the window grows). It is easy to add, but without the bead budget it
-  grows every backed-up run behind a slow consumer.
 - The bead budget, and a reservation that can itself grow. A chain that
   needs more than double its length today stops at its reservation (the
   grow is clipped and counted as refused).

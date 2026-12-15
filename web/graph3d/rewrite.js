@@ -96,6 +96,21 @@ export const REWRITE_DEFAULTS = {
   cooldown: 4,         // windows after any change before the run may shrink
   minL: 1,
   maxL: 512,
+  shrinkBudget: 0.02,  // at most this share of the runs shrink in one window (at least 1)
+  // Growing for being busy (not Parks): a run whose occupancy -- items over
+  // capacity, averaged over the window, then smoothed across windows --
+  // stays above busyFrac for busyWindows windows grows.
+  busy: false,
+  busyFrac: 0.7,
+  busyWindows: 2,
+  busyEma: 0.5,        // weight of the newest window in the smoothing
+  // Growing for being stretched: a run whose noodle stays longer than its
+  // rest length by more than tensionAbove (a fraction) for tensionWindows
+  // windows grows. The tension is measured by the physics and handed in
+  // (setTension()); a run stretched past half of that is never shrunk.
+  tension: false,
+  tensionAbove: 0.3,
+  tensionWindows: 2,
 };
 
 // The rewriter watches a FastSim over windows of ticks and decides rewrites.
@@ -109,9 +124,15 @@ export class Rewriter {
     this.peak = new Int32Array(N);       // most items held, this window
     this.slack = new Int32Array(N);      // consecutive slack windows
     this.cool = new Int32Array(N);       // windows left before it may shrink
-    this.floor = new Int32Array(N);      // the longest Parks ever made it: never shrink below
+    this.floor = new Int32Array(N);      // never shrink below: set for every full run of a deadlock
+    this.occSum = new Float64Array(N);   // occupancy samples this window, summed...
+    this.occN = 0;                       // ...and how many
+    this.occ = new Float64Array(N);      // smoothed occupancy across windows
+    this.busyFor = new Int32Array(N);    // consecutive busy windows
+    this.tense = null;                   // the physics' stretch per run (setTension()), or null
+    this.tenseFor = new Int32Array(N);   // consecutive stretched windows
     this.start = null;                   // the tick this window began
-    this.stats = { windows: 0, deadlocks: 0, artificial: 0, stuckDirect: 0, grown: 0, shrunk: 0, refused: 0 };
+    this.stats = { windows: 0, deadlocks: 0, artificial: 0, stuckDirect: 0, grown: 0, shrunk: 0, refused: 0, busyGrown: 0, tenseGrown: 0, deferred: 0 };
     this.last = null;                    // the last window's findings, for the panel and tests
   }
 
@@ -119,64 +140,115 @@ export class Rewriter {
   // it is due. Returns the rewrites to make ([{ run, L, why }]), usually none.
   observe(f) {
     if (this.start === null) this.start = f.tick;
-    for (let i = 0; i < f.N; i++) { const n = f.tail[i] - f.head[i]; if (n > this.peak[i]) this.peak[i] = n; }
+    for (let i = 0; i < f.N; i++) {
+      const n = f.tail[i] - f.head[i];
+      if (n > this.peak[i]) this.peak[i] = n;
+      this.occSum[i] += n / (Math.floor(f.L[i] / f.d) + 1);
+    }
+    this.occN++;
     if (f.tick - this.start < this.o.windowTicks) return [];
     const out = this.close(f);
     this.start = f.tick;
     this.peak.fill(0);
     for (let i = 0; i < f.N; i++) this.peak[i] = f.tail[i] - f.head[i];
+    this.occSum.fill(0); this.occN = 0;
     return out;
   }
+
+    // The physics' stretch per run: (chain length / rest length) - 1, from a
+  // readback (main.js), or null when unknown.
+  setTension(t) { this.tense = t; }
 
   // The window's verdict.
   close(f) {
     const o = this.o, out = [], L = (i) => f.L[i] / f.sim.UNIT;
+    const capOf = (i) => Math.min(o.maxL, o.capOf ? o.capOf(i) : Infinity);   // the chain's reserved bead slots
+    const growTo = (i) => Math.min(capOf(i), L(i) + Math.max(o.growStep, Math.round(L(i) * o.growFrac)));
+    const items = (i, Lx) => Math.floor(Lx * f.sim.UNIT / f.d) + 1;
     this.stats.windows++;
+    const grown = new Set();
+    const grow = (i, why) => {
+      const to = growTo(i);
+      if (to <= L(i) || grown.has(i)) return false;
+      grown.add(i);
+      out.push({ run: i, L: to, why });
+      this.cool[i] = o.cooldown;
+      this.stats.grown++;
+      return true;
+    };
+    // --- Parks: an artificial deadlock grows its smallest full run ------------
     const dl = findDeadlocks(f, this.start);
     this.last = dl;
-    const grown = new Set();
     for (const d of dl) {
       this.stats.deadlocks++;
       if (!d.full.length) { this.stats.stuckDirect++; continue; }
       this.stats.artificial++;
+      // EVERY full run of the deadlock keeps at least its length from now
+      // on, not just the one grown. Flooring only the grown run let a shrink
+      // take the others back the moment flow resumed, recreating the very
+      // deadlock: on cpu5_3 two runs ratcheted, one gaining a bead and the
+      // other losing one per cycle, until the growing one ran out of slots.
+      for (const i of d.full) this.floor[i] = Math.max(this.floor[i], L(i));
       if (!o.parks) continue;
-      // Parks: the smallest full run in the deadlock.
-      let best = -1;
-      for (const i of d.full) if (best < 0 || L(i) < L(best) || (L(i) === L(best) && i < best)) best = i;
-      if (grown.has(best)) continue;
-      const cap = o.capOf ? o.capOf(best) : Infinity;   // the chain's reserved bead slots
-      const to = Math.min(o.maxL, cap, L(best) + Math.max(o.growStep, Math.round(L(best) * o.growFrac)));
-      if (to <= L(best)) { this.stats.refused++; continue; }
-      grown.add(best);
-      out.push({ run: best, L: to, why: "parks" });
-      this.floor[best] = Math.max(this.floor[best], to);
-      this.cool[best] = o.cooldown;
+      // The smallest full run that CAN grow. Giving up when the smallest is
+      // at its reservation left that cpu5_3 deadlock in place for good, with
+      // the other full run free to grow.
+      const order = [...d.full].sort((a, b) => L(a) - L(b) || a - b);
+      let done = false;
+      for (const i of order) if (grow(i, "parks")) { this.floor[i] = Math.max(this.floor[i], L(i) + 1); done = true; break; }
+      if (!done) this.stats.refused++;
     }
+    // --- busy and tension grows (not Parks: heuristics, off by default) --------
+    for (let i = 0; i < f.N; i++) {
+      if (this.occN) this.occ[i] = (1 - o.busyEma) * this.occ[i] + o.busyEma * (this.occSum[i] / this.occN);
+      if (f.srcLane[i] < 0 || f.dstLane[i] < 0 || grown.has(i)) { this.busyFor[i] = 0; this.tenseFor[i] = 0; continue; }
+      this.busyFor[i] = o.busy && this.occ[i] > o.busyFrac ? this.busyFor[i] + 1 : 0;
+      const t = this.tense ? this.tense[i] : 0;
+      this.tenseFor[i] = o.tension && t > o.tensionAbove ? this.tenseFor[i] + 1 : 0;
+      if (this.cool[i] > 0) continue;
+      if (this.busyFor[i] >= o.busyWindows && grow(i, "busy")) { this.busyFor[i] = 0; this.stats.busyGrown++; continue; }
+      if (this.tenseFor[i] >= o.tensionWindows && grow(i, "tension")) { this.tenseFor[i] = 0; this.stats.tenseGrown++; }
+    }
+    // --- shrink: slack runs, a few a window ------------------------------------------
     if (o.shrink) {
+      const ready = [];
       for (let i = 0; i < f.N; i++) {
         if (grown.has(i)) { this.slack[i] = 0; continue; }
         if (this.cool[i] > 0) { this.cool[i]--; this.slack[i] = 0; continue; }
         // Only runs joining two gates: a dangling run is a sink or a source.
         if (f.srcLane[i] < 0 || f.dstLane[i] < 0) continue;
-        const capItems = Math.floor(f.L[i] / f.d) + 1;
-        if (this.peak[i] <= o.slackFrac * capItems) this.slack[i]++; else this.slack[i] = 0;
+        if (this.peak[i] <= o.slackFrac * items(i, L(i))) this.slack[i]++; else this.slack[i] = 0;
         if (this.slack[i] < o.shrinkWindows) continue;
-        // Never below the floor Parks set, the window's peak plus one, or minL.
+        // Never below the floor, the window's peak plus one, or minL.
         const to = L(i) - 1;
-        const items = (Lx) => Math.floor(Lx * f.sim.UNIT / f.d) + 1;
-        if (to < Math.max(o.minL, this.floor[i]) || items(to) < this.peak[i] + 1) { this.slack[i] = 0; continue; }
+        if (to < Math.max(o.minL, this.floor[i]) || items(i, to) < this.peak[i] + 1) { this.slack[i] = 0; continue; }
+        // A stretched noodle is not shrunk (it would only pull tighter), so
+        // tension growing and slack shrinking cannot chase each other.
+        if (o.tension && this.tense && this.tense[i] > o.tensionAbove / 2) continue;
         // resizeRun() refuses while an item sits past the new end; asking
         // here keeps a refusal from being proposed at all (it was 1,441 of
         // 3,416 proposals on cpu.npz before this). Not reset: the run is
         // still slack, and the head moves on.
         if (f.head[i] !== f.tail[i] && f.pos(i, f.head[i], f.tick, f.head[i], f.anchor[i]) > to * f.sim.UNIT) continue;
-        out.push({ run: i, L: to, why: "slack" });
+        ready.push(i);
+      }
+      // A budget a window, the longest slack first. Every run's count starts
+      // together, so without it whole waves shrank at once -- 977 runs in
+      // one window on cpu5_3, then 638 six windows later, and so on -- and
+      // the board jumped. Those over budget keep their count and go next.
+      const budget = Math.max(1, Math.floor(o.shrinkBudget * f.N));
+      ready.sort((a, b) => this.slack[b] - this.slack[a] || a - b);
+      ready.forEach((i, k) => {
+        if (k >= budget) { this.stats.deferred++; return; }
+        out.push({ run: i, L: L(i) - 1, why: "slack" });
         this.slack[i] = 0;
         this.cool[i] = o.cooldown;
-      }
+        this.stats.shrunk++;
+      });
     }
     return out;
   }
+
 }
 
 // Local deadlock detection over a window (Geilen & Basten's refinement of

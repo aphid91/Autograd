@@ -13,6 +13,7 @@ import { Physics, DEFAULTS } from "./physics.js";
 import { Renderer, orbit } from "./render.js";
 import { Panel } from "./panel.js";
 import { StatusColours, readEditorPrefs, EDITOR_PREFS_KEY } from "./status.js";
+import { tensions } from "./tension.js";
 import { presetNames, getPreset, putPreset, deletePreset, presetFile, parsePresetFile, recordOf, builtinNames, VIEW_KEYS } from "./presets.js";
 
 const $ = (id) => document.getElementById(id);
@@ -76,7 +77,11 @@ const params = pick(solverDefaults, stored.params);
 // The rewriting rules' settings (slice 2), read by newRewriter().
 const rwOpts = pick(REWRITE_DEFAULTS, stored.rw);
 // The light's defaults are the old fixed direction, (0.35, 0.55, 0.75).
-const VIEW_DEFAULTS = { stats: true, ports: true, snake: false, editorColours: true, lightAz: 25, lightEl: 34 };
+// Activity sizes: each gate and noodle sized by how recently it acted,
+// smoothed over activityTau seconds, from activityCold (idle) to
+// activityHot (busy).
+const VIEW_DEFAULTS = { stats: true, ports: true, snake: false, editorColours: true, lightAz: 25, lightEl: 34,
+  activity: false, activityHot: 1.6, activityCold: 0.7, activityTau: 2 };
 const view = pick(VIEW_DEFAULTS, stored.view);
 // Sound (audio3d.js): the switch is not kept (a browser starts audio only
 // inside a gesture), the volume is; `info` is the panel's readout.
@@ -381,10 +386,79 @@ function rebuildView() {
   applyView();
   slewSizes(0);
   state.heat = new Float32Array(Math.max(4, state.graph.chains.length * 4));
+  state.gScale = null; state.gHeat = null; state.cHeat = null; state.thick = null;
+  easing.clear();
   state.flash = new Float32Array(Math.max(1, state.graph.chains.length));
   state.gateCol = new Float32Array(Math.max(1, state.graph.gates.length) * 4);
   state.status = new StatusColours(state.graph, state.sim.board);
   newRewriter();
+}
+
+// --- rest easing: a resize keeps the chain's length, then relaxes ------------------------
+// A chain going from `from` to `to` beads first has its bead-to-bead rests
+// scaled so their total is what it was (old total / new total -- tunnel
+// rests included), and the factor then eases back to 1 over
+// params.restEase seconds. Without it a shrink pulled the noodle a tile
+// tighter at once; with a wave of shrinks the whole board jumped.
+const easing = new Map();   // chain -> { m0: the factor at the resize, t: seconds since }
+const restTotal = (c, L) => { let r = 0; for (let k = 0; k + 1 < L; k++) r += state.graph.beadRest[(c.beadStart + k) * 2 + 1]; return r; };
+function easeRest(ci, from, to) {
+  if (!(params.restEase > 0)) return;
+  const c = state.graph.chains[ci], now = state.phys.restMul?.get(ci) ?? 1;
+  const before = restTotal(c, from) * now, after = restTotal(c, to);
+  if (!(after > 0) || !(before > 0)) return;
+  easing.set(ci, { m0: before / after, t: 0 });
+  state.phys.setRestMul(ci, before / after);
+}
+function stepEasing(dt) {
+  for (const [ci, e] of easing) {
+    e.t += dt;
+    const m = params.restEase > 0 ? 1 + (e.m0 - 1) * Math.exp(-e.t / params.restEase) : 1;
+    if (Math.abs(m - 1) < 1e-3) { easing.delete(ci); state.phys.setRestMul(ci, 1); }
+    else state.phys.setRestMul(ci, m);
+  }
+}
+
+// --- tension, read back for the rewriter's tension rule --------------------------------
+let tensionAt = 0, tensionBusy = false;
+function readTension(now) {
+  if (!rwOpts.tension || tensionBusy || now - tensionAt < 400 || !state.phys) return;
+  tensionAt = now; tensionBusy = true;
+  const phys = state.phys, graph = state.graph, rw = state.rw;
+  phys.read().then((r) => {
+    if (phys !== state.phys || rw !== state.rw) return;   // replaced meanwhile
+    rw.setTension(tensions(graph, r.beads, r.gates, {
+      restScale: sizes.restScale, scale: (g) => sizes.gateScale * (state.gScale?.[g] ?? 1), mul: (ci) => phys.restMul?.get(ci) ?? 1,
+    }));
+  }).catch(() => {}).finally(() => { tensionBusy = false; });
+}
+
+// --- activity sizes -----------------------------------------------------------------------
+// How recently each gate fired and each run moved, as exp(-age / tau) in
+// ticks, smoothed over activityTau seconds of real time (so a burst does
+// not flicker the sizes); then a size between the cold and hot ones. A
+// gate's reaches the physics (its ports and collision spheres move with
+// its box); a noodle's is drawn only.
+function activitySizes(dt) {
+  const g = state.graph, f = state.fast, G = g.gates.length;
+  if (!view.activity || !f) {
+    if (state.gScale) { state.gScale = null; state.phys.setGateScales(new Float32Array(G).fill(1)); state.thick = null; state.thickOff = true; }
+    return;
+  }
+  state.gHeat ||= new Float32Array(G); state.cHeat ||= new Float32Array(g.chains.length);
+  state.gScale ||= new Float32Array(G).fill(1); state.thick ||= new Float32Array(Math.max(4, g.chains.length)).fill(1);
+  const tauT = Math.max(1, view.activityTau * Math.max(1, state.rate)), k = 1 - Math.exp(-dt / Math.max(0.05, view.activityTau));
+  const lo = view.activityCold, hi = view.activityHot, t = f.tick;
+  for (let i = 0; i < G; i++) {
+    state.gHeat[i] += (Math.exp(-(t - f.firedAt(i)) / tauT) - state.gHeat[i]) * k;
+    state.gScale[i] = lo + (hi - lo) * state.gHeat[i];
+  }
+  g.chains.forEach((c, ci) => {
+    const r = c.run >= 0 ? Math.exp(-(t - Math.max(f.lastPush[c.run], f.lastPop[c.run])) / tauT) : state.gHeat[g.ports[c.src].gate];
+    state.cHeat[ci] += (r - state.cHeat[ci]) * k;
+    state.thick[ci] = lo + (hi - lo) * state.cHeat[ci];
+  });
+  state.phys.setGateScales(state.gScale);
 }
 
 // --- slice 2: windows and rewrites ---------------------------------------------------
@@ -411,6 +485,7 @@ function applyRewrites(changes) {
     // Born beads spread from the old last bead toward the destination port.
     got.forEach((bead, j) => born.push({ bead, from: c.beadStart + from - 1, to: g.beadNext[c.beadStart + ch.L - 1], j, n: got.length }));
     state.flash[ci] = ch.L > from ? 1 : -1;
+    easeRest(ci, from, ch.L);
     if (ch.L > from) state.rwLog.grown++; else state.rwLog.shrunk++;
     state.rwLog.last = `${ch.why}: run ${ch.run} ${from} -> ${ch.L}`;
   }
@@ -481,7 +556,9 @@ function heatAndTokens() {
   }
   for (let ci = 0; ci < g.chains.length; ci++) state.heat[ci * 4 + 3] = state.flash[ci];
   const n = fillTokens(f || sim, g, alpha, ren.tokenData);
-  ren.upload(state.heat, state.gateCol, n);
+  const thick = state.thick || (state.thickOff ? new Float32Array(Math.max(4, g.chains.length)).fill(1) : null);
+  state.thickOff = false;
+  ren.upload(state.heat, state.gateCol, n, thick);
   return n;
 }
 
@@ -516,6 +593,7 @@ function loop(now) {
     const m = state.audio.meter;
     sound.info = `${sound.from} dials · ${state.audio.rec.cands.length} runs${m ? ` · ${m.active} sounding · peak ${m.peak.toFixed(2)}` : ""}\nretuned ${st.retunes}${st.reconfigs ? ` · reconfigured ${st.reconfigs}` : ""}`;
   }
+  readTension(now);
   if (state.flash) { const k = Math.exp(-1.2 * dt); for (let i = 0; i < state.flash.length; i++) state.flash[i] *= k; }
   slewSizes(dt);
   // One frame in flight at most. Nothing else waits for the GPU, so on a
@@ -523,6 +601,8 @@ function loop(now) {
   // than they ran, and anything reading back -- or the next input -- would
   // wait behind the whole backlog. The tick goes on regardless.
   if (state.inflight) { state.gpuDt = Math.min(1 / 30, state.gpuDt + dt); return; }
+  stepEasing(Math.min(state.gpuDt + dt, 0.1));
+  activitySizes(Math.min(state.gpuDt + dt, 0.1));
   const nTok = heatAndTokens();
   const enc = state.device.createCommandEncoder();
   state.phys.step(enc, Math.min(state.gpuDt + dt, 1 / 30));
@@ -543,7 +623,8 @@ function loop(now) {
     $("stats").textContent =
       `${state.name}\n${g.gates.length} gates  ${g.chains.length} chains  ${live}/${g.nBeads} beads  ${g.springs.length} springs\n` +
       `tick ${tick}  ${Math.round(state.tps)} tps  ${nTok} tokens  ${state.fps.toFixed(0)} fps${state.fast ? "" : "  (Sim: no rewriting)"}\n` +
-      `rewrites +${log.grown} -${log.shrunk}${log.refused ? ` (${log.refused} refused)` : ""}  window ${rw.stats.windows}: ${dl.filter(d => d.full.length).length} artificial / ${dl.length} deadlocks` +
+      `rewrites +${log.grown} -${log.shrunk}${log.refused ? ` (${log.refused} refused)` : ""}  (Parks ${rw.stats.grown - rw.stats.busyGrown - rw.stats.tenseGrown}, busy ${rw.stats.busyGrown}, tension ${rw.stats.tenseGrown}${rw.stats.deferred ? `, ${rw.stats.deferred} shrinks deferred` : ""})\n` +
+      `window ${rw.stats.windows}: ${dl.filter(d => d.full.length).length} artificial / ${dl.length} deadlocks` +
       (log.last ? `\nlast: ${log.last}` : "");
   }
 }

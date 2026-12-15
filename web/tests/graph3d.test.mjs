@@ -170,3 +170,21 @@ test("setLength: a grown chain's beads, springs and port links follow, and shrin
   const fixed = g.chains.findIndex(c => !c.rewritable && !c.direct);
   if (fixed >= 0) assert.equal(setLength(g, fixed, g.chains[fixed].L + 1), null, "a dangling run or ring is not rewritten");
 });
+
+test("tensions: 0 in the board layout, and a stretched chain reads its stretch", async () => {
+  const { tensions } = await import("../graph3d/tension.js");
+  const sim = await load(SAVES[0]);
+  const g = buildGraph(sim);
+  const beads = new Float32Array(g.nBeads * 4), gates = new Float32Array(g.gates.length * 8);
+  for (let i = 0; i < g.nBeads; i++) { beads[i * 4] = g.beadXYZ[i * 3]; beads[i * 4 + 1] = g.beadXYZ[i * 3 + 1]; beads[i * 4 + 2] = g.beadXYZ[i * 3 + 2]; }
+  g.gates.forEach((G, i) => { gates[i * 8] = G.x; gates[i * 8 + 1] = G.y; gates[i * 8 + 7] = 1; });
+  const t0 = tensions(g, beads, gates);
+  assert.ok(t0.every(v => Math.abs(v) < 1e-4), `board layout at rest: max ${Math.max(...t0.map(Math.abs))}`);
+  // Scale every position by 1.5 (gates' centres too, offsets unscaled): a
+  // run of beads only is then 50% stretched.
+  for (let i = 0; i < beads.length; i += 4) { beads[i] *= 1.5; beads[i + 1] *= 1.5; }
+  const ci = g.chains.findIndex(c => !c.direct && c.L >= 6 && c.src < 0 && c.dst < 0 && !c.ring);
+  if (ci >= 0) assert.ok(Math.abs(tensions(g, beads, gates)[g.chains[ci].run] - 0.5) < 1e-4, "a free chain reads its stretch exactly");
+  // A shorter rest raises the reading: 1.5 / 0.75 - 1.
+  assert.ok(Math.abs(tensions(g, beads, gates, { restScale: 0.75 })[g.chains[ci].run] - 1) < 1e-4);
+});

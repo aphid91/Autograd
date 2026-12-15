@@ -30,6 +30,10 @@ export const DEFAULTS = {
   // dividing its sum by its own count, which is more stable but leaks
   // momentum wherever the two sides' counts differ (dense tangles).
   relax: 0.4,
+  // Seconds a resized chain's rest lengths take to ease back to one tile
+  // (main.js): a resize first scales them so the chain's total rest length
+  // is what it was, then relaxes -- no sudden tug on a shrink. 0 off.
+  restEase: 2,
   // The sizes, all slewed by main.js (a slider sets a target):
   gateScale: 1,       // gates' size, ports and collision spheres with them
   restScale: 1,       // bead-to-bead rest length (one tile at 1); a port's rest follows
@@ -157,7 +161,7 @@ fn put(obj: u32, x: vec3f) {
   if (s >= P.nSpheres) { return; }
   let e = stat[P.sphereBase + s];
   let g = bitcast<u32>(e.w);
-  put(i, gs[g * 2u].xyz + qrot(gs[g * 2u + 1u], e.xyz * P.gateScale));
+  put(i, gs[g * 2u].xyz + qrot(gs[g * 2u + 1u], e.xyz * (P.gateScale * stat[g * 2u].z)));
 }
 `;
 
@@ -182,12 +186,12 @@ fn anchorOf(p: u32) -> Anchor {
   let e0 = stat[P.portBase + p * 3u]; let e1 = stat[P.portBase + p * 3u + 1u]; let e2 = stat[P.portBase + p * 3u + 2u];
   let g = bitcast<u32>(e0.w);
   let gp = gIn[g * 2u].xyz; let gq = gIn[g * 2u + 1u];
-  return Anchor(gp + qrot(gq, e0.xyz * P.gateScale), qrot(gq, e1.xyz), e2.x * P.restScale, g, gp);
+  return Anchor(gp + qrot(gq, e0.xyz * (P.gateScale * stat[g * 2u].z)), qrot(gq, e1.xyz), e2.x * P.restScale, g, gp);
 }
 fn sphereAt(s: u32) -> vec4f {   // centre, gate (bitcast)
   let e = stat[P.sphereBase + s];
   let g = bitcast<u32>(e.w);
-  return vec4f(gIn[g * 2u].xyz + qrot(gIn[g * 2u + 1u], e.xyz * P.gateScale), e.w);
+  return vec4f(gIn[g * 2u].xyz + qrot(gIn[g * 2u + 1u], e.xyz * (P.gateScale * stat[g * 2u].z)), e.w);
 }
 
 @compute @workgroup_size(${WG}) fn beads(@builtin(global_invocation_id) id: vec3u) {
@@ -268,8 +272,9 @@ fn sphereAt(s: u32) -> vec4f {   // centre, gate (bitcast)
           if (oi.z == inf.z && abs(oi.w - inf.w) <= 2) { continue; }
           let ob = posIn[o]; q = ob.xyz; rs = 2.0 * P.beadR; wo = ob.w;
         } else {
-          let sp = sphereAt(o - P.nBeads); q = sp.xyz; rs = P.beadR + P.sphereR;
+          let sp = sphereAt(o - P.nBeads); q = sp.xyz;
           let g = bitcast<u32>(sp.w);
+          rs = P.beadR + P.sphereR * stat[g * 2u].z;
           let d1 = x - q; let l1 = length(d1);
           wo = gateW(g, q - gIn[g * 2u].xyz, select(vec3f(0.0, 0.0, 1.0), d1 / l1, l1 > 1e-6));
         }
@@ -338,12 +343,12 @@ fn sphereAt(s: u32) -> vec4f {   // centre, gate (bitcast)
           let o = atomicLoad(&grid[P.hashMask + 1u + bk * P.slots + k]);
           var b: vec3f; var rs: f32; var wb: f32;
           if (o < P.nBeads) {
-            let ob = posIn[o]; b = ob.xyz; wb = ob.w; rs = P.beadR + P.sphereR;
+            let ob = posIn[o]; b = ob.xyz; wb = ob.w; rs = P.beadR + P.sphereR * stat[g * 2u].z;
           } else {
             let sp = sphereAt(o - P.nBeads);
             let og = bitcast<u32>(sp.w);
             if (og == g) { continue; }
-            b = sp.xyz; rs = 2.0 * P.sphereR;
+            b = sp.xyz; rs = P.sphereR * (stat[g * 2u].z + stat[og * 2u].z);
             let d1 = c - b; let l1 = length(d1);
             wb = gateW(og, b - gIn[og * 2u].xyz, select(vec3f(0.0, 0.0, 1.0), d1 / l1, l1 > 1e-6));
           }
@@ -408,7 +413,7 @@ fn endPos(r: i32) -> vec3f {
   if (r >= 0) { return pos0[u32(r)].xyz; }
   let e = stat[P.portBase + u32(-2 - r) * 3u];
   let g = bitcast<u32>(e.w);
-  return gs[g * 2u].xyz + qrot(gs[g * 2u + 1u], e.xyz * P.gateScale);
+  return gs[g * 2u].xyz + qrot(gs[g * 2u + 1u], e.xyz * (P.gateScale * stat[g * 2u].z));
 }
 @compute @workgroup_size(${WG}) fn main(@builtin(global_invocation_id) id: vec3u) {
   if (id.x >= P.nSpawn) { return; }
@@ -507,7 +512,9 @@ export class Physics {
     graph.gates.forEach((g, gi) => {
       const cells = g.w * g.h, M = GATE_MASS_PER_CELL * cells;
       const I = M * (g.w * g.w + g.h * g.h + 1) / 12;
-      stat[gi * 8 + 0] = g.w / 2; stat[gi * 8 + 1] = g.h / 2; stat[gi * 8 + 2] = 0.5; stat[gi * 8 + 3] = 1 / I;
+      // .z: the gate's own size factor (activity sizes; setGateScales()),
+      // times the global gate scale everywhere a port or sphere is placed.
+      stat[gi * 8 + 0] = g.w / 2; stat[gi * 8 + 1] = g.h / 2; stat[gi * 8 + 2] = this.gScale?.[gi] ?? 1; stat[gi * 8 + 3] = 1 / I;
       su[gi * 8 + 4] = g.ports.length ? g.ports[0] : 0; su[gi * 8 + 5] = g.ports.length;
       su[gi * 8 + 6] = g.sphereStart; su[gi * 8 + 7] = g.cells.length;
       g.invMass = 1 / M;
@@ -523,6 +530,28 @@ export class Physics {
       stat[o] = x; stat[o + 1] = y; stat[o + 2] = 0; su[o + 3] = gi;
     });
     return (this.statData = stat);
+  }
+
+  // Each gate's own size factor (activity sizes, main.js): into the
+  // headers' .z, the header region written whole -- 32 bytes a gate.
+  setGateScales(scales) {
+    this.gScale = scales;
+    let mx = 1;
+    for (let g = 0; g < this.nG; g++) { this.statData[g * 8 + 2] = scales[g]; if (scales[g] > mx) mx = scales[g]; }
+    this.gScaleMax = mx;
+    this.device.queue.writeBuffer(this.b.stat, 0, this.statData, 0, this.nG * 8);
+  }
+
+  // A chain's rest-length factor (rest easing, main.js): its beads' rests
+  // times `mul`, written for that chain's slots alone.
+  setRestMul(ci, mul) {
+    const c = this.graph.chains[ci], base = this.graph.beadRest;
+    if (!c || !c.cap) return;
+    (this.restMul ||= new Map());
+    if (mul === 1) this.restMul.delete(ci); else this.restMul.set(ci, mul);
+    const a = c.beadStart * 2, n = c.cap * 2, out = new Float32Array(n);
+    for (let k = 0; k < n; k++) out[k] = base[a + k] * mul;
+    this.device.queue.writeBuffer(this.b.rest, a * 4, out);
   }
 
   // Per bead: prev, next, chain (-1: a retired slot), index.
@@ -579,8 +608,10 @@ export class Physics {
     const f = new Float32Array(this.paramsData), u = new Uint32Array(this.paramsData);
     f[0] = dt; f[1] = Math.exp(-p.damping * dt);
     f[2] = Math.sqrt(Math.max(0, 2 * p.damping * p.temperature * dt));
-    const beadR = p.noodleR * NOODLE_TO_BEAD, sphR = SPHERE_R * p.gateScale;
-    f[3] = p.centre; f[4] = p.bend; f[5] = p.align; f[6] = beadR; f[7] = sphR;
+    // The widest a gate's spheres get, for the hash cell: its own size
+    // factor at its largest.
+    const beadR = p.noodleR * NOODLE_TO_BEAD, sphR = SPHERE_R * p.gateScale * (this.gScaleMax || 1);
+    f[3] = p.centre; f[4] = p.bend; f[5] = p.align; f[6] = beadR; f[7] = SPHERE_R * p.gateScale;
     u[8] = this.nB; u[9] = this.nG; u[10] = this.nS; u[11] = this.H - 1;
     u[12] = this.portBase; u[13] = this.sphereBase; u[14] = SLOTS; u[15] = (this.frame++ * 2654435761) >>> 0;
     u[16] = p.collide ? 1 : 0; f[17] = 60; f[18] = p.gateScale; f[19] = p.restScale;

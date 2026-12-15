@@ -145,6 +145,7 @@ export class Panel {
     slider(ph, P, "iterations", "iterations", lin, { min: 1, max: 6, step: 1, fmt: String, on: onP });
     // 0 is "avg": each body averages its corrections (see graph3d.md, "Bending, and momentum").
     slider(ph, P, "relax", "relaxation", lin, { step: 0.01, fmt: (v) => (v > 0 ? v.toFixed(2) : "avg"), on: onP });
+    slider(ph, P, "restEase", "rest easing (s)", lin, { max: 10, step: 0.1, fmt: (v) => (v > 0 ? v.toFixed(1) : "off"), on: onP });
     ph.addBinding(P, "collide").on("change", changed(onP));
 
     // --- sizes: a slider sets a target; the view eases there --------------------------
@@ -156,6 +157,11 @@ export class Panel {
     slider(sz, T, "noodleR", "noodle width", logMap(0.03, 1));
     // Doublings a second.
     slider(sz, s.slew, "v", "resize speed", logMap(0.1, 8));
+    // Activity sizes: busy gates and noodles swell, idle ones shrink.
+    sz.addBinding(s.view, "activity", { label: "activity sizes" }).on("change", changed(cb.onView));
+    slider(sz, s.view, "activityHot", "hot size", lin, { min: 1, max: 3, step: 0.05 });
+    slider(sz, s.view, "activityCold", "cold size", lin, { min: 0.2, max: 1, step: 0.05 });
+    slider(sz, s.view, "activityTau", "activity memory (s)", logMap(0.2, 20), { fmt: (v) => v.toFixed(1) });
 
     // --- rewriting (slice 2) -----------------------------------------------------------
     const rw = pane.addFolder({ title: "Rewriting", expanded: false });
@@ -165,6 +171,12 @@ export class Panel {
     slider(rw, R, "windowTicks", "window (ticks)", logMap(100, 50000), { fmt: (v) => String(Math.round(v)), round: true, on: onR });
     slider(rw, R, "shrinkWindows", "shrink after", lin, { min: 1, max: 20, step: 1, fmt: String, on: onR });
     slider(rw, R, "slackFrac", "slack below", lin, { min: 0.05, max: 0.95, step: 0.05, on: onR });
+    // At most this share of the runs shrink in one window: spreads a wave.
+    slider(rw, R, "shrinkBudget", "shrinks / window", logMap(0.002, 1), { fmt: (v) => `${(v * 100).toFixed(1)}%`, on: onR });
+    rw.addBinding(R, "busy", { label: "grow when busy" }).on("change", changed(onR));
+    slider(rw, R, "busyFrac", "busy above", lin, { min: 0.3, max: 1, step: 0.05, on: onR });
+    rw.addBinding(R, "tension", { label: "grow when taut" }).on("change", changed(onR));
+    slider(rw, R, "tensionAbove", "taut above", logMap(0.02, 2), { fmt: (v) => `${Math.round(v * 100)}%`, on: onR });
   }
 
   // The boards on offer: [{ text, value }], and the one chosen. Rebuilt
