@@ -12,6 +12,7 @@ import { Rewriter, REWRITE_DEFAULTS, resizeRun } from "./rewrite.js";
 import { Physics, DEFAULTS } from "./physics.js";
 import { Renderer, orbit } from "./render.js";
 import { Panel } from "./panel.js";
+import { StatusColours, readEditorPrefs, EDITOR_PREFS_KEY } from "./status.js";
 
 const $ = (id) => document.getElementById(id);
 const canvas = $("c");
@@ -23,7 +24,7 @@ const state = {
   playing: false, acc: 0,
   inflight: false, gpuDt: 0, gpuFrames: 0,
   cam: { target: [0, 0, 0], yaw: 0, pitch: 0, dist: 50 },
-  heat: null, gateHeat: null,
+  heat: null,
   fps: 0, tps: 0, frames: 0, ticks: 0, statT: 0, lastFrame: 0,
   name: "",
 };
@@ -72,7 +73,8 @@ for (const k of ["gateScale", "restScale", "noodleR"]) delete solverDefaults[k];
 const params = pick(solverDefaults, stored.params);
 // The rewriting rules' settings (slice 2), read by newRewriter().
 const rwOpts = pick(REWRITE_DEFAULTS, stored.rw);
-const view = pick({ stats: true, ports: true, snake: false }, stored.view);
+// The light's defaults are the old fixed direction, (0.35, 0.55, 0.75).
+const view = pick({ stats: true, ports: true, snake: false, editorColours: true, lightAz: 25, lightEl: 34 }, stored.view);
 state.rate = pick({ rate: 30 }, stored).rate;
 
 function saveSettings() {
@@ -84,7 +86,11 @@ function saveSettings() {
 }
 function applyView() {
   $("stats").classList.toggle("hidden", !view.stats);
-  if (state.ren) { state.ren.showPorts = view.ports; state.ren.snakeMode = view.snake; }
+  if (state.ren) {
+    state.ren.showPorts = view.ports; state.ren.snakeMode = view.snake;
+    const az = view.lightAz * Math.PI / 180, el = view.lightEl * Math.PI / 180;
+    state.ren.light = [Math.cos(el) * Math.sin(az), Math.sin(el), Math.cos(el) * Math.cos(az)];
+  }
 }
 function setPlaying(on) {
   state.playing = on;
@@ -99,7 +105,9 @@ function scatter() {
 panel = new Panel($("pane-host"), { params, target, slew, rw: rwOpts, view, sim: state }, {
   onBoard: (choice) => loadChoice(choice),
   onOpen: () => $("file").click(),
-  onEditor: () => { location.href = "./"; },
+  // Back to the board this view was opened on: the editor reads #from3d
+  // (its open3D()) and reopens the hand-off save instead of resuming.
+  onEditor: () => { location.href = "./#from3d"; },
   onPlay: () => setPlaying(!state.playing),
   onReset: () => resetSim(),
   onLayout: () => state.phys?.layoutBoard(),
@@ -109,12 +117,28 @@ panel = new Panel($("pane-host"), { params, target, slew, rw: rwOpts, view, sim:
   // A change starts a fresh Rewriter (its hysteresis counts restart), the
   // lengths as they stand.
   onRewrite: () => { if (state.graph) newRewriter(); },
-  onView: () => applyView(),
+  onView: () => { applyView(); applyTruth(); },
   onSave: () => saveSettings(),
 }, { expanded: stored.expanded !== false });
 applyView();
+// The editor's view settings and colours (status.js), read at load and
+// again whenever another tab -- the editor -- changes them. Read-only. With
+// truthiness on, the fast tick records truth bits (on the Sim too, so a
+// recompile after a rewrite keeps them).
+let editorPrefs = readEditorPrefs();
+function applyTruth() {
+  const on = !!(view.editorColours && editorPrefs.view.truthiness);
+  if (state.sim) state.sim.truthOn = on;
+  if (state.fast) state.fast.truthOn = on;
+}
+addEventListener("storage", (e) => {
+  if (e.key !== EDITOR_PREFS_KEY && e.key !== null) return;
+  editorPrefs = readEditorPrefs();
+  applyTruth();
+});
 // Tests and scripts drive the page through these, not the panel's DOM.
-state.ui = { play: () => setPlaying(!state.playing), scatter, view, params, rw: rwOpts, panel, applyView };
+state.ui = { play: () => setPlaying(!state.playing), scatter, view, params, rw: rwOpts, panel, applyView,
+  editorPrefs: () => editorPrefs, setEditorPrefs: (p) => { editorPrefs = p; applyTruth(); } };
 
 $("file").onchange = async () => {
   const f = $("file").files[0];
@@ -247,9 +271,10 @@ function rebuildView() {
   state.ren = new Renderer(state.device, state.context, state.format, state.phys);
   applyView();
   slewSizes(0);
-  state.heat = new Float32Array(Math.max(4, state.graph.chains.length * 2));
+  state.heat = new Float32Array(Math.max(4, state.graph.chains.length * 4));
   state.flash = new Float32Array(Math.max(1, state.graph.chains.length));
-  state.gateHeat = new Float32Array(Math.max(1, state.graph.gates.length));
+  state.gateCol = new Float32Array(Math.max(1, state.graph.gates.length) * 4);
+  state.status = new StatusColours(state.graph, state.sim.board);
   newRewriter();
 }
 
@@ -307,11 +332,11 @@ function resetSim() {
 // else the Sim itself.
 function compileFast() {
   const sim = state.sim;
+  applyTruth();
   state.fast = FastSim.supports(sim) ? new FastSim(sim) : null;
 }
 
 // --- per frame ------------------------------------------------------------------------
-const GLOW_TICKS = 15;
 
 function tickWindow(dt) {
   if (!state.playing || !state.sim) return 0;
@@ -332,27 +357,30 @@ function tickWindow(dt) {
 
 function heatAndTokens() {
   const g = state.graph, ren = state.ren, sim = state.sim, f = state.fast;
-  const t = f ? f.tick : sim.tick;
-  const glow = Math.max(GLOW_TICKS, state.rate * 0.4);
-  const h = (last) => Math.max(0, Math.min(1, 1 - (t - last) / glow));
-  const gateFired = (gi) => (f ? f.firedAt(gi) : sim.fired[g.gates[gi].row]);
-  for (let gi = 0; gi < g.gates.length; gi++) state.gateHeat[gi] = h(gateFired(gi));
-  g.chains.forEach((c, ci) => {
-    if (c.run >= 0) {
-      const lp = f ? Math.max(f.lastPush[c.run], f.lastPop[c.run]) : Math.max(sim.order[c.run].lastPush, sim.order[c.run].lastPop);
-      state.heat[ci * 2] = h(lp);
-    } else {
-      state.heat[ci * 2] = state.gateHeat[g.ports[c.src].gate];
-    }
-    state.heat[ci * 2 + 1] = state.flash[ci];
-  });
   const alpha = state.playing && state.rate > 0 ? state.acc : 0;
+  const t = (f ? f.tick : sim.tick) + alpha;
+  if (f) {
+    // The editor's colours (status.js), or the 3D view's own look.
+    state.status.fill(f, t, state.rate, editorPrefs, state.gateCol, state.heat, !view.editorColours);
+  } else {
+    // A board the fast tick cannot run: type colours and grey noodles.
+    g.gates.forEach((G, i) => state.gateCol.set([...G.colour, 0], i * 4));
+    for (let ci = 0; ci < g.chains.length; ci++) state.heat.set([0.42, 0.44, 0.48], ci * 4);
+  }
+  for (let ci = 0; ci < g.chains.length; ci++) state.heat[ci * 4 + 3] = state.flash[ci];
   const n = fillTokens(f || sim, g, alpha, ren.tokenData);
-  ren.upload(state.heat, state.gateHeat, n);
+  ren.upload(state.heat, state.gateCol, n);
   return n;
 }
 
+// Leaving the page (back to the editor, in this same tab): stop drawing.
+// A frame submitted while the page tears down raised "A valid external
+// Instance reference no longer exists" as the navigation began.
+addEventListener("pagehide", () => { state.gone = true; });
+addEventListener("pageshow", (e) => { if (e.persisted && state.gone) { state.gone = false; requestAnimationFrame(loop); } });
+
 function loop(now) {
+  if (state.gone) return;
   requestAnimationFrame(loop);
   if (!state.ren) return;
   const dt = Math.min(0.1, state.lastFrame ? (now - state.lastFrame) / 1000 : 1 / 60);

@@ -88,15 +88,23 @@ export class Panel {
     this.playBtn.on("click", () => cb.onPlay());
     slider(sim, s.sim, "rate", "ticks/s", logMap(1, 100000), { fmt: (v) => String(Math.round(v)), round: true });
     sim.addButton({ title: "Reset" }).on("click", () => cb.onReset());
+    sim.addButton({ title: "Board layout" }).on("click", () => cb.onLayout());
+    sim.addButton({ title: "Scatter" }).on("click", () => cb.onScatter());
 
     // --- view ------------------------------------------------------------------------
     const view = pane.addFolder({ title: "View", expanded: false });
     view.addBinding(s.view, "stats", { label: "readout" }).on("change", changed(cb.onView));
     view.addBinding(s.view, "ports").on("change", changed(cb.onView));
     view.addBinding(s.view, "snake", { label: "snake tokens" }).on("change", changed(cb.onView));
+    // The editor's status colours, afterglow, truthiness and layer tints
+    // (shared, read from its preferences); off, gates wear their type's
+    // colour and noodles warm with activity.
+    view.addBinding(s.view, "editorColours", { label: "editor colours" }).on("change", changed(cb.onView));
+    // The light: its bearing round the vertical, and its height above the
+    // horizon, in degrees.
+    slider(view, s.view, "lightAz", "light angle", lin, { min: 0, max: 360, step: 1, fmt: (v) => `${Math.round(v)}°`, on: cb.onView });
+    slider(view, s.view, "lightEl", "light height", lin, { min: -90, max: 90, step: 1, fmt: (v) => `${Math.round(v)}°`, on: cb.onView });
     view.addButton({ title: "Frame" }).on("click", () => cb.onFrame());
-    view.addButton({ title: "Board layout" }).on("click", () => cb.onLayout());
-    view.addButton({ title: "Scatter" }).on("click", () => cb.onScatter());
 
     // --- physics ---------------------------------------------------------------------
     const ph = pane.addFolder({ title: "Physics", expanded: false });

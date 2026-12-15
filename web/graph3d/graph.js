@@ -47,7 +47,7 @@ export function buildGraph(sim) {
     const w = o.w, h = o.h, cx = ox + w / 2, cy = oy + h / 2;
     const gi = gates.length;
     const gate = {
-      row: g.row, name: g.td.name, colour: g.td.colour || [0.6, 0.6, 0.6],
+      row: g.row, name: g.td.name, cls: g.td.class, colour: g.td.colour || [0.6, 0.6, 0.6],
       x: cx, y: cy, w, h, ports: [], cells: [],
     };
     for (let ly = 0; ly < h; ly++) for (let lx = 0; lx < w; lx++) gate.cells.push([ox + lx + 0.5 - cx, oy + ly + 0.5 - cy]);
@@ -122,7 +122,9 @@ export function buildGraph(sim) {
     // no direction and is skipped). The GPU places a revived bead properly.
     const tip = L > 0 ? lastXYZ() : [0, 0, 0];
     for (let k = L; k < cap; k++) { beadXYZ.push(tip[0], tip[1], tip[2] + 0.02 * (k - L + 1)); beadChain.push(ci); beadIdx.push(k); }
-    chains.push({ run: i, sid: seg.sid, L, L0: L, cap, beadStart: start, src, dst, ring, direct: false, rewritable });
+    // `row`: the run's first cell's entity, whose layer the run is on (the
+    // editor's rule: a run counts for its first cell's layer).
+    chains.push({ run: i, sid: seg.sid, row: sim.rowAt(...seg.cells[0]), L, L0: L, cap, beadStart: start, src, dst, ring, direct: false, rewritable });
   });
 
   // --- direct hand-offs: a chain of no beads ----------------------------------------

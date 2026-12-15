@@ -5219,9 +5219,15 @@ game's own exact tick (`FastSim`) driving the tokens along the chains. It is
 an experiment toward a substrate whose runs grow and shrink (Parks'
 algorithm), not an editor: nothing in 3D edits the board.
 
-- **Reached** from the editor's **Board > Open in 3D view** (the board goes
-  to the browser saves as `(3D view)` and a new tab opens on it), or
-  directly, choosing any browser save, bundled save or `.npz`.
+- **Reached** from the editor's **Board > Open in 3D view**, in the same
+  tab. The board goes to the browser saves as `(3D view)`, and the editor's
+  history entry is marked `#from3d`, so coming back (the browser's back
+  button, or the 3D panel's "Back to the editor") reopens that board rather
+  than resuming an older one. Or open `graph3d.html` directly and choose
+  any browser save, bundled save or `.npz`.
+- **It wears the editor's colours**: status colours, afterglow, truthiness
+  and layer tints, read (never written) from the editor's preferences
+  ([graph3d/status.js](graph3d/status.js)).
 - **Its only coupling to the app** is reading: `Board`, `Sim`, `FastSim`,
   `saves.js`. Nothing in the editor, the sim or the renderer knows it exists
   beyond that one button.
@@ -5234,9 +5240,10 @@ algorithm), not an editor: nothing in 3D edits the board.
   exact: it keeps every entry tick), and compiles a fresh FastSim. Each
   rewritable chain reserves bead slots, so the GPU only appends or retires
   beads and never reads anything back.
-- `tests/graph3d.test.mjs` holds the graph to the sim, and
-  `tests/graph3d_rewrite.test.mjs` the resizing and the rules (both in the
-  suite); `tests/graph3d_gpu.mjs` (by hand) runs the page in headless
+- `tests/graph3d.test.mjs` holds the graph to the sim,
+  `tests/graph3d_rewrite.test.mjs` the resizing and the rules, and
+  `tests/graph3d_status.test.mjs` the colours against the editor's rules
+  (all in the suite); `tests/graph3d_gpu.mjs` (by hand) runs the page in headless
   Chromium on WebGPU -- see "Testing".
 
 ## Saving
@@ -5608,7 +5615,7 @@ nothing at all -- three checks that could not fail.
 | `wasmsim.js` | the fast tick in WebAssembly: a FastSim whose arrays live in the module's memory and whose step is `fastsim.wasm` (see "The WebAssembly tick") |
 | `wasm/fastsim.c`, `fastsim.wasm` | the step in C, and its build (committed; `tools/build_wasm.sh`) |
 | `chunktap.js` | the fast tick's audio: run activity and binned fires per chunk of ticks, for the synth (see "Chunked audio") |
-| `graph3d.html`, `graph3d/*.js` | Graph3D, the 3D spring-graph view (see [graph3d.md](graph3d.md)): `graph.js` the model (pure), `rewrite.js` runs that grow and shrink (pure), `physics.js` the WebGPU solver, `render.js` the WebGPU renderer, `panel.js` its Tweakpane, `main.js` the page |
+| `graph3d.html`, `graph3d/*.js` | Graph3D, the 3D spring-graph view (see [graph3d.md](graph3d.md)): `graph.js` the model (pure), `rewrite.js` runs that grow and shrink (pure), `physics.js` the WebGPU solver, `render.js` the WebGPU renderer, `status.js` the editor's colours over the fast tick (pure), `panel.js` its Tweakpane, `main.js` the page |
 | `flow.js` | where items are drawn: belt paths, the machines' internal links and wait points, the tick animated from the forecast |
 | `ui.js` | the shell's state and DOM: modes, sim and turn buttons, thumb pads, swatches, long press, picker |
 | `tools.js` | the tool catalog (from `types.json`) and the swatch drawings |

@@ -4744,23 +4744,31 @@ function resumeSave() {
 // does); anything that still does not fit would be missing from the save,
 // so that is asked about rather than lost quietly.
 // Board > Open in 3D view: the board as it stands goes to the browser under
-// VIEW3D_SAVE, and graph3d.html opens on it in a new tab. The tab is opened
-// before the await, inside the tap, or a browser blocks it as a popup. A
-// lifted selection is not on the board, so it is not in the view.
+// VIEW3D_SAVE (with the board's own name beside it), and graph3d.html opens
+// on it IN THIS TAB. A lifted selection is not on the board, so it is not
+// in the view.
+//
+// Coming back has to find the same board. On opening, the app resumes its
+// exitsave or auto save -- and those are written only once the player has
+// edited this session, so after an unedited look at the 3D view a plain
+// return would resume an OLDER board. So this entry in the tab's history is
+// marked FROM3D first: both the 3D page's "Back to the editor" and the
+// browser's own back button land on it, and startup then opens
+// VIEW3D_SAVE, under its board's name, instead of resuming. Undo history
+// and a running simulation do not survive the trip (the page reloads).
 const VIEW3D_SAVE = "(3D view)";
+const FROM3D = "#from3d";
 async function open3D() {
   if (!board) return;
-  const url = `graph3d.html?board=${encodeURIComponent(VIEW3D_SAVE)}`;
-  const win = window.open("", "_blank");
+  if (!persistEnabled()) { toast("The 3D view is not available in a presentation"); return; }
   try {
-    await putSave(VIEW3D_SAVE, await board.toNpz());
+    await putSave(VIEW3D_SAVE, await board.toNpz(), { board: boardName || VIEW3D_SAVE });
   } catch (err) {
-    win?.close();
     toast(`Could not hand the board to the 3D view: ${err.message}`);
     return;
   }
-  if (win) win.location.href = url;
-  else location.href = url;
+  window.history.replaceState(null, "", location.pathname + location.search + FROM3D);
+  location.href = `graph3d.html?board=${encodeURIComponent(VIEW3D_SAVE)}`;
 }
 
 async function saveLocal(name) {
@@ -5341,11 +5349,16 @@ async function init() {
   // The hash is dropped once read, so a reload does not open it again over
   // the player's edits.
   const editing = editName();
-  if (editing) window.history.replaceState(null, "", location.pathname + location.search);
+  // Back from the 3D view (open3D()): reopen the board it was shown,
+  // rather than resuming an older one. Dropped once read, like #edit.
+  const back3d = location.hash === FROM3D;
+  if (editing || back3d) window.history.replaceState(null, "", location.pathname + location.search);
   await savesOpen;
   refreshLocalSaves();
   const resume = resumeSave();
+  const from3d = back3d && listSaves().some(e => e.name === VIEW3D_SAVE);
   if (editing) await openForEditing(editing).catch(e => { alert(`Could not open “${editing}”: ${e.message}`); });
+  else if (from3d) await loadLocal(VIEW3D_SAVE);
   else if (resume) await loadLocal(resume.name);
   else if (first) await loadBundled(first).catch(e => alert(e.message));
   // A first visit to the editor opens the help sheet once (ui.js openHelp()).

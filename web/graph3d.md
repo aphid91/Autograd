@@ -615,32 +615,77 @@ since the rest lays out the editor's shell. Three things worth knowing:
 Tests and scripts drive the page through `window.graph3d.ui` (play,
 scatter, the view and settings objects), never through the panel's DOM.
 
-### Shared view settings with the editor (practical; small to medium): with or just after slice 2
+### Shared view settings with the editor: done
 
-Everything needed is already readable from the 3D page, which is the same
-origin and already loads the board:
-- **The editor's view preferences** are one localStorage key,
-  `gates.web.pane.v1`. It holds the six status colours, the afterglow
-  (ticks or seconds, and its sluggishness), the truthiness switch and
-  colours, and the layer-status dials. Reading it at load, and on the
-  `storage` event, means a change in an editor tab shows live in the 3D tab.
-  The 3D page should *read* and never write: the editor owns it.
-- **Layers** are in the save itself: the table is the `layers` blob
-  `Board` already parses, and membership is each row's `F_LAYER` slot. So
-  layer tints per gate and per chain (a run takes its first cell's layer,
-  as the editor's labels do) are free.
-- **Truthiness**: the fast tick already keeps a truth bit per gate and per
-  run (`truthAt()`, `runTruth`) whenever `truthOn` is set.
-- **Status colours** (running / blocked / starved, and moving / stalled /
-  empty) are the one real piece of work. The editor works them out in its
-  own `main.js` (`gateStatus()`, `beltStatus()`) against a `Sim`, while the
-  3D page ticks a `FastSim`. Either port those two functions to the fast
-  tick's arrays (cleanest; also wanted by slice 2's window statistics,
-  which need the same per-gate starved and blocked flags), or `writeTo()` a
-  mirror `Sim` once a frame (simplest; costs O(board) a frame).
+[graph3d/status.js](graph3d/status.js) (pure; `tests/graph3d_status.test.mjs`)
+colours every gate and every noodle by the editor's rules, from the
+editor's own settings. View > **editor colours** switches it off, back to
+the 3D view's own look (type colours brightening as gates fire, noodles
+warming grey to amber).
 
-The renderer needs a colour per chain rather than today's single heat
-value: a vec4 per chain beside the per-gate colours.
+- **What is shared**:
+  - gate status colours (running, starved, blocked) and belt status
+    colours (moving, stalled, empty), each on or off as the editor has them;
+  - the six status colours and the two falsy ones, as the player picked
+    them;
+  - the afterglow (in ticks or by time), its sluggishness, and "stalled but
+    moving: green";
+  - truthiness;
+  - keyboards and buttons keeping their own colour unless "keys obey
+    status colours";
+  - layer tints with the hue override and the solo floor (View > layers
+    on).
+
+  Not shared: what the editor does on its screen beyond colour (hiding,
+  washing out inactive layers, labels).
+- **Read, never written**: the editor's preferences key,
+  `gates.web.pane.v1`, read at load and again on the `storage` event, so a
+  change in an editor tab shows live in a 3D tab. Known keys of the right
+  type only.
+- **The rules are the editor's, over the fast tick's arrays.**
+  - A gate's resting state reads its channel block through
+    `FastSim.rowState()`, which reconstructs a folded Source's zones exactly
+    as the Sim would hold them. Readiness is FIRE_ALL, FIRE_ANY, or Merge's
+    select, plus a waiting button or keyboard.
+  - A run's last action is main.js `runEnd()`, with `Sim.restTick()`
+    redone over the ring arrays.
+  - Truth bits are recorded only while truthiness is on, on the Sim too, so
+    a rewrite's recompile keeps them.
+- **A direct hand-off** has no belt in the editor. Here it is a noodle,
+  coloured "empty" and glowing as its source gate fires.
+- **Checked against the editor's rules** written over a Sim (asking its own
+  `inputsReady()`, `restTick()`, fire stamps and truth bits). Two timelines
+  on one board must colour every gate and run identically, every 5 ticks
+  for 160 ticks, at two sub-tick times and four view settings, on three
+  saves. Every resting state and stage of a glow must occur. The colour and
+  view defaults are checked against panel.js's source text.
+- **Mutation-tested**: Merge readiness without its control, `runEnd()`
+  without the rest-time term, the afterglow hold at 1, and by-time glow
+  ignoring the rate all fail it. The hold passed at first, because the
+  reference imported status.js's own `heatLevel()`; it now has its own
+  copy.
+
+### The light, and the tab
+
+- **View > light angle and light height** turn the light: a bearing round
+  the vertical, and a height above the horizon, in degrees. The defaults
+  are the old fixed direction.
+- **The 3D view opens in the editor's own tab**, not a new one.
+  - Coming back has to find the same board. The editor resumes its
+    exitsave or auto save on opening, but writes those only once the player
+    has edited this session. So after an unedited look, a plain return
+    would resume an *older* board.
+  - `open3D()` therefore saves the board as `(3D view)` with its own name
+    beside it, marks the editor's history entry `#from3d`, and navigates.
+  - Startup reads the mark and reopens that save under the board's name.
+    Both the browser's back button and **Back to the editor** (to
+    `./#from3d`) land there.
+  - Undo history and a running simulation do not survive the trip, since
+    the page reloads.
+  - Checked in Chromium against a planted older exitsave of a different
+    board: both ways back return the board that was shown.
+  - The 3D page stops drawing on `pagehide`: a frame submitted while the
+    page tore down raised a WebGPU error as the navigation began.
 
 ### Audio (practical; medium): after slice 2
 
