@@ -271,7 +271,17 @@ means no float atomics, which WGSL lacks, and it ports straight to CUDA.
 An optional pull toward the origin exists, off by default (see "What
 slice 1 taught"). Units
 are cells. The defaults: bead radius 0.35, chain rest length 1, port-to-bead
-rest 0.5, gate sphere radius 0.45, port-to-port rest 0.2.
+rest 0.5, gate sphere radius 0.45, port-to-port rest 0 (the faces stay
+docked).
+
+**The board layout is an exact rest state, except for bending.** Every
+spring starts at its rest length, including a tunnel's: a straight span
+cannot dip below the board at unit spacing, so a spring touching a buried
+tile rests at its *starting* length (`beadRest`, per bead and side).
+Bending has a straight rest shape, so with it on every corner of the board
+relaxes. That is the noodle physics, not drift: measured on `cpu.npz` at
+temperature 0, nothing moves with bending off, and a mean of 1.5 cells in
+1.5 s with it at 0.15.
 
 ### Drawing
 
