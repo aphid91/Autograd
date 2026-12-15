@@ -78,12 +78,16 @@ const rwOpts = pick(REWRITE_DEFAULTS, stored.rw);
 // The light's defaults are the old fixed direction, (0.35, 0.55, 0.75).
 const VIEW_DEFAULTS = { stats: true, ports: true, snake: false, editorColours: true, lightAz: 25, lightEl: 34 };
 const view = pick(VIEW_DEFAULTS, stored.view);
+// Sound (audio3d.js): the switch is not kept (a browser starts audio only
+// inside a gesture), the volume is; `info` is the panel's readout.
+const sound = { on: false, ...pick({ volume: 0.5 }, stored.sound), info: "off" };
 state.rate = pick({ rate: 30 }, stored).rate;
 
 function saveSettings() {
   try {
     localStorage.setItem(SETTINGS_KEY, JSON.stringify({
       params, rw: pick(REWRITE_DEFAULTS, rwOpts), target, slew, view, rate: state.rate, expanded: panel?.expanded ?? true,
+      sound: { volume: sound.volume },
     }));
   } catch { /* private mode: not kept */ }
 }
@@ -105,7 +109,7 @@ function scatter() {
   state.phys.setLayout(beadXYZ, gateXYZ);
 }
 
-panel = new Panel($("pane-host"), { params, target, slew, rw: rwOpts, view, sim: state }, {
+panel = new Panel($("pane-host"), { params, target, slew, rw: rwOpts, view, sim: state, sound }, {
   onBoard: (choice) => loadChoice(choice),
   onOpen: () => $("file").click(),
   // Back to the board this view was opened on: the editor reads #from3d
@@ -122,6 +126,8 @@ panel = new Panel($("pane-host"), { params, target, slew, rw: rwOpts, view, sim:
   onRewrite: () => { if (state.graph) newRewriter(); },
   onView: () => { applyView(); applyTruth(); },
   onSave: () => saveSettings(),
+  onSound: (on) => setSound(on),
+  onVolume: () => state.audio?.setDials(soundDials()),
 }, { expanded: stored.expanded !== false });
 applyView();
 // The editor's view settings and colours (status.js), read at load and
@@ -130,7 +136,8 @@ applyView();
 // recompile after a rewrite keeps them).
 let editorPrefs = readEditorPrefs();
 function applyTruth() {
-  const on = !!(view.editorColours && editorPrefs.view.truthiness);
+  // Truth bits for the editor colours' truthiness, or for the sound's.
+  const on = !!(view.editorColours && editorPrefs.view.truthiness) || !!(state.audio && state.audio.dials.truthAudio);
   if (state.sim) state.sim.truthOn = on;
   if (state.fast) state.fast.truthOn = on;
 }
@@ -139,6 +146,42 @@ addEventListener("storage", (e) => {
   editorPrefs = readEditorPrefs();
   applyTruth();
 });
+// --- sound (audio3d.js) ---------------------------------------------------------------
+// The editor's dials for this board (its own record, else the editor's last
+// ones, else the defaults), with the 3D panel's volume.
+let audioMod = null;
+function soundDials() {
+  const { dials, from } = audioMod.editorDials(state.sim?.board);
+  sound.from = from;
+  return { ...dials, master: sound.volume };
+}
+// Called inside the panel's change event -- a gesture -- so the context is
+// made before any await, or the browser keeps it suspended.
+function setSound(on) {
+  if (!on) {
+    const a = state.audio;
+    state.audio = null;
+    a?.close();
+    sound.info = "off";
+    applyTruth();
+    return;
+  }
+  const ctx = new AudioContext();
+  (async () => {
+    try {
+      audioMod ||= await import("./audio3d.js");
+      if (!sound.on || !state.sim) { ctx.close(); return; }
+      state.audio = await audioMod.Audio3D.start(ctx, state.sim, state.fast, Math.max(1, state.rate), soundDials());
+      applyTruth();
+    } catch (e) {
+      console.error("graph3d: sound:", e);
+      sound.on = false; sound.info = `could not start: ${e.message || e}`;
+      panel.refresh();
+    }
+  })();
+}
+state.setSound = setSound;
+
 // --- presets (presets.js) --------------------------------------------------------------
 // Everything a preset holds, at its defaults: what a key a preset lacks goes
 // back to.
@@ -321,6 +364,7 @@ async function loadBytes(bytes, name) {
   try { board = await Board.fromNpz(state.T, buf); } catch (e) { msg(`${name}: ${e.message || e}`); return; }
   state.sim = new Sim(state.T, board);
   compileFast();
+  if (state.audio) { state.audio.setDials(soundDials()); state.audio.attach(state.sim, state.fast, Math.max(1, state.rate)); }
   rebuildView();
   state.name = name;
   state.acc = 0;
@@ -371,6 +415,8 @@ function applyRewrites(changes) {
     state.rwLog.last = `${ch.why}: run ${ch.run} ${from} -> ${ch.L}`;
   }
   state.fast = new FastSim(sim);
+  applyTruth();
+  state.audio?.rewritten(sim, state.fast, changes.map(ch => ch.run));
   state.phys.relinked(born);
   state.ren.relinked();
 }
@@ -385,6 +431,7 @@ function resetSim() {
   const same = sim.order.length === state.sim.order.length && sim.order.every((s, i) => s.sid === state.sim.order[i].sid && s.length === state.sim.order[i].length);
   state.sim = sim;
   compileFast();
+  state.audio?.attach(sim, state.fast, Math.max(1, state.rate));
   state.acc = 0;
   // A fresh Sim has the board's own lengths, so a view whose runs were
   // rewritten is rebuilt to match: Reset restores the substrate too.
@@ -462,6 +509,12 @@ function loop(now) {
   if (ticked && state.fast && (rwOpts.parks || rwOpts.shrink)) {
     const changes = state.rw.observe(state.fast);
     if (changes.length) applyRewrites(changes);
+  }
+  if (state.audio) {
+    state.audio.frame(Math.max(1, state.rate), state.playing);
+    const st = state.audio.stats;
+    const m = state.audio.meter;
+    sound.info = `${sound.from} dials · ${state.audio.rec.cands.length} runs${m ? ` · ${m.active} sounding · peak ${m.peak.toFixed(2)}` : ""}\nretuned ${st.retunes}${st.reconfigs ? ` · reconfigured ${st.reconfigs}` : ""}`;
   }
   if (state.flash) { const k = Math.exp(-1.2 * dt); for (let i = 0; i < state.flash.length; i++) state.flash[i] *= k; }
   slewSizes(dt);

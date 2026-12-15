@@ -5228,6 +5228,10 @@ algorithm), not an editor: nothing in 3D edits the board.
 - **It wears the editor's colours**: status colours, afterglow, truthiness
   and layer tints, read (never written) from the editor's preferences
   ([graph3d/status.js](graph3d/status.js)).
+- **It plays the editor's sound** ([graph3d/audio3d.js](graph3d/audio3d.js)),
+  with the board's or the editor's dials. A rewrite *retunes* the runs it
+  resized (the synth's `retune` message: same voice, new pitch) rather
+  than re-attacking every drone.
 - **Its only coupling to the app** is reading: `Board`, `Sim`, `FastSim`,
   `saves.js`. Nothing in the editor, the sim or the renderer knows it exists
   beyond that one button.
@@ -5615,7 +5619,7 @@ nothing at all -- three checks that could not fail.
 | `wasmsim.js` | the fast tick in WebAssembly: a FastSim whose arrays live in the module's memory and whose step is `fastsim.wasm` (see "The WebAssembly tick") |
 | `wasm/fastsim.c`, `fastsim.wasm` | the step in C, and its build (committed; `tools/build_wasm.sh`) |
 | `chunktap.js` | the fast tick's audio: run activity and binned fires per chunk of ticks, for the synth (see "Chunked audio") |
-| `graph3d.html`, `graph3d/*.js` | Graph3D, the 3D spring-graph view (see [graph3d.md](graph3d.md)): `graph.js` the model (pure), `rewrite.js` runs that grow and shrink (pure), `physics.js` the WebGPU solver, `render.js` the WebGPU renderer, `status.js` the editor's colours over the fast tick (pure), `presets.js` its presets (pure), `panel.js` its Tweakpane, `main.js` the page |
+| `graph3d.html`, `graph3d/*.js` | Graph3D, the 3D spring-graph view (see [graph3d.md](graph3d.md)): `graph.js` the model (pure), `rewrite.js` runs that grow and shrink (pure), `physics.js` the WebGPU solver, `render.js` the WebGPU renderer, `status.js` the editor's colours over the fast tick (pure), `presets.js` its presets (pure), `audio3d.js` its sound (the editor's synth on the fast tick; rewrites retune), `panel.js` its Tweakpane, `main.js` the page |
 | `flow.js` | where items are drawn: belt paths, the machines' internal links and wait points, the tick animated from the forecast |
 | `ui.js` | the shell's state and DOM: modes, sim and turn buttons, thumb pads, swatches, long press, picker |
 | `tools.js` | the tool catalog (from `types.json`) and the swatch drawings |

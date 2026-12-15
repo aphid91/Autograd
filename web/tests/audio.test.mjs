@@ -823,3 +823,31 @@ test("a bake under a timeline: a constant rate is the plain bake to the sample; 
   assert.ok(Math.abs(j.samples.length - 0.5 * SR) <= 2, "exactly the seconds asked for");
   assert.ok(peakOf(j.samples.subarray(Math.round(0.3 * SR))) > 0, "it sounds after the jump");
 });
+
+// Graph3D's rewrites (graph3d/audio3d.js): a run that grows or shrinks is
+// retuned in place -- the same voice, at the new length's pitch, gain and
+// envelope -- not re-attacked by a new config.
+test("retune: a sounding run takes its new length's pitch on the same voice", () => {
+  const syn = synth({ beltMaxHz: 880, beltMinLen: 1, sluggish: 1, attackMs: 5 });
+  syn.message({ type: "config", lengths: new Float64Array([4, 8]), groups: [0, 0], gen: 3 });
+  stream(syn, 0.3, 1000, [0]);
+  const v = syn.voiceOf[0];
+  assert.ok(v >= 0, "sounding");
+  const before = freq(stream(syn, 0.4, 1000, [0]));
+  assert.ok(Math.abs(before - 880 / 4) < 3, `${before} Hz before`);
+  // Another configuration's retune is dropped.
+  syn.message({ type: "retune", gen: 2, idx: new Int32Array([0]), lengths: new Float64Array([16]) });
+  assert.equal(syn.lens[0], 4);
+  syn.message({ type: "retune", gen: 3, idx: new Int32Array([0]), lengths: new Float64Array([8]) });
+  assert.equal(syn.voiceOf[0], v, "the same voice: no re-attack");
+  const after = freq(stream(syn, 0.4, 1000, [0]));
+  assert.ok(Math.abs(after - 880 / 8) < 3, `${after} Hz after`);
+  // Its pitch, gain and envelope are what a fresh voice at that length has.
+  const fresh = synth({ beltMaxHz: 880, beltMinLen: 1, sluggish: 1, attackMs: 5 });
+  fresh.message({ type: "config", lengths: new Float64Array([8]), groups: [0, 0] });
+  stream(fresh, 0.3, 1000, [0]);
+  const w = fresh.voiceOf[0];
+  assert.equal(syn.vInc[v], fresh.vInc[w]);
+  assert.equal(syn.vGain[v], fresh.vGain[w]);
+  assert.equal(syn.vAtk[v], fresh.vAtk[w]);
+});

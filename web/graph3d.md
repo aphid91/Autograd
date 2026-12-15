@@ -717,33 +717,51 @@ warming grey to amber).
   - The 3D page stops drawing on `pagehide`: a frame submitted while the
     page tore down raised a WebGPU error as the navigation began.
 
-### Audio (practical; medium): after slice 2
+### Audio: done
 
-Most of it exists. The fast tick has the audio hook (`FastSim.audio`, a
-`ChunkTap`), which produces exactly what the synth consumes: per-run
-activity and per-group fire counts. The synth (`audio-dsp.js`, in its
-worklet) is pure and reusable as it stands. So the tick side and the sound
-side carry over, and the 3D-specific parts are two.
+[graph3d/audio3d.js](graph3d/audio3d.js), loaded only when **Audio > sound**
+is switched on. It is the editor's synth hearing the fast tick the 3D page
+runs, wired as the editor's sim worker wires it:
+- `startAudio()` makes the worklet and a Recorder.
+- The Recorder picks which runs sound and sends the synth its config.
+- A `ChunkTap` on `FastSim.audio` does the hearing, and its batches go to
+  the synth once a frame.
+- A board the fast tick cannot run keeps the Recorder on the Sim instead
+  (the editor's main-thread path).
 
-**Changing geometry.** A run's drone pitch comes from its length
-(min-length Hz x min length / L). A run that grows therefore *slides down
-in pitch*: doubling its length drops it an octave. That is a good thing:
-Parks' rewrites become audible as glides, with structure-rewriting heard
-as harmony moving. Mechanically, a rewrite must retune that run's voice
-rather than rebuild the recorder. That means a "length changed" message to
-the worklet, with the pitch slewed like the sizes so it glides rather than
-steps. A run that is created or removed allocates or frees a voice, as a
-rebuild does now. **Do it after slice 2**, because the graph-native tick
-replaces the board-derived run table the audio keys on.
+**The dials are the editor's, by its own rule**: the board's saved audio
+record, else the editor's last dials, else the defaults. The 3D panel sets
+only the volume, and its readout says whose dials are playing.
 
-**Spatial audio in 3D.** The editor weights each run and gate by its
-distance from a 2D box (`space.js`). In 3D the listener is the camera, and
-the distance is to each run's beads, which live on the GPU. A small
-reduce kernel can compute a gain per run (nearest bead to the camera, or
-distance to the view frustum), read back a few times a second
-(`nRuns` floats, asynchronously, never stalling a frame). The synth's
-existing per-run gains take it from there. Plain non-spatial audio needs
-none of this and could come first.
+**Changing geometry is heard, by retuning.** A run's drone pitch follows its
+length, so Parks' growth drops a run in pitch and a shrink raises it. A
+rewrite sends the synth a new message, **`retune`** (audio-dsp.js), for the
+runs it resized: the same voice takes the new length's pitch, gain and
+envelope, its phase running on. A new config instead releases every voice
+and re-attacks the whole drone at each window. Only a rewrite that moves a
+run into or out of the lengths that sound (`beltMinLen`..`beltCutoff`)
+changes the candidates, and that one reconfigures.
+
+- `tests/audio.test.mjs` pins the retune: the drone measured at the old
+  pitch, then at the new length's on the same voice, with gain and
+  envelope equal to a fresh voice's; a retune for another configuration
+  is dropped.
+- Checked in Chromium (`--autoplay-policy=no-user-gesture-required`; the
+  switch clicked through the panel). Playing `cpu.npz`: 697 candidate
+  runs, about 15 sounding, lag 59 ms against the 60 ms dial. With Shrink
+  on: 1,647 shrinks became 1,582 retunes and **no** reconfigure. The
+  difference is runs past the 64-tile cutoff, which have no voice.
+
+**Not yet:**
+- **Spatial audio.** The editor weights runs by distance from a 2D box. In
+  3D the listener is the camera and the runs' beads live on the GPU, so it
+  wants a small reduce kernel (a gain per run) read back a few times a
+  second.
+- **A glide on retune.** Today the pitch steps, which is phase-continuous
+  and click-free. A per-block glide in the synth's render loops would make
+  a large regrow sound like a slide.
+- **The editor's other audio controls** (presets, the sound selection, the
+  region) are not in the 3D panel.
 
 ## Later
 

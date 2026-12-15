@@ -29,6 +29,13 @@
 //   { type: "ticks", n, tick0, words, rate, bits: Uint32Array, f0, f1: Uint16Array }
 //       n ticks from tick0: per tick, `words` words of run-active bits, and
 //       how many gates of each group fired
+//   { type: "retune", gen, idx: Int32Array, lengths: Float64Array }
+//       candidates idx[q] now have lengths[q] (Graph3D's rewrites grow and
+//       shrink runs between windows): a sounding voice takes the new pitch,
+//       gain and envelope at once, its phase running on, so a growing run's
+//       drone steps down rather than re-attacking. The candidates
+//       themselves are unchanged -- a run entering or leaving the lengths
+//       that sound is a new config
 //   { type: "params", p }   the panel's dials
 //   { type: "stop" }        paused: drop the queue, release everything
 
@@ -223,6 +230,7 @@ export class GatesSynth {
   message(m) {
     if (m.type === "ticks") this.push(m);
     else if (m.type === "config") this.configure(m.lengths, m.groups, m.gen, m.truth);
+    else if (m.type === "retune") this.retune(m.idx, m.lengths, m.gen);
     else if (m.type === "space") this.setSpace(m);
     else if (m.type === "params") { Object.assign(this.p, m.p); this.applyParams(); }
     else if (m.type === "stop") this.stop();
@@ -391,6 +399,22 @@ export class GatesSynth {
     this.spaced = false;
     // Ticks already queued were recorded against the old candidates.
     this.queue = []; this.qi = 0; this.queued = 0;
+  }
+
+  // See "retune" above. A retune for another configuration is dropped, as
+  // a tick batch is.
+  retune(idx, lengths, gen = null) {
+    if (gen != null && this.gen != null && gen !== this.gen) return;
+    for (let q = 0; q < idx.length; q++) {
+      const i = idx[q];
+      if (!(i >= 0 && i < this.n) || !(lengths[q] > 0)) continue;
+      this.lens[i] = lengths[q];
+      const v = this.voiceOf[i];
+      if (v < 0) continue;
+      this.vInc[v] = this.pitch(i) / this.sr;
+      this.vGain[v] = this.lenGain(i);
+      this.envFor(v, i);
+    }
   }
 
   push(b) {
