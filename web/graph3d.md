@@ -387,14 +387,14 @@ modules:
 - **The boards on offer**: the bundled saves, the presentations' boards,
   the browser's own saves (the editor's autosaves included, newest first),
   or an `.npz` file.
-- **Controls**: play/pause and the tick rate; temperature, damping,
-  bending, port alignment, time scale, substeps, iterations and
-  relaxation; the four slewed sizes and the resize speed; Snake, Ports and
-  Collide; **Board layout** (back to the board's initial conditions),
-  **Scatter** and **Frame**.
-- **The readout** (board, counts, tick, ticks/s, tokens, GPU frames/s) sits
-  at the top left, under the bar. **Stats** hides it, and the choice is
-  remembered.
+- **Controls** are one Tweakpane (see "Tweakpane for the controls"):
+  play/pause and the tick rate; temperature, damping, bending, port
+  alignment, time scale, substeps, iterations and relaxation; the four
+  slewed sizes and the resize speed; snake tokens, ports and collisions;
+  **Board layout** (back to the board's initial conditions), **Scatter**
+  and **Frame**.
+- **The readout** (board, counts, tick, ticks/s, tokens, GPU frames/s,
+  rewrites) sits at the top left. View > readout hides it.
 
 - **Reached** from the editor's **Board > Open in 3D view**: the board as it
   stands is saved to the browser as `(3D view)` and a new tab opens on it.
@@ -589,25 +589,31 @@ Kahn-determinate.
 
 ## Feasibility of three requests, and where they go
 
-### Tweakpane for the controls (practical; small): do next, before slice 2
+### Tweakpane for the controls: done
 
-The editor's panel is the vendored Tweakpane 4.0.5, and `style.css`
-carries its theme (`--tp-*` variables), so the 3D page can match by
-loading both. Every control maps across:
-- the sliders become bindings with min, max and step;
-- the toggles become checkboxes;
-- the board picker becomes a list;
-- the actions become buttons;
-- Physics, Sizes and View become folders.
+Every control is in one Tweakpane, [graph3d/panel.js](graph3d/panel.js),
+with folders Board, Sim, View, Physics, Sizes and Rewriting. It binds the
+page's settings objects and reports actions through callbacks, so main.js
+stays the one writer, the editor's split. The page copies the editor's
+palette and `--tp-*` theme from `style.css` rather than loading all of it,
+since the rest lays out the editor's shell. Three things worth knowing:
 
-The one wrinkle is the decade-spanning sliders (temperature, damping, the
-sizes). Tweakpane has no log scale, so bind a proxy holding the slider
-position and show the real value through the binding's `format`.
+- **A log slider binds a proxy holding the slider *position*** and shows
+  the real value through `format`. Its text box would then read a typed
+  number as a position: type a temperature of 2 and the slider pins to its
+  end. A capture-phase listener on the binding rewrites the typed text into
+  its position before Tweakpane parses it, and remembers the real value, so
+  what was typed is what is set.
+- **The position step is snapped on every read**, so a log slider steps
+  1e-6 of its travel. At 0.001, a five-decade slider moves in 1.15%
+  steps, and a typed 500 ticks/s showed and applied as 498.
+- **Every setting persists** under `gates.graph3d.v1`: the solver, the size
+  targets and resize speed, the rewriting rules, the view switches, the
+  tick rate, and whether the pane is open. Only keys this build knows, of
+  the type it expects, are taken back.
 
-A slewed size binds to `target`, which already is the slider's meaning.
-It is a few hours' work, and best done before slice 2 adds its own
-controls (window length, hysteresis, the bead budget), so those are born in
-Tweakpane.
+Tests and scripts drive the page through `window.graph3d.ui` (play,
+scatter, the view and settings objects), never through the panel's DOM.
 
 ### Shared view settings with the editor (practical; small to medium): with or just after slice 2
 

@@ -11,6 +11,7 @@ import { buildGraph, scatterPositions, fillTokens, setLength } from "./graph.js"
 import { Rewriter, REWRITE_DEFAULTS, resizeRun } from "./rewrite.js";
 import { Physics, DEFAULTS } from "./physics.js";
 import { Renderer, orbit } from "./render.js";
+import { Panel } from "./panel.js";
 
 const $ = (id) => document.getElementById(id);
 const canvas = $("c");
@@ -19,7 +20,7 @@ const msg = (text) => { $("msg").textContent = text; $("msg").classList.toggle("
 const state = {
   T: null, device: null, context: null, format: null,
   sim: null, fast: null, graph: null, phys: null, ren: null,
-  playing: false, rate: 30, acc: 0,
+  playing: false, acc: 0,
   inflight: false, gpuDt: 0, gpuFrames: 0,
   cam: { target: [0, 0, 0], yaw: 0, pitch: 0, dist: 50 },
   heat: null, gateHeat: null,
@@ -29,38 +30,32 @@ const state = {
 // Debug and tests reach in through here.
 window.graph3d = state;
 
-// --- the controls ---------------------------------------------------------------------
-// Sliders map 0..1 onto a curve where a range spans decades.
-const logMap = (lo, hi) => ({ to: (s) => lo * (hi / lo) ** s, from: (v) => Math.log(v / lo) / Math.log(hi / lo) });
-const fmt2 = (v) => v.toFixed(2);
+// --- the settings, and the panel -------------------------------------------------------
+// Every setting lives in plain objects the panel binds (graph3d/panel.js)
+// and is kept across visits under one localStorage key, read here and
+// written on each change. Only known keys are taken back, so a stored key
+// this build lacks -- or a stale one -- is ignored rather than trusted.
+const SETTINGS_KEY = "gates.graph3d.v1";
+// Assigned below; a `let` so the functions before it may test it (optional
+// chaining does not get a `const` out of its temporal dead zone).
+let panel = null;
+const stored = (() => { try { return JSON.parse(localStorage.getItem(SETTINGS_KEY) || "null") || {}; } catch { return {}; } })();
+const pick = (defaults, from) => {
+  const out = { ...defaults };
+  for (const k of Object.keys(defaults)) if (from && typeof from[k] === typeof defaults[k] && (typeof from[k] !== "number" || Number.isFinite(from[k]))) out[k] = from[k];
+  return out;
+};
 
 // The sizes: a slider sets a TARGET, and each frame the live value moves
 // toward it by at most `slew` doublings a second, in log space (so growing
 // and shrinking take the same time, and no frame jumps). A size jumped in
 // one frame -- a gate doubled with its ports' noodles at rest length -- is
 // a huge constraint violation all at once, which is what explodes.
-const SIZES = {
-  gateScale: { ...logMap(0.25, 4), fmt: fmt2 },
-  restScale: { ...logMap(0.25, 4), fmt: fmt2 },
-  tokenR: { ...logMap(0.05, 2), fmt: fmt2 },
-  noodleR: { ...logMap(0.03, 1), fmt: fmt2 },
-};
-const target = { gateScale: 1, restScale: 1, tokenR: 0.3, noodleR: DEFAULTS.noodleR };
+const target = pick({ gateScale: 1, restScale: 1, tokenR: 0.3, noodleR: DEFAULTS.noodleR }, stored.target);
 const sizes = { ...target };
-let slew = 1;   // doublings per second
-for (const [key, m] of Object.entries(SIZES)) {
-  const el = $(key), out = el.parentElement.querySelector("output");
-  el.value = m.from(target[key]);
-  out.textContent = m.fmt(target[key]);
-  el.addEventListener("input", () => { target[key] = m.to(Number(el.value)); out.textContent = m.fmt(target[key]); });
-}
-{
-  const m = logMap(0.1, 8), el = $("slew"), out = el.parentElement.querySelector("output");
-  el.value = m.from(slew); out.textContent = fmt2(slew);
-  el.addEventListener("input", () => { slew = m.to(Number(el.value)); out.textContent = fmt2(slew); });
-}
+const slew = pick({ v: 1 }, stored.slew);   // doublings per second
 function slewSizes(dt) {
-  const f = 2 ** (slew * dt);
+  const f = 2 ** (slew.v * dt);
   for (const k of Object.keys(sizes)) {
     const c = sizes[k], t = target[k];
     sizes[k] = c < t ? Math.min(t, c * f) : Math.max(t, c / f);
@@ -70,84 +65,63 @@ function slewSizes(dt) {
 }
 state.sizes = sizes; state.target = target;
 
-const SLIDERS = {
-  temp: { key: "temperature", to: (s) => 20 * s ** 3, from: (v) => Math.cbrt(v / 20), fmt: (v) => v.toFixed(v < 1 ? 3 : 2) },
-  damp: { key: "damping", to: (s) => 0.1 * 300 ** s, from: (v) => Math.log(v / 0.1) / Math.log(300), fmt: (v) => v.toFixed(v < 1 ? 2 : 1) },
-  bend: { key: "bend", to: Number, from: Number, fmt: (v) => v.toFixed(2) },
-  align: { key: "align", to: Number, from: Number, fmt: (v) => v.toFixed(2) },
-  speed: { key: "speed", to: Number, from: Number, fmt: (v) => v.toFixed(2) },
-  substeps: { key: "substeps", to: Number, from: Number, fmt: String },
-  iters: { key: "iterations", to: Number, from: Number, fmt: String },
-  relax: { key: "relax", to: Number, from: Number, fmt: (v) => (v > 0 ? v.toFixed(2) : "avg") },
-};
 // The solver's settings, less the sizes: those come from slewSizes() alone,
-// or a physics slider (which copies all of these across) would snap them.
-const params = { ...DEFAULTS };
-for (const k of ["gateScale", "restScale", "noodleR"]) delete params[k];
+// or a physics change (which copies all of these across) would snap them.
+const solverDefaults = { ...DEFAULTS };
+for (const k of ["gateScale", "restScale", "noodleR"]) delete solverDefaults[k];
+const params = pick(solverDefaults, stored.params);
 // The rewriting rules' settings (slice 2), read by newRewriter().
-const rwOpts = { ...REWRITE_DEFAULTS };
-for (const [id, s] of Object.entries(SLIDERS)) {
-  const el = $(id), out = el.parentElement.querySelector("output");
-  el.value = s.from(params[s.key]);
-  out.textContent = s.fmt(params[s.key]);
-  el.addEventListener("input", () => {
-    params[s.key] = s.to(Number(el.value));
-    out.textContent = s.fmt(params[s.key]);
-    if (state.phys) Object.assign(state.phys.p, params);
-  });
+const rwOpts = pick(REWRITE_DEFAULTS, stored.rw);
+const view = pick({ stats: true, ports: true, snake: false }, stored.view);
+state.rate = pick({ rate: 30 }, stored).rate;
+
+function saveSettings() {
+  try {
+    localStorage.setItem(SETTINGS_KEY, JSON.stringify({
+      params, rw: pick(REWRITE_DEFAULTS, rwOpts), target, slew, view, rate: state.rate, expanded: panel?.expanded ?? true,
+    }));
+  } catch { /* private mode: not kept */ }
 }
-// Rewriting (slice 2): the rules' switches and dials. A change starts a
-// fresh Rewriter (its hysteresis counts restart), lengths as they stand.
-{
-  const tog = (id, key) => {
-    const el = $(id);
-    el.classList.toggle("on", !!rwOpts[key]);
-    el.onclick = () => { rwOpts[key] = !rwOpts[key]; el.classList.toggle("on", rwOpts[key]); if (state.graph) newRewriter(); };
-  };
-  tog("parks", "parks"); tog("shrink", "shrink");
-  const dial = (id, key, m, fmt) => {
-    const el = $(id), out = el.parentElement.querySelector("output");
-    el.value = m.from(rwOpts[key]); out.textContent = fmt(rwOpts[key]);
-    el.addEventListener("input", () => { rwOpts[key] = m.to(Number(el.value)); out.textContent = fmt(rwOpts[key]); if (state.graph) newRewriter(); });
-  };
-  const ilog = (lo, hi) => { const m = logMap(lo, hi); return { to: (x) => Math.round(m.to(x)), from: m.from }; };
-  dial("window", "windowTicks", ilog(100, 50000), String);
-  dial("shrinkAfter", "shrinkWindows", { to: Number, from: Number }, String);
-  dial("slackFrac", "slackFrac", { to: Number, from: Number }, fmt2);
+function applyView() {
+  $("stats").classList.toggle("hidden", !view.stats);
+  if (state.ren) { state.ren.showPorts = view.ports; state.ren.snakeMode = view.snake; }
 }
-$("ptitle").onclick = () => $("panel").classList.toggle("closed");
-const toggle = (id, fn) => { $(id).onclick = () => { const on = !$(id).classList.contains("on"); $(id).classList.toggle("on", on); fn(on); }; };
-toggle("collide", (on) => { params.collide = on; if (state.phys) state.phys.p.collide = on; });
-toggle("ports", (on) => { if (state.ren) state.ren.showPorts = on; });
-toggle("snake", (on) => { if (state.ren) state.ren.snakeMode = on; });
-// The readout at the top, and whether it shows, kept across visits.
-const STATS_KEY = "gates.graph3d.stats.v1";
-const showStats = (on) => { $("stats").classList.toggle("hidden", !on); $("statsBtn").classList.toggle("on", on); try { localStorage.setItem(STATS_KEY, on ? "1" : "0"); } catch { /* private mode */ } };
-showStats(localStorage.getItem(STATS_KEY) !== "0");
-$("statsBtn").onclick = () => showStats($("stats").classList.contains("hidden"));
-$("layout").onclick = () => state.phys?.layoutBoard();
-$("scatter").onclick = () => {
+function setPlaying(on) {
+  state.playing = on;
+  panel?.setPlaying(on);
+}
+function scatter() {
   if (!state.phys) return;
   const { beadXYZ, gateXYZ } = scatterPositions(state.graph);
   state.phys.setLayout(beadXYZ, gateXYZ);
-};
-$("frame").onclick = () => frameLive();
-$("play").onclick = () => setPlaying(!state.playing);
-$("rate").onchange = () => { state.rate = Math.max(0, Number($("rate").value) || 0); };
-$("reset").onclick = () => resetSim();
-$("open").onclick = () => $("file").click();
+}
+
+panel = new Panel($("pane-host"), { params, target, slew, rw: rwOpts, view, sim: state }, {
+  onBoard: (choice) => loadChoice(choice),
+  onOpen: () => $("file").click(),
+  onEditor: () => { location.href = "./"; },
+  onPlay: () => setPlaying(!state.playing),
+  onReset: () => resetSim(),
+  onLayout: () => state.phys?.layoutBoard(),
+  onScatter: () => scatter(),
+  onFrame: () => frameLive(),
+  onParams: () => { if (state.phys) Object.assign(state.phys.p, params); },
+  // A change starts a fresh Rewriter (its hysteresis counts restart), the
+  // lengths as they stand.
+  onRewrite: () => { if (state.graph) newRewriter(); },
+  onView: () => applyView(),
+  onSave: () => saveSettings(),
+}, { expanded: stored.expanded !== false });
+applyView();
+// Tests and scripts drive the page through these, not the panel's DOM.
+state.ui = { play: () => setPlaying(!state.playing), scatter, view, params, rw: rwOpts, panel, applyView };
+
 $("file").onchange = async () => {
   const f = $("file").files[0];
   if (f) await loadBytes(new Uint8Array(await f.arrayBuffer()), f.name);
 };
-$("board").onchange = () => loadChoice($("board").value);
-function setPlaying(on) {
-  state.playing = on;
-  $("play").textContent = on ? "Pause" : "Play";
-  $("play").classList.toggle("on", on);
-}
 addEventListener("keydown", (e) => {
-  if (e.target.tagName === "INPUT" || e.target.tagName === "SELECT") return;
+  if (e.target.closest?.(".tp-dfwv") || e.target.tagName === "INPUT") return;
   if (e.key === " ") { setPlaying(!state.playing); e.preventDefault(); }
   if (e.key === "f") frameLive();
 });
@@ -222,23 +196,19 @@ async function frameLive() {
 }
 
 // --- loading --------------------------------------------------------------------------
-async function populateBoards() {
-  const sel = $("board");
-  sel.innerHTML = "";
-  const group = (label, items) => {
-    if (!items.length) return;
-    const g = document.createElement("optgroup");
-    g.label = label;
-    for (const [value, text] of items) { const o = document.createElement("option"); o.value = value; o.textContent = text; g.appendChild(o); }
-    sel.appendChild(g);
-  };
+// The boards on offer, as the panel's list: [{ text, value }]. A list
+// blade has no groups, so where a board comes from is in its text.
+async function boardOptions() {
+  const out = [];
+  const group = (label, items) => { for (const [value, text] of items) out.push({ text: label ? `${text} · ${label}` : text, value }); };
   try {
     await openSaves();
-    group("Browser saves", listSaves().map(e => [`browser:${e.name}`, e.name]));
+    group("browser", listSaves().map(e => [`browser:${e.name}`, e.name]));
   } catch (e) { console.warn("graph3d: browser saves unavailable:", e); }
   const list = async (url) => { try { const r = await fetch(url); return r.ok ? await r.json() : []; } catch { return []; } };
-  group("Bundled", (await list("saves/index.json")).map(n => [`bundled:${n}`, n.replace(/\.npz$/, "")]));
-  group("Presentations", (await list("presentations/index.json")).map(n => [`pres:${n}`, `${n} (presentation)`]));
+  group("", (await list("saves/index.json")).map(n => [`bundled:${n}`, n.replace(/\.npz$/, "")]));
+  group("presentation", (await list("presentations/index.json")).map(n => [`pres:${n}`, n]));
+  return out;
 }
 
 async function loadChoice(choice) {
@@ -275,8 +245,7 @@ function rebuildView() {
   state.phys = new Physics(state.device, state.graph);
   Object.assign(state.phys.p, params);
   state.ren = new Renderer(state.device, state.context, state.format, state.phys);
-  state.ren.showPorts = $("ports").classList.contains("on");
-  state.ren.snakeMode = $("snake").classList.contains("on");
+  applyView();
   slewSizes(0);
   state.heat = new Float32Array(Math.max(4, state.graph.chains.length * 2));
   state.flash = new Float32Array(Math.max(1, state.graph.chains.length));
@@ -487,12 +456,12 @@ async function start() {
     state.context.configure({ device: state.device, format: state.format, alphaMode: "opaque" });
   }
   state.T = installWebTypes(await (await fetch("types.json")).json());
-  await populateBoards();
+  const options = await boardOptions();
   const want = new URLSearchParams(location.search).get("board");
-  const sel = $("board");
-  const opts = [...sel.options].map(o => o.value);
-  const pick = (want && opts.find(v => v.endsWith(`:${want}`) || v.endsWith(`:${want}.npz`))) || opts.find(v => v === "bundled:Default.npz") || opts[0];
-  if (pick) { sel.value = pick; await loadChoice(pick); }
+  const opts = options.map(o => o.value);
+  const choice = (want && opts.find(v => v.endsWith(`:${want}`) || v.endsWith(`:${want}.npz`))) || opts.find(v => v === "bundled:Default.npz") || opts[0];
+  panel.setBoards(options, choice);
+  if (choice) await loadChoice(choice);
   else msg("No boards to show. Open an .npz file.");
   requestAnimationFrame(loop);
 }

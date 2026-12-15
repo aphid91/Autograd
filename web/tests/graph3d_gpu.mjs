@@ -97,7 +97,7 @@ await page.evaluate(() => { window.graph3d.phys.p.bend = 0.15; });
 await shot(join(outDir, "graph3d_top.png"));
 
 // 2. Hot and playing.
-await page.evaluate(() => { const s = window.graph3d; s.phys.p.temperature = 1.5; s.rate = 240; document.getElementById("play").click(); });
+await page.evaluate(() => { const s = window.graph3d; s.phys.p.temperature = 1.5; s.rate = 240; s.ui.play(); });
 await frames(40);
 const hot = await readBack();
 const tok = await page.evaluate(() => ({ tokens: window.graph3d.ren.nTokens, tick: (window.graph3d.fast || window.graph3d.sim).tick, fps: window.graph3d.fps }));
@@ -121,7 +121,7 @@ await frames(2);
 await shot(join(outDir, "graph3d_close.png"));
 
 // 3. Scatter, then settle.
-await page.evaluate(() => { document.getElementById("scatter").click(); window.graph3d.phys.p.temperature = 0.05; });
+await page.evaluate(() => { window.graph3d.ui.scatter(); window.graph3d.phys.p.temperature = 0.05; });
 await frames(80);
 const sc = await readBack();
 console.log("scattered:", { finite: sc.finite, maxAbs: sc.maxAbs.toFixed(1), meanStretch: sc.meanStretch.toFixed(3) });
@@ -137,7 +137,7 @@ await page.evaluate(() => {
   const s = window.graph3d;
   s.phys.p.temperature = 0.3;
   Object.assign(s.target, { gateScale: 3, restScale: 2, tokenR: 0.8, noodleR: 0.45 });
-  document.getElementById("snake").click();
+  s.ui.view.snake = true; s.ui.applyView();
 });
 await frames(60);
 const big = await readBack();
