@@ -30,6 +30,7 @@
     --tp-label-foreground-color: var(--ink-dim);
     --tp-groove-foreground-color: var(--edge);
   }
+  #pane-host { display: flex; flex-direction: column; gap: 6px; }
   #stats { position: fixed; left: 8px; top: 8px; color: var(--ink-dim); font-variant-numeric: tabular-nums; white-space: pre; pointer-events: none; font-size: 12px; text-shadow: 0 0 3px #000; }
   #stats.hidden { display: none; }
   #msg { position: fixed; inset: 0; display: none; align-items: center; justify-content: center; text-align: center; padding: 24px; color: var(--ink); pointer-events: none; }
@@ -38,7 +39,7 @@
 </head>
 <body>
 <canvas id="c"></canvas>
-<div id="pane-host"></div>
+<div id="pane-host"><div id="own-pane"></div><div id="editor-pane"></div></div>
 <input id="file" type="file" accept=".npz" hidden>
 <input id="presetFile" type="file" accept=".json,application/json" hidden>
 <div id="stats"></div>

@@ -12,6 +12,7 @@ import { Rewriter, REWRITE_DEFAULTS, resizeRun } from "./rewrite.js";
 import { Physics, DEFAULTS } from "./physics.js";
 import { Renderer, orbit } from "./render.js";
 import { Panel } from "./panel.js";
+import { mountEditorPanel } from "./editorpanel.js";
 import { StatusColours, readEditorPrefs, EDITOR_PREFS_KEY } from "./status.js";
 import { tensions } from "./tension.js";
 import { presetNames, getPreset, putPreset, deletePreset, presetFile, parsePresetFile, recordOf, builtinNames, VIEW_KEYS } from "./presets.js";
@@ -85,14 +86,13 @@ const VIEW_DEFAULTS = { stats: true, ports: true, snake: false, editorColours: t
 const view = pick(VIEW_DEFAULTS, stored.view);
 // Sound (audio3d.js): the switch is not kept (a browser starts audio only
 // inside a gesture), the volume is; `info` is the panel's readout.
-const sound = { on: false, ...pick({ volume: 0.5 }, stored.sound), info: "off" };
+const sound = { on: false, info: "off" };
 state.rate = pick({ rate: 30 }, stored).rate;
 
 function saveSettings() {
   try {
     localStorage.setItem(SETTINGS_KEY, JSON.stringify({
       params, rw: pick(REWRITE_DEFAULTS, rwOpts), target, slew, view, rate: state.rate, expanded: panel?.expanded ?? true,
-      sound: { volume: sound.volume },
     }));
   } catch { /* private mode: not kept */ }
 }
@@ -114,7 +114,7 @@ function scatter() {
   state.phys.setLayout(beadXYZ, gateXYZ);
 }
 
-panel = new Panel($("pane-host"), { params, target, slew, rw: rwOpts, view, sim: state, sound }, {
+panel = new Panel($("own-pane"), { params, target, slew, rw: rwOpts, view, sim: state, sound }, {
   onBoard: (choice) => loadChoice(choice),
   onOpen: () => $("file").click(),
   // Back to the board this view was opened on: the editor reads #from3d
@@ -132,7 +132,6 @@ panel = new Panel($("pane-host"), { params, target, slew, rw: rwOpts, view, sim:
   onView: () => { applyView(); applyTruth(); },
   onSave: () => saveSettings(),
   onSound: (on) => setSound(on),
-  onVolume: () => state.audio?.setDials(soundDials()),
 }, { expanded: stored.expanded !== false });
 applyView();
 // The editor's view settings and colours (status.js), read at load and
@@ -155,11 +154,9 @@ addEventListener("storage", (e) => {
 // The editor's dials for this board (its own record, else the editor's last
 // ones, else the defaults), with the 3D panel's volume.
 let audioMod = null;
-function soundDials() {
-  const { dials, from } = audioMod.editorDials(state.sim?.board);
-  sound.from = from;
-  return { ...dials, master: sound.volume };
-}
+// The editor's own Audio dials, as its panel (below) shows them: the
+// board's record when one was loaded, else the editor's last.
+function soundDials() { return editorPanel.audio; }
 // Called inside the panel's change event -- a gesture -- so the context is
 // made before any await, or the browser keeps it suspended.
 function setSound(on) {
@@ -248,6 +245,14 @@ $("presetFile").onchange = async () => {
   } catch (e) { alert(`Could not import ${f.name}: ${e.message}`); }
 };
 refreshPresets();
+
+// The editor's own View and Audio folders (editorpanel.js), below this
+// pane: its settings and presets, shared with the editor.
+const editorPanel = mountEditorPanel($("editor-pane"), () => state.sim?.board, {
+  view: () => { editorPrefs = readEditorPrefs(); applyTruth(); },
+  audio: (dials) => { state.audio?.setDials(dials); applyTruth(); },
+});
+state.editorPanel = editorPanel;
 
 // Tests and scripts drive the page through these, not the panel's DOM.
 state.ui = { play: () => setPlaying(!state.playing), scatter, view, params, rw: rwOpts, panel, applyView, presets: presetCb,
@@ -369,6 +374,7 @@ async function loadBytes(bytes, name) {
   try { board = await Board.fromNpz(state.T, buf); } catch (e) { msg(`${name}: ${e.message || e}`); return; }
   state.sim = new Sim(state.T, board);
   compileFast();
+  editorPanel.boardLoaded(board);   // the board's audio record over the dials, as the editor does
   if (state.audio) { state.audio.setDials(soundDials()); state.audio.attach(state.sim, state.fast, Math.max(1, state.rate)); }
   rebuildView();
   state.name = name;
@@ -591,7 +597,8 @@ function loop(now) {
     state.audio.frame(Math.max(1, state.rate), state.playing);
     const st = state.audio.stats;
     const m = state.audio.meter;
-    sound.info = `${sound.from} dials · ${state.audio.rec.cands.length} runs${m ? ` · ${m.active} sounding · peak ${m.peak.toFixed(2)}` : ""}\nretuned ${st.retunes}${st.reconfigs ? ` · reconfigured ${st.reconfigs}` : ""}`;
+    sound.info = `${state.audio.rec.cands.length} runs${m ? ` · ${m.active} sounding · peak ${m.peak.toFixed(2)}` : ""}\nretuned ${st.retunes}${st.reconfigs ? ` · reconfigured ${st.reconfigs}` : ""}`;
+    if (now - (state.meterAt || 0) > 250) { state.meterAt = now; editorPanel.setMeter(m ? `voices ${m.voices}/${m.limit} · sounding ${m.active}\npeak ${m.peak.toFixed(2)} · lag ${Math.round(m.lagMs)} ms\n${sound.info}` : sound.info); }
   }
   readTension(now);
   if (state.flash) { const k = Math.exp(-1.2 * dt); for (let i = 0; i < state.flash.length; i++) state.flash[i] *= k; }

@@ -129,9 +129,20 @@ export class Audio3D {
   }
 
   // New dials (the volume): to the synth, and the Recorder's own settings.
+  // A dial that changes WHICH runs sound -- the lengths, muting the belts,
+  // truthiness -- reconfigures: the Recorder marks only its own Sim path
+  // for that (setParams()), and a tap must be rebuilt on the new config.
   setDials(dials) {
+    const was = this.dials;
     this.dials = dials;
     this.engine.setParams({ ...dials });
+    const key = (d) => `${d.beltMinLen}|${d.beltCutoff}|${d.truthAudio}|${d.beltGain > 0}|${d.beltGainF > 0}`;
+    if (this.tap && this.sim && key(was) !== key(dials)) {
+      this.tap.flush(); this.send(this.tap.take()); this.tap = null;
+      this.rec.configure(this.sim);
+      this.stats.reconfigs++;
+      this.setFast(this.fast);
+    }
   }
 
   async close() {

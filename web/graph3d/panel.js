@@ -112,10 +112,10 @@ export class Panel {
     sim.addButton({ title: "Scatter" }).on("click", () => cb.onScatter());
 
     // --- sound (audio3d.js): the editor's synth, hearing this tick ----------------------
-    const au = pane.addFolder({ title: "Audio", expanded: false });
+    // The dials are the editor's own Audio folder, below (editorpanel.js).
+    const au = pane.addFolder({ title: "Sound", expanded: false });
     au.addBinding(s.sound, "on", { label: "sound" }).on("change", (ev) => cb.onSound(ev.value));
-    slider(au, s.sound, "volume", "volume", lin, { step: 0.01, on: () => cb.onVolume() });
-    // Where the dials came from, how many runs sound, how many retunes.
+    // How many runs sound, how many retunes.
     au.addBinding(s.sound, "info", { label: "", readonly: true, multiline: true, rows: 2 });
 
     // --- view ------------------------------------------------------------------------

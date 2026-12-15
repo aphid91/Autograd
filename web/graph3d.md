@@ -759,6 +759,42 @@ warming grey to amber).
   reference imported status.js's own `heatLevel()`; it now has its own
   copy.
 
+### The editor's panel in the 3D view
+
+The 3D page now carries **the editor's own View and Audio folders**,
+presets included, below its own pane
+([graph3d/editorpanel.js](graph3d/editorpanel.js)). This is not a copy: it
+mounts the editor's `Panel` (panel.js) itself, with every top-level folder
+but View and Audio hidden. So it reads and writes the editor's preferences
+exactly as the editor does. A change made in 3D is the editor's setting,
+and the editor shows it on its next load (or at once in an open editor
+tab, through the storage event).
+
+- **What main.js does for the editor, editorpanel.js does here.**
+  - The audio and view presets' actions (save, load, delete, export,
+    import), over audiopresets.js and viewpresets.js.
+  - A view preset's layer settings applied to the board in the 3D view.
+  - A loaded board's own audio record applied over the dials, as the
+    editor's `loadAudioSettings()` does.
+- **The sound plays the editor's dials as that panel shows them.** The 3D
+  pane's own "Sound" folder is now just the switch and a readout; its
+  volume slider is gone, since the editor's Audio folder has the volume
+  and every other dial. The editor's meter shows the 3D view's sound.
+- **A dial that changes which runs sound** (the lengths, muting the belts,
+  truthiness) reconfigures the fast tick's tap (`Audio3D.setDials()`). The
+  editor's Recorder only flags that for its own Sim path.
+- **Callbacks the panel calls without checking** (`onTune`, `onScale`,
+  `onBake`, `onAudioSelection`, `onAudioRegion`) are about the editor's
+  own screen and board, and do nothing here.
+- **Known side effect:** opening or closing that pane stores the *editor's*
+  pane-open state, since it is the editor's pane.
+- **Checked in Chromium**, through the panel's own DOM:
+  - unticking "gate status colours" reached both the 3D colours and the
+    editor's storage;
+  - the built-in "Pale" view preset loaded (its grey running colour);
+  - the editor's volume at 0.2 reached the playing synth, with the meter
+    showing the 3D view's voices.
+
 ### The light, and the tab
 
 - **View > light angle and light height** turn the light: a bearing round
