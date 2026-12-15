@@ -615,6 +615,36 @@ since the rest lays out the editor's shell. Three things worth knowing:
 Tests and scripts drive the page through `window.graph3d.ui` (play,
 scatter, the view and settings objects), never through the panel's DOM.
 
+### Presets: done
+
+[graph3d/presets.js](graph3d/presets.js) (pure;
+`tests/graph3d_presets.test.mjs`), the editor's audio presets' pattern. The
+panel's **Presets** folder has a name, Save, the saved list, Load, Export
+.json, Delete and Import .json.
+
+- **What a preset holds**: the solver, the size targets and resize speed,
+  the rewriting rules, the look (light, ports, snake tokens, editor
+  colours) and the tick rate. It leaves out the readout switch and the
+  board, which are about the screen and the factory.
+- **Loading sets the whole record**: a key the preset lacks goes back to
+  its default, so a preset always means the same thing. Cleaned like the
+  settings: known keys, of the right type, finite.
+- **Built-ins**, listed first and fixed (Delete disabled, their names
+  refused for saving, an imported file of that name renamed):
+  - Default
+  - Calm
+  - Hot spaghetti
+  - Stiff noodles
+  - Big gates
+  - Snakes
+  - Tighten (shrink)
+- **Files** are tagged `gates-3d-preset`, so an audio preset or any other
+  JSON is refused rather than read as defaults.
+- **A trap it found**: showing a loaded value made each slider's change
+  handler write back its *snapped* position (2.5 came back as 2.4999998,
+  and a preset saved after that kept the drift). `Panel.refresh()` now
+  marks itself, and the handlers ignore changes it causes.
+
 ### Shared view settings with the editor: done
 
 [graph3d/status.js](graph3d/status.js) (pure; `tests/graph3d_status.test.mjs`)

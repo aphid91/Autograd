@@ -47,6 +47,10 @@ export class Panel {
       // the slider's step, which would turn a typed 500 ticks/s into 498.
       let typed = null;
       b.on("change", (ev) => {
+        // A refresh() showing a value set from outside (a preset, a load)
+        // fires this too; writing back would put the slider's snapped
+        // position in place of the exact value (2.5 came back 2.4999998).
+        if (this.refreshing) return;
         const wasTyped = typed !== null;
         const v = typed ?? m.to(ev.value);
         typed = null;
@@ -81,6 +85,22 @@ export class Panel {
     this.boardList = null;
     board.addButton({ title: "Open .npz…" }).on("click", () => cb.onOpen());
     board.addButton({ title: "Back to the editor" }).on("click", () => cb.onEditor());
+
+    // --- presets (presets.js): every setting below under a name -----------------------
+    // As the editor's audio and view presets: the panel only requests;
+    // picking a saved one does nothing until Load.
+    const pre = this.presetFolder = pane.addFolder({ title: "Presets", expanded: false });
+    this.preset = { name: "", saved: "" };
+    pre.addBinding(this.preset, "name", { label: "name" });
+    this.presetSaveBtn = pre.addButton({ title: "Save current as preset" });
+    this.presetSaveBtn.on("click", () => cb.onSavePreset(this.preset.name.trim()));
+    this.presetBinding = null;
+    this.presetActions = [
+      pre.addButton({ title: "Load preset" }).on("click", () => this.preset.saved && cb.onLoadPreset(this.preset.saved)),
+      pre.addButton({ title: "Export preset .json" }).on("click", () => this.preset.saved && cb.onExportPreset(this.preset.saved)),
+      pre.addButton({ title: "Delete preset" }).on("click", () => this.preset.saved && cb.onDeletePreset(this.preset.saved)),
+    ];
+    pre.addButton({ title: "Import preset .json…" }).on("click", () => cb.onImportPreset());
 
     // --- sim -------------------------------------------------------------------------
     const sim = pane.addFolder({ title: "Sim", expanded: true });
@@ -151,8 +171,27 @@ export class Panel {
 
   setPlaying(on) { this.playBtn.title = on ? "Pause" : "Play"; }
 
+  // The presets on offer, built-ins (`fixed`: Delete disabled) first;
+  // `selected` is kept while it is still there.
+  setPresets(names, selected = this.preset.saved, fixed = []) {
+    this.presetBinding?.dispose();
+    this.preset.saved = names.includes(selected) ? selected : (names[0] ?? "");
+    const options = names.length ? Object.fromEntries(names.map(n => [n, n])) : { "(none yet)": "" };
+    const at = this.presetFolder.children.indexOf(this.presetSaveBtn) + 1;
+    this.presetBinding = this.presetFolder.addBinding(this.preset, "saved", { label: "saved", options, index: at });
+    const sync = () => {
+      for (const b of this.presetActions) b.disabled = !names.length;
+      this.presetActions[2].disabled ||= fixed.includes(this.preset.saved);
+    };
+    this.presetBinding.on("change", sync);
+    sync();
+  }
+
   // After the settings were changed from outside (a load from storage).
-  refresh() { for (const r of this.refreshers) r(); this.pane.refresh(); }
+  refresh() {
+    this.refreshing = true;
+    try { for (const r of this.refreshers) r(); this.pane.refresh(); } finally { this.refreshing = false; }
+  }
 
   get expanded() { return this.pane.expanded; }
 }

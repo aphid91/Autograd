@@ -13,6 +13,7 @@ import { Physics, DEFAULTS } from "./physics.js";
 import { Renderer, orbit } from "./render.js";
 import { Panel } from "./panel.js";
 import { StatusColours, readEditorPrefs, EDITOR_PREFS_KEY } from "./status.js";
+import { presetNames, getPreset, putPreset, deletePreset, presetFile, parsePresetFile, recordOf, builtinNames, VIEW_KEYS } from "./presets.js";
 
 const $ = (id) => document.getElementById(id);
 const canvas = $("c");
@@ -52,7 +53,8 @@ const pick = (defaults, from) => {
 // and shrinking take the same time, and no frame jumps). A size jumped in
 // one frame -- a gate doubled with its ports' noodles at rest length -- is
 // a huge constraint violation all at once, which is what explodes.
-const target = pick({ gateScale: 1, restScale: 1, tokenR: 0.3, noodleR: DEFAULTS.noodleR }, stored.target);
+const TARGET_DEFAULTS = { gateScale: 1, restScale: 1, tokenR: 0.3, noodleR: DEFAULTS.noodleR };
+const target = pick(TARGET_DEFAULTS, stored.target);
 const sizes = { ...target };
 const slew = pick({ v: 1 }, stored.slew);   // doublings per second
 function slewSizes(dt) {
@@ -74,7 +76,8 @@ const params = pick(solverDefaults, stored.params);
 // The rewriting rules' settings (slice 2), read by newRewriter().
 const rwOpts = pick(REWRITE_DEFAULTS, stored.rw);
 // The light's defaults are the old fixed direction, (0.35, 0.55, 0.75).
-const view = pick({ stats: true, ports: true, snake: false, editorColours: true, lightAz: 25, lightEl: 34 }, stored.view);
+const VIEW_DEFAULTS = { stats: true, ports: true, snake: false, editorColours: true, lightAz: 25, lightEl: 34 };
+const view = pick(VIEW_DEFAULTS, stored.view);
 state.rate = pick({ rate: 30 }, stored).rate;
 
 function saveSettings() {
@@ -136,8 +139,70 @@ addEventListener("storage", (e) => {
   editorPrefs = readEditorPrefs();
   applyTruth();
 });
+// --- presets (presets.js) --------------------------------------------------------------
+// Everything a preset holds, at its defaults: what a key a preset lacks goes
+// back to.
+const PRESET_DEFAULTS = {
+  params: solverDefaults, target: TARGET_DEFAULTS, slew: { v: 1 }, rw: REWRITE_DEFAULTS,
+  view: Object.fromEntries(VIEW_KEYS.map(k => [k, VIEW_DEFAULTS[k]])), rate: 30,
+};
+const presetStore = () => { try { return localStorage; } catch { return null; } };
+function refreshPresets(selected) {
+  const st = presetStore();
+  panel.setPresets(st ? presetNames(st, PRESET_DEFAULTS) : builtinNames(), selected, builtinNames());
+}
+// Loading sets the whole record, then everything that reads it is told.
+function applyPreset(r) {
+  Object.assign(params, r.params); Object.assign(target, r.target); Object.assign(slew, r.slew);
+  Object.assign(rwOpts, r.rw); Object.assign(view, r.view);
+  state.rate = r.rate;
+  if (state.phys) Object.assign(state.phys.p, params);
+  if (state.graph) newRewriter();
+  applyView(); applyTruth();
+  panel.refresh();
+  saveSettings();
+}
+const liveRecord = () => recordOf({ params, target, slew, rw: rwOpts, view, rate: state.rate });
+const presetCb = {
+  onSavePreset: (name) => {
+    try {
+      const st = presetStore();
+      if (!st) throw new Error("this browser keeps nothing");
+      if (presetNames(st, PRESET_DEFAULTS).includes(name) && !confirm(`Replace the preset "${name}"?`)) return;
+      refreshPresets(putPreset(st, name, liveRecord(), PRESET_DEFAULTS));
+    } catch (e) { alert(`Could not save the preset: ${e.message}`); }
+  },
+  onLoadPreset: (name) => { const r = getPreset(presetStore(), name, PRESET_DEFAULTS); if (r) applyPreset(r); },
+  onExportPreset: (name) => {
+    const r = getPreset(presetStore(), name, PRESET_DEFAULTS);
+    if (!r) return;
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([presetFile(name, r)], { type: "application/json" }));
+    a.download = `${name.replace(/[^\w .-]+/g, "_")}.3d.json`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  },
+  onDeletePreset: (name) => {
+    if (!confirm(`Delete the preset "${name}"?`)) return;
+    deletePreset(presetStore(), name, PRESET_DEFAULTS);
+    refreshPresets();
+  },
+  onImportPreset: () => $("presetFile").click(),
+};
+for (const [k, fn] of Object.entries(presetCb)) panel.cb[k] = fn;
+$("presetFile").onchange = async () => {
+  const f = $("presetFile").files[0];
+  $("presetFile").value = "";
+  if (!f) return;
+  try {
+    const { name, record } = parsePresetFile(await f.text(), PRESET_DEFAULTS, f.name.replace(/(\.3d)?\.json$/i, ""));
+    refreshPresets(putPreset(presetStore(), name, record, PRESET_DEFAULTS));
+  } catch (e) { alert(`Could not import ${f.name}: ${e.message}`); }
+};
+refreshPresets();
+
 // Tests and scripts drive the page through these, not the panel's DOM.
-state.ui = { play: () => setPlaying(!state.playing), scatter, view, params, rw: rwOpts, panel, applyView,
+state.ui = { play: () => setPlaying(!state.playing), scatter, view, params, rw: rwOpts, panel, applyView, presets: presetCb,
   editorPrefs: () => editorPrefs, setEditorPrefs: (p) => { editorPrefs = p; applyTruth(); } };
 
 $("file").onchange = async () => {
