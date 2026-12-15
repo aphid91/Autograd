@@ -12,7 +12,7 @@ import { Board } from "../board.js";
 import { Sim } from "../sim.js";
 import { FastSim } from "../fastsim.js";
 import { installWebTypes } from "../webtypes.js";
-import { buildGraph, scatterPositions, fillTokens, NONE, portRef, refPort, PORT_REST, DIRECT_REST } from "../graph3d/graph.js";
+import { buildGraph, scatterPositions, fillTokens, setLength, NONE, portRef, refPort, PORT_REST, DIRECT_REST } from "../graph3d/graph.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const T = installWebTypes(JSON.parse(readFileSync(join(here, "..", "types.json"), "utf8")));
@@ -46,7 +46,9 @@ for (const path of SAVES) {
     // One chain per run, of the run's length, then one per direct edge.
     const runs = g.chains.filter(c => !c.direct);
     assert.equal(runs.length, sim.order.length);
-    assert.equal(g.nBeads, sim.order.reduce((n, s) => n + s.length, 0));
+    assert.equal(g.beadLive.reduce((n, v) => n + v, 0), sim.order.reduce((n, s) => n + s.length, 0), "live beads: one per tile");
+    // Reserved slots: a run between two gates may double (at least RESERVE_MIN more).
+    for (const c of g.chains) if (!c.direct) assert.equal(c.cap, c.rewritable ? c.L + Math.max(8, c.L) : c.L);
     sim.order.forEach((seg, i) => {
       const c = g.chains[g.runChain[i]];
       assert.equal(c.L, seg.length);
@@ -145,4 +147,26 @@ test("scatter keeps every chain's beads between its ports", async () => {
   assert.equal(gateXYZ.length, g.gates.length * 3);
   assert.ok(beadXYZ.every(Number.isFinite) && gateXYZ.every(Number.isFinite));
   assert.ok(portRef(0) === -2 && refPort(-2) === 0);
+});
+
+test("setLength: a grown chain's beads, springs and port links follow, and shrinking back restores them", async () => {
+  const sim = await load(SAVES[0]);
+  const g = buildGraph(sim);
+  const snap = () => JSON.stringify({ s: g.springs, p: Array.from(g.beadPrev), n: Array.from(g.beadNext), l: Array.from(g.beadLive), links: g.ports.map(p => p.link) });
+  const before = snap();
+  const ci = g.chains.findIndex(c => c.rewritable && c.L >= 2);
+  const c = g.chains[ci], L = c.L, springs = g.springs.length;
+  const born = setLength(g, ci, L + 3);
+  assert.deepEqual(born, [c.beadStart + L, c.beadStart + L + 1, c.beadStart + L + 2]);
+  assert.equal(g.springs.length, springs + 3);
+  assert.equal(g.ports[c.dst].link, c.beadStart + L + 2, "the destination port now holds the new last bead");
+  assert.equal(g.beadNext[c.beadStart + L + 2], portRef(c.dst));
+  assert.equal(g.beadPrev[c.beadStart + L], c.beadStart + L - 1);
+  assert.equal(g.beadLive[c.beadStart + L + 2], 1);
+  assert.equal(setLength(g, ci, c.cap + 1), null, "past the reservation is refused");
+  assert.deepEqual(setLength(g, ci, L), [], "shrinking brings no bead to life");
+  assert.equal(g.beadLive[c.beadStart + L], 0, "a retired slot is dead");
+  assert.equal(snap(), before, "back exactly where it started");
+  const fixed = g.chains.findIndex(c => !c.rewritable && !c.direct);
+  if (fixed >= 0) assert.equal(setLength(g, fixed, g.chains[fixed].L + 1), null, "a dangling run or ring is not rewritten");
 });

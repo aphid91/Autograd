@@ -162,6 +162,45 @@ await page.evaluate(async () => {
 await frames(2);
 await shot(join(outDir, "graph3d_snake.png"));
 
+// 5. Rewriting (slice 2), back at ordinary sizes. Shrink on, a short
+// window: slack runs shrink, the GPU retires their last beads, and the
+// physics stays sound.
+await page.evaluate(() => {
+  const s = window.graph3d;
+  Object.assign(s.target, { gateScale: 1, restScale: 1, tokenR: 0.3, noodleR: 0.2 });
+  Object.assign(s.rwOpts, { shrink: true, windowTicks: 300, shrinkWindows: 2 });
+  s.newRewriter();
+  s.rate = 3000;
+});
+await frames(60);
+const rw = await page.evaluate(() => { const s = window.graph3d; return { ...s.rwLog, live: s.graph.beadLive.reduce((n, v) => n + v, 0), windows: s.rw.stats.windows }; });
+const shrunk = await readBack();
+console.log("rewriting:", { ...rw, finite: shrunk.finite, meanStretch: shrunk.meanStretch.toFixed(3) });
+if (!(rw.shrunk > 0)) await fail(`no run shrank over ${rw.windows} windows`);
+if (!shrunk.finite) await fail("rewriting: a non-finite position");
+if (shrunk.meanStretch > 0.5) await fail(`rewriting: chains do not hold their length (${shrunk.meanStretch})`);
+// A forced grow: born beads must land between the old last bead and the
+// destination port (the spawn kernel), not at the origin or on each other.
+const grow = await page.evaluate(async () => {
+  const s = window.graph3d, g = s.graph;
+  const ci = g.chains.findIndex(c => c.rewritable && c.cap - c.L >= 3 && c.L >= 2);
+  const c = g.chains[ci], last = c.beadStart + c.L - 1;
+  const r0 = await s.phys.read();
+  const before = [r0.beads[last * 4], r0.beads[last * 4 + 1], r0.beads[last * 4 + 2]];
+  s.applyRewrites([{ run: c.run, L: c.L + 3, why: "test" }]);
+  return { ci, last, before, L: c.L };
+});
+await frames(1);
+const placed = await page.evaluate(async ({ ci, last, before }) => {
+  const s = window.graph3d, r = await s.phys.read(), c = s.graph.chains[ci];
+  const out = [];
+  for (let b = last + 1; b < c.beadStart + c.L; b++) out.push(Math.hypot(r.beads[b * 4] - before[0], r.beads[b * 4 + 1] - before[1], r.beads[b * 4 + 2] - before[2]));
+  return out;
+}, grow);
+console.log("forced grow:", { chainL: grow.L, born: placed.map(d => d.toFixed(2)) });
+if (placed.length !== 3) await fail(`expected 3 born beads, got ${placed.length}`);
+if (!placed.every(d => Number.isFinite(d) && d < 4)) await fail(`born beads not near the chain's end: ${placed}`);
+
 const bad = errors.filter(e => !/GPU stall due to ReadPixels|powerPreference|Unrecognized feature/.test(e));
 if (bad.length) await fail(`browser errors:\n${bad.join("\n")}`);
 console.log("ok");

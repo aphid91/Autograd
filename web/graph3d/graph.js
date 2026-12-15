@@ -19,6 +19,12 @@ export const PORT_REST = 0.5;      // port anchor to its bead (a half cell)
 export const DIRECT_REST = 0;      // port to port, a direct hand-off: the faces stay docked
 export const BURIED_Z = -1;
 
+// Bead slots a rewritable chain reserves past its length (slice 2): it can
+// grow into them with nothing moving -- a grown bead is appended before the
+// destination port, a shrunk one retired from there. At least RESERVE_MIN,
+// or the chain's own length if more (so a chain can double).
+export const RESERVE_MIN = 8;
+
 // A spring end: a bead index (>= 0), a port (<= -2, port p is -2 - p), or
 // nothing (-1).
 export const NONE = -1;
@@ -70,6 +76,7 @@ export function buildGraph(sim) {
     const ci = chains.length;
     runChain[i] = ci;
     const L = seg.length, start = beadXYZ.length / 3;
+    const lastXYZ = () => beadXYZ.slice(beadXYZ.length - 3);
     // Bead k at closed-form position k: a cell's position is its offset; a
     // buried tile lies between the two ends it joins, below the board.
     const cellAtOff = new Map();
@@ -106,15 +113,16 @@ export function buildGraph(sim) {
       const [fx, fy] = seg.cells[0];
       ring = !!nxt && nxt[0][0] === fx && nxt[0][1] === fy;
     }
-    const chain = { run: i, sid: seg.sid, L, beadStart: start, src, dst, ring, direct: false };
-    chains.push(chain);
-    if (src !== NONE) ports[src].link = L > 0 ? start : NONE;
-    if (dst !== NONE) ports[dst].link = L > 0 ? start + L - 1 : NONE;
-    // Springs, in order along the chain.
-    if (src !== NONE) springs.push([portRef(src), start, ci]);
-    for (let k = 0; k + 1 < L; k++) springs.push([start + k, start + k + 1, ci]);
-    if (dst !== NONE) springs.push([start + L - 1, portRef(dst), ci]);
-    if (ring && L > 2) springs.push([start + L - 1, start, ci]);
+    // Only a run between two gates is rewritten: a dangling run is a sink
+    // or a source, and a ring has no ports to grow toward.
+    const rewritable = src !== NONE && dst !== NONE && !ring && L > 0;
+    const cap = rewritable ? L + Math.max(RESERVE_MIN, L) : L;
+    // Reserved slots start just past the last bead, a hair apart so that a
+    // revived one never sits exactly on another (a zero-length spring has
+    // no direction and is skipped). The GPU places a revived bead properly.
+    const tip = L > 0 ? lastXYZ() : [0, 0, 0];
+    for (let k = L; k < cap; k++) { beadXYZ.push(tip[0], tip[1], tip[2] + 0.02 * (k - L + 1)); beadChain.push(ci); beadIdx.push(k); }
+    chains.push({ run: i, sid: seg.sid, L, L0: L, cap, beadStart: start, src, dst, ring, direct: false, rewritable });
   });
 
   // --- direct hand-offs: a chain of no beads ----------------------------------------
@@ -137,11 +145,8 @@ export function buildGraph(sim) {
       break;
     }
     if (pa === NONE) continue;
-    const ci = chains.length;
-    chains.push({ run: -1, sid: 0, L: 0, beadStart: beadXYZ.length / 3, src: pa, dst: pb, ring: false, direct: true });
-    ports[pa].link = portRef(pb); ports[pb].link = portRef(pa);
+    chains.push({ run: -1, sid: 0, L: 0, L0: 0, cap: 0, beadStart: beadXYZ.length / 3, src: pa, dst: pb, ring: false, direct: true, rewritable: false });
     ports[pa].rest = ports[pb].rest = DIRECT_REST;
-    springs.push([portRef(pa), portRef(pb), ci]);
   }
 
   // --- centre everything on the board's middle ---------------------------------------
@@ -154,39 +159,81 @@ export function buildGraph(sim) {
   for (let i = 0; i < beadXYZ.length; i += 3) { beadXYZ[i] -= mx; beadXYZ[i + 1] -= my; }
 
   const nBeads = beadXYZ.length / 3;
-  // Each bead's two neighbours along its chain, as spring-end refs.
-  const beadPrev = new Int32Array(nBeads).fill(NONE), beadNext = new Int32Array(nBeads).fill(NONE);
-  for (const c of chains) {
-    if (c.direct) continue;
-    const s = c.beadStart, L = c.L;
-    for (let k = 0; k < L; k++) {
-      beadPrev[s + k] = k > 0 ? s + k - 1 : c.src !== NONE ? portRef(c.src) : c.ring && L > 2 ? s + L - 1 : NONE;
-      beadNext[s + k] = k < L - 1 ? s + k + 1 : c.dst !== NONE ? portRef(c.dst) : c.ring && L > 2 ? s : NONE;
-    }
-  }
+  const graph = {
+    gates, ports, chains, springs, runChain,
+    nBeads,
+    beadXYZ: Float32Array.from(beadXYZ),
+    beadChain: Int32Array.from(beadChain), beadIdx: Int32Array.from(beadIdx),
+    beadPrev: new Int32Array(nBeads), beadNext: new Int32Array(nBeads), beadLive: new Uint8Array(nBeads),
+    extent: [x1 - x0, y1 - y0],
+    itemCap: chains.reduce((n, c) => n + (c.direct ? 0 : c.cap + 2), 0),
+    springCap: chains.reduce((n, c) => n + (c.direct ? 1 : c.cap + 1), 0),
+    revision: 0,
+  };
+  relink(graph);
+  const { beadPrev, beadNext } = graph;
   // Each bead's rest length to its previous and next neighbour. One tile,
   // except a spring touching a buried tile: its starting length, so a tunnel
   // keeps its dip rather than pulling its chain taut -- a straight span of
   // k+1 tiles cannot dip below the board at unit spacing. Port ends rest
   // at the port's own length (the stat table); these are bead-to-bead.
+  // Reserved slots rest at one tile; only a live tunnel spring differs.
   const beadRest = new Float32Array(nBeads * 2).fill(BEAD_REST);
   const at = (i) => [beadXYZ[i * 3], beadXYZ[i * 3 + 1], beadXYZ[i * 3 + 2]];
   for (let i = 0; i < nBeads; i++) {
+    if (!graph.beadLive[i]) continue;
     for (const [slot, j] of [[0, beadPrev[i]], [1, beadNext[i]]]) {
       if (j < 0 || (beadXYZ[i * 3 + 2] === 0 && beadXYZ[j * 3 + 2] === 0)) continue;
       const a = at(i), b = at(j);
       beadRest[i * 2 + slot] = Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
     }
   }
-  return {
-    gates, ports, chains, springs, runChain, beadRest,
-    nBeads,
-    beadXYZ: Float32Array.from(beadXYZ),
-    beadChain: Int32Array.from(beadChain), beadIdx: Int32Array.from(beadIdx),
-    beadPrev, beadNext,
-    extent: [x1 - x0, y1 - y0],
-    itemCap: chains.reduce((n, c) => n + (c.direct ? 0 : c.L + 2), 0),
-  };
+  graph.beadRest = beadRest;
+  return graph;
+}
+
+// Everything that follows from the chains' current lengths: each live
+// bead's neighbours, which slots are live, the springs, and the port links.
+// Called by buildGraph() and after every rewrite (setLength()).
+export function relink(graph) {
+  const { chains, ports, beadPrev, beadNext, beadLive } = graph;
+  beadPrev.fill(NONE); beadNext.fill(NONE); beadLive.fill(0);
+  const springs = [];
+  chains.forEach((c, ci) => {
+    if (c.direct) {
+      ports[c.src].link = portRef(c.dst); ports[c.dst].link = portRef(c.src);
+      springs.push([portRef(c.src), portRef(c.dst), ci]);
+      return;
+    }
+    const s = c.beadStart, L = c.L;
+    for (let k = 0; k < L; k++) {
+      beadLive[s + k] = 1;
+      beadPrev[s + k] = k > 0 ? s + k - 1 : c.src !== NONE ? portRef(c.src) : c.ring && L > 2 ? s + L - 1 : NONE;
+      beadNext[s + k] = k < L - 1 ? s + k + 1 : c.dst !== NONE ? portRef(c.dst) : c.ring && L > 2 ? s : NONE;
+    }
+    if (c.src !== NONE) ports[c.src].link = L > 0 ? s : NONE;
+    if (c.dst !== NONE) ports[c.dst].link = L > 0 ? s + L - 1 : NONE;
+    // Springs, in order along the chain.
+    if (c.src !== NONE && L > 0) springs.push([portRef(c.src), s, ci]);
+    for (let k = 0; k + 1 < L; k++) springs.push([s + k, s + k + 1, ci]);
+    if (c.dst !== NONE && L > 0) springs.push([s + L - 1, portRef(c.dst), ci]);
+    if (c.ring && L > 2) springs.push([s + L - 1, s, ci]);
+  });
+  graph.springs = springs;
+  graph.revision++;
+}
+
+// A rewrite of chain `ci` to length L: the slots between the old and new
+// length come alive (or retire). Returns the beads that came alive, for the
+// GPU to place; refuses anything outside the reservation.
+export function setLength(graph, ci, L) {
+  const c = graph.chains[ci];
+  if (!c.rewritable || L < 1 || L > c.cap) return null;
+  const born = [];
+  for (let k = c.L; k < L; k++) born.push(c.beadStart + k);
+  c.L = L;
+  relink(graph);
+  return born;
 }
 
 // Random initial conditions for a graph: gates anywhere in a cube sized to
@@ -210,6 +257,12 @@ export function scatterPositions(graph, rnd = Math.random) {
     for (let k = 0; k < c.L; k++) {
       const t = (k + 1) / (c.L + 1), i = (c.beadStart + k) * 3;
       for (let d = 0; d < 3; d++) beadXYZ[i + d] = a[d] + (b[d] - a[d]) * t + (rnd() - 0.5) * 0.5;
+    }
+    // Reserved slots: just past the last live bead, a hair apart.
+    const last = (c.beadStart + c.L - 1) * 3;
+    for (let k = c.L; k < c.cap; k++) {
+      const i = (c.beadStart + k) * 3;
+      beadXYZ[i] = beadXYZ[last]; beadXYZ[i + 1] = beadXYZ[last + 1]; beadXYZ[i + 2] = beadXYZ[last + 2] + 0.02 * (k - c.L + 1);
     }
   }
   return { beadXYZ, gateXYZ };

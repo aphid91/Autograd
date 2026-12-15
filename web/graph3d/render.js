@@ -131,7 +131,14 @@ const SPHERE_FS = /* wgsl */ `
 
 const SPRINGS = CAMERA + ENDS + /* wgsl */ `
 @group(0) @binding(4) var<storage, read> springs: array<vec4i>;   // a, b, chain, 0
-@group(0) @binding(5) var<storage, read> heat: array<f32>;        // per chain
+@group(0) @binding(5) var<storage, read> heat: array<vec2f>;      // per chain: activity, rewrite flash
+// A chain's colour: grey, warming with activity; a rewrite flashes it cyan
+// (grown) or magenta (shrunk), fading.
+fn chainColour(h: vec2f) -> vec3f {
+  let base = mix(vec3f(0.42, 0.44, 0.48), vec3f(0.95, 0.78, 0.38), h.x);
+  let flash = select(vec3f(0.95, 0.35, 0.85), vec3f(0.3, 0.9, 1.0), h.y > 0.0);
+  return mix(base, flash, min(abs(h.y), 1.0));
+}
 @vertex fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> Imp {
   let s = springs[ii];
   let a = endPos(s.x); let b = endPos(s.y);
@@ -139,9 +146,7 @@ const SPRINGS = CAMERA + ENDS + /* wgsl */ `
   let m = (a + b) * 0.5;
   let R = length(b - a) * 0.5 + r;
   let p = billboard(m, R, vi);
-  let hh = heat[u32(s.z)];
-  let base = mix(vec3f(0.42, 0.44, 0.48), vec3f(0.95, 0.78, 0.38), hh);
-  return Imp(C.viewProj * p, p.xyz, a, b, vec4f(base, r));
+  return Imp(C.viewProj * p, p.xyz, a, b, vec4f(chainColour(heat[u32(s.z)]), r));
 }
 ` + CAPSULE_FS;
 
@@ -151,7 +156,12 @@ const SPRINGS = CAMERA + ENDS + /* wgsl */ `
 const CHAIN = /* wgsl */ `
 @group(0) @binding(4) var<storage, read> chains: array<vec4i>;    // beadStart, L, src port, dst port
 @group(0) @binding(5) var<storage, read> tokens: array<vec4f>;    // chain, pos, value, 0
-@group(0) @binding(6) var<storage, read> heat: array<f32>;        // per chain
+@group(0) @binding(6) var<storage, read> heat: array<vec2f>;      // per chain: activity, rewrite flash
+fn chainColour(h: vec2f) -> vec3f {
+  let base = mix(vec3f(0.42, 0.44, 0.48), vec3f(0.95, 0.78, 0.38), h.x);
+  let flash = select(vec3f(0.95, 0.35, 0.85), vec3f(0.3, 0.9, 1.0), h.y > 0.0);
+  return mix(base, flash, min(abs(h.y), 1.0));
+}
 fn chainPoint(c: vec4i, p0: f32) -> vec3f {
   let L = c.y;
   if (L <= 0) { return vec3f(0.0); }
@@ -193,8 +203,7 @@ const SNAKE = CAMERA + ENDS + CHAIN + /* wgsl */ `
   let a = chainPoint(c, tk.y - h); let b = chainPoint(c, tk.y + h);
   let m = (a + b) * 0.5;
   let p = billboard(m, length(b - a) * 0.5 + r, vi);
-  let base = mix(vec3f(0.42, 0.44, 0.48), vec3f(0.95, 0.78, 0.38), heat[u32(tk.x)]);
-  return Imp(C.viewProj * p, p.xyz, a, b, vec4f(base, r));
+  return Imp(C.viewProj * p, p.xyz, a, b, vec4f(chainColour(heat[u32(tk.x)]), r));
 }
 ` + CAPSULE_FS;
 
@@ -247,14 +256,14 @@ export class Renderer {
       device.queue.writeBuffer(b, 0, data);
       return b;
     };
-    this.nSprings = g.springs.length;
+    this.graph = g;
     this.nPorts = g.ports.length;
     this.nGates = g.gates.length;
-    const springs = new Int32Array(Math.max(1, g.springs.length) * 4);
-    g.springs.forEach(([a, b, c], i) => { springs[i * 4] = a; springs[i * 4 + 1] = b; springs[i * 4 + 2] = c; });
+    // Sized for every chain at its full reservation, so a rewrite only
+    // rewrites them (relinked()).
+    const springs = new Int32Array(Math.max(1, g.springCap) * 4);
     const chains = new Int32Array(Math.max(1, g.chains.length) * 4);
-    g.chains.forEach((c, i) => { chains[i * 4] = c.beadStart; chains[i * 4 + 1] = c.L; chains[i * 4 + 2] = c.src; chains[i * 4 + 3] = c.dst; });
-    this.heat = new Float32Array(Math.max(4, g.chains.length));
+    this.heat = new Float32Array(Math.max(4, g.chains.length * 2));
     this.colour = new Float32Array(Math.max(1, g.gates.length) * 4);
     g.gates.forEach((G, i) => { this.colour.set(G.colour, i * 4); });
     this.tokenData = new Float32Array(Math.max(1, g.itemCap + 1) * 4);
@@ -294,11 +303,24 @@ export class Renderer {
     // The sizes, set from main.js's slewed values each frame.
     this.sizes = { gateScale: 1, noodleR: 0.2, tokenR: 0.3, restScale: 1 };
     this.snakeMode = false;
+    this.springData = springs; this.chainData = chains;
+    this.relinked();
     this.depthTex = null;
     this.showPorts = true;
   }
 
-  // Per frame, from the tick: `heat` per chain (0..1), `gateHeat` per gate,
+  // After a rewrite: the springs and the chains' lengths.
+  relinked() {
+    const g = this.graph, sp = this.springData, ch = this.chainData;
+    sp.fill(0);
+    g.springs.forEach(([a, b, c], i) => { sp[i * 4] = a; sp[i * 4 + 1] = b; sp[i * 4 + 2] = c; });
+    this.nSprings = g.springs.length;
+    g.chains.forEach((c, i) => { ch[i * 4] = c.beadStart; ch[i * 4 + 1] = c.L; ch[i * 4 + 2] = c.src; ch[i * 4 + 3] = c.dst; });
+    this.device.queue.writeBuffer(this.r.springs, 0, sp);
+    this.device.queue.writeBuffer(this.r.chains, 0, ch);
+  }
+
+  // Per frame, from the tick: `heat` per chain (activity 0..1, flash -1..1), `gateHeat` per gate,
   // and the token records (fillTokens()), `n` of them.
   upload(heat, gateHeat, nTokens) {
     const d = this.device.queue;

@@ -5225,9 +5225,19 @@ algorithm), not an editor: nothing in 3D edits the board.
 - **Its only coupling to the app** is reading: `Board`, `Sim`, `FastSim`,
   `saves.js`. Nothing in the editor, the sim or the renderer knows it exists
   beyond that one button.
-- `tests/graph3d.test.mjs` (in the suite) holds the graph to the sim;
-  `tests/graph3d_gpu.mjs` (by hand) runs the page in headless Chromium on
-  WebGPU -- see "Testing".
+- **Slice 2 is built**: runs grow and shrink between windows of ticks
+  ([graph3d/rewrite.js](graph3d/rewrite.js)). Parks' algorithm grows the
+  smallest full run of an artificial deadlock (found locally, as a cycle of
+  gates that made no progress in the window), and an optional rule shrinks
+  runs that stay slack. The tick is still the game's own: a rewrite writes
+  the FastSim back into its Sim, resizes the runs there (`resizeRun()`,
+  exact: it keeps every entry tick), and compiles a fresh FastSim. Each
+  rewritable chain reserves bead slots, so the GPU only appends or retires
+  beads and never reads anything back.
+- `tests/graph3d.test.mjs` holds the graph to the sim, and
+  `tests/graph3d_rewrite.test.mjs` the resizing and the rules (both in the
+  suite); `tests/graph3d_gpu.mjs` (by hand) runs the page in headless
+  Chromium on WebGPU -- see "Testing".
 
 ## Saving
 
@@ -5598,7 +5608,7 @@ nothing at all -- three checks that could not fail.
 | `wasmsim.js` | the fast tick in WebAssembly: a FastSim whose arrays live in the module's memory and whose step is `fastsim.wasm` (see "The WebAssembly tick") |
 | `wasm/fastsim.c`, `fastsim.wasm` | the step in C, and its build (committed; `tools/build_wasm.sh`) |
 | `chunktap.js` | the fast tick's audio: run activity and binned fires per chunk of ticks, for the synth (see "Chunked audio") |
-| `graph3d.html`, `graph3d/*.js` | Graph3D, the 3D spring-graph view (see [graph3d.md](graph3d.md)): `graph.js` the model (pure), `physics.js` the WebGPU solver, `render.js` the WebGPU renderer, `main.js` the page |
+| `graph3d.html`, `graph3d/*.js` | Graph3D, the 3D spring-graph view (see [graph3d.md](graph3d.md)): `graph.js` the model (pure), `rewrite.js` runs that grow and shrink (pure), `physics.js` the WebGPU solver, `render.js` the WebGPU renderer, `main.js` the page |
 | `flow.js` | where items are drawn: belt paths, the machines' internal links and wait points, the tick animated from the forecast |
 | `ui.js` | the shell's state and DOM: modes, sim and turn buttons, thumb pads, swatches, long press, picker |
 | `tools.js` | the tool catalog (from `types.json`) and the swatch drawings |

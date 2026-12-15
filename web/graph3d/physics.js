@@ -51,7 +51,7 @@ struct Params {
   nBeads: u32, nGates: u32, nSpheres: u32, hashMask: u32,
   portBase: u32, sphereBase: u32, slots: u32, seed: u32,
   collide: u32, maxSpeed: f32, gateScale: f32, restScale: f32,
-  relax: f32, cellSize: f32, pad1: u32, pad2: u32,
+  relax: f32, cellSize: f32, nSpawn: u32, pad2: u32,
 };
 @group(0) @binding(0) var<uniform> P: Params;
 
@@ -95,13 +95,14 @@ const PREDICT = COMMON + /* wgsl */ `
 @group(0) @binding(5) var<storage, read_write> gprev: array<vec4f>;
 @group(0) @binding(6) var<storage, read_write> gvel: array<vec4f>;   // v (xyz, counter), w
 @group(0) @binding(7) var<storage, read> stat: array<vec4f>;
+@group(0) @binding(8) var<storage, read> info: array<vec4i>;     // chain < 0: a retired slot
 
 @compute @workgroup_size(${WG}) fn beads(@builtin(global_invocation_id) id: vec3u) {
   let i = id.x;
   if (i >= P.nBeads) { return; }
   let p = pos[i];
   prev[i] = p;
-  if (p.w == 0.0) { return; }
+  if (p.w == 0.0 || info[i].z < 0) { return; }
   var v = vel[i];
   let n = bitcast<u32>(v.w) + 1u;
   var u = v.xyz * P.decay + gauss3(i * 2654435761u + P.seed, n) * (P.kick * sqrt(p.w)) - p.xyz * (P.centre * P.dt);
@@ -137,6 +138,7 @@ const HASH = COMMON + /* wgsl */ `
 @group(0) @binding(2) var<storage, read> gs: array<vec4f>;
 @group(0) @binding(3) var<storage, read> stat: array<vec4f>;
 @group(0) @binding(4) var<storage, read_write> grid: array<atomic<u32>>;
+@group(0) @binding(5) var<storage, read> info: array<vec4i>;
 
 @compute @workgroup_size(${WG}) fn clear(@builtin(global_invocation_id) id: vec3u) {
   if (id.x <= P.hashMask) { atomicStore(&grid[id.x], 0u); }
@@ -150,7 +152,7 @@ fn put(obj: u32, x: vec3f) {
 
 @compute @workgroup_size(${WG}) fn insert(@builtin(global_invocation_id) id: vec3u) {
   let i = id.x;
-  if (i < P.nBeads) { put(i, pos[i].xyz); return; }
+  if (i < P.nBeads) { if (info[i].z >= 0) { put(i, pos[i].xyz); } return; }
   let s = i - P.nBeads;
   if (s >= P.nSpheres) { return; }
   let e = stat[P.sphereBase + s];
@@ -193,8 +195,8 @@ fn sphereAt(s: u32) -> vec4f {   // centre, gate (bitcast)
   if (i >= P.nBeads) { return; }
   let me = posIn[i];
   let x = me.xyz; let w = me.w;
-  if (w == 0.0) { posOut[i] = me; return; }
   let inf = info[i];
+  if (w == 0.0 || inf.z < 0) { posOut[i] = me; return; }
   var acc = vec3f(0.0); var n = 0.0;
   var ends = array<vec3f, 2>(x, x);
   var both = 0u;
@@ -388,6 +390,42 @@ const VELOCITY = COMMON + /* wgsl */ `
 }
 `;
 
+// --- spawn: place beads a rewrite brought to life ------------------------------------
+// One record per born bead: (bead, from, to, j | n << 16) -- the chain's old
+// last bead (a bead or a port), what it now leads to (the destination port),
+// and this bead's place among the n born, so they spread evenly along the
+// gap rather than all landing on one point. Positions live on the GPU, so
+// they are placed here; nothing is read back.
+const SPAWN = COMMON + /* wgsl */ `
+@group(0) @binding(1) var<storage, read_write> pos0: array<vec4f>;
+@group(0) @binding(2) var<storage, read_write> pos1: array<vec4f>;
+@group(0) @binding(3) var<storage, read_write> prev: array<vec4f>;
+@group(0) @binding(4) var<storage, read_write> vel: array<vec4f>;
+@group(0) @binding(5) var<storage, read> gs: array<vec4f>;
+@group(0) @binding(6) var<storage, read> stat: array<vec4f>;
+@group(0) @binding(7) var<storage, read> born: array<vec4i>;
+fn endPos(r: i32) -> vec3f {
+  if (r >= 0) { return pos0[u32(r)].xyz; }
+  let e = stat[P.portBase + u32(-2 - r) * 3u];
+  let g = bitcast<u32>(e.w);
+  return gs[g * 2u].xyz + qrot(gs[g * 2u + 1u], e.xyz * P.gateScale);
+}
+@compute @workgroup_size(${WG}) fn main(@builtin(global_invocation_id) id: vec3u) {
+  if (id.x >= P.nSpawn) { return; }
+  let r = born[id.x];
+  let a = endPos(r.y);
+  let b = select(a + vec3f(0.0, 0.0, 0.5), endPos(r.z), r.z != ${NONE});
+  let j = f32(r.w & 0xffff); let n = f32(r.w >> 16u);
+  let t = (j + 1.0) / (n + 1.0);
+  // A hair of sideways jitter so no two land exactly in line.
+  let jit = (gauss3(u32(r.x) * 2654435761u, P.seed) * 0.02);
+  let p = vec4f(mix(a, b, t) + jit, 1.0);
+  let i = u32(r.x);
+  pos0[i] = p; pos1[i] = p; prev[i] = p;
+  vel[i] = vec4f(0.0, 0.0, 0.0, vel[i].w);
+}
+`;
+
 const STORAGE = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC;
 
 export class Physics {
@@ -407,44 +445,19 @@ export class Physics {
     while (H < 2 * (nB + this.nS) && H < (1 << 20)) H *= 2;
     this.H = H;
 
-    // The packed static gate data: headers, ports, spheres.
     this.portBase = nG * 2;
     this.sphereBase = this.portBase + this.nP * 3;
-    const stat = new Float32Array((this.sphereBase + this.nS + 1) * 4);
-    const su = new Uint32Array(stat.buffer), si = new Int32Array(stat.buffer);
-    graph.gates.forEach((g, gi) => {
-      const cells = g.w * g.h, M = GATE_MASS_PER_CELL * cells;
-      const I = M * (g.w * g.w + g.h * g.h + 1) / 12;
-      stat[gi * 8 + 0] = g.w / 2; stat[gi * 8 + 1] = g.h / 2; stat[gi * 8 + 2] = 0.5; stat[gi * 8 + 3] = 1 / I;
-      su[gi * 8 + 4] = g.ports.length ? g.ports[0] : 0; su[gi * 8 + 5] = g.ports.length;
-      su[gi * 8 + 6] = g.sphereStart; su[gi * 8 + 7] = g.cells.length;
-      g.invMass = 1 / M;
-    });
-    graph.ports.forEach((P, pi) => {
-      const o = (this.portBase + pi * 3) * 4;
-      stat[o] = P.ox; stat[o + 1] = P.oy; stat[o + 2] = 0; su[o + 3] = P.gate;
-      stat[o + 4] = P.nx; stat[o + 5] = P.ny; stat[o + 6] = 0; si[o + 7] = P.link;
-      stat[o + 8] = P.rest; stat[o + 9] = P.io === "in" ? 0 : 1;
-    });
-    spheres.forEach(([x, y, gi], s) => {
-      const o = (this.sphereBase + s) * 4;
-      stat[o] = x; stat[o + 1] = y; stat[o + 2] = 0; su[o + 3] = gi;
-    });
+    this.spheres = spheres;
     // Ports must be contiguous per gate for the header's (start, count).
     graph.gates.forEach(g => g.ports.forEach((p, k) => { if (p !== g.ports[0] + k) throw new Error("graph3d: a gate's ports are not contiguous"); }));
-    this.statData = stat;
-
-    const info = new Int32Array(Math.max(1, nB) * 4);
-    for (let i = 0; i < nB; i++) {
-      info[i * 4] = graph.beadPrev[i]; info[i * 4 + 1] = graph.beadNext[i];
-      info[i * 4 + 2] = graph.beadChain[i]; info[i * 4 + 3] = graph.beadIdx[i];
-    }
+    const stat = this.buildStat(), info = this.buildInfo();
 
     const buf = (bytes, usage = STORAGE) => device.createBuffer({ size: Math.max(16, bytes), usage });
     const B = this.b = {
       params: buf(96, GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST),
       pos0: buf(nB * 16), pos1: buf(nB * 16), prev: buf(nB * 16), vel: buf(nB * 16),
       info: buf(info.byteLength),
+      born: buf(16 * 256),
       rest: buf(graph.beadRest.byteLength),
       gs0: buf(nG * 32), gs1: buf(nG * 32), gprev: buf(nG * 32), gvel: buf(nG * 32),
       stat: buf(stat.byteLength),
@@ -467,19 +480,70 @@ export class Physics {
       for (const e of entries) pipes[e] = device.createComputePipeline({ layout: pl, compute: { module, entryPoint: e } });
       return { layout, pipes, group: (bufs) => device.createBindGroup({ layout, entries: [B.params, ...bufs].map((b, i) => ({ binding: i, resource: { buffer: b } })) }) };
     };
-    const pr = mk(PREDICT, ["w", "w", "w", "w", "w", "w", "r"], ["beads", "gates"]);
-    const ha = mk(HASH, ["r", "r", "r", "w"], ["clear", "insert"]);
+    const pr = mk(PREDICT, ["w", "w", "w", "w", "w", "w", "r", "r"], ["beads", "gates"]);
+    const ha = mk(HASH, ["r", "r", "r", "w", "r"], ["clear", "insert"]);
+    const sp = mk(SPAWN, ["w", "w", "w", "w", "r", "r", "r"], ["main"]);
+    this.mkSpawn = () => [sp.pipes, sp.group([B.pos0, B.pos1, B.prev, B.vel, B.gs0, B.stat, B.born])];
     const so = mk(SOLVE, ["r", "w", "r", "r", "w", "r", "w", "r"], ["beads", "gates"]);
     const ve = mk(VELOCITY, ["r", "r", "w", "r", "r", "w"], ["beads", "gates"]);
     this.k = {
-      predict: [pr.pipes, pr.group([B.pos0, B.prev, B.vel, B.gs0, B.gprev, B.gvel, B.stat])],
-      hash: [ha.pipes, ha.group([B.pos0, B.gs0, B.stat, B.grid])],
+      predict: [pr.pipes, pr.group([B.pos0, B.prev, B.vel, B.gs0, B.gprev, B.gvel, B.stat, B.info])],
+      hash: [ha.pipes, ha.group([B.pos0, B.gs0, B.stat, B.grid, B.info])],
+      spawn: this.mkSpawn(),
       solveAB: [so.pipes, so.group([B.pos0, B.pos1, B.info, B.gs0, B.gs1, B.stat, B.grid, B.rest])],
       solveBA: [so.pipes, so.group([B.pos1, B.pos0, B.info, B.gs1, B.gs0, B.stat, B.grid, B.rest])],
       velocity: [ve.pipes, ve.group([B.pos0, B.prev, B.vel, B.gs0, B.gprev, B.gvel])],
     };
     this.paramsData = new ArrayBuffer(96);
     this.layoutBoard();
+  }
+
+  // The packed static gate data: headers, ports (their links change with
+  // a rewrite), spheres.
+  buildStat() {
+    const graph = this.graph;
+    const stat = new Float32Array((this.sphereBase + this.nS + 1) * 4);
+    const su = new Uint32Array(stat.buffer), si = new Int32Array(stat.buffer);
+    graph.gates.forEach((g, gi) => {
+      const cells = g.w * g.h, M = GATE_MASS_PER_CELL * cells;
+      const I = M * (g.w * g.w + g.h * g.h + 1) / 12;
+      stat[gi * 8 + 0] = g.w / 2; stat[gi * 8 + 1] = g.h / 2; stat[gi * 8 + 2] = 0.5; stat[gi * 8 + 3] = 1 / I;
+      su[gi * 8 + 4] = g.ports.length ? g.ports[0] : 0; su[gi * 8 + 5] = g.ports.length;
+      su[gi * 8 + 6] = g.sphereStart; su[gi * 8 + 7] = g.cells.length;
+      g.invMass = 1 / M;
+    });
+    graph.ports.forEach((P, pi) => {
+      const o = (this.portBase + pi * 3) * 4;
+      stat[o] = P.ox; stat[o + 1] = P.oy; stat[o + 2] = 0; su[o + 3] = P.gate;
+      stat[o + 4] = P.nx; stat[o + 5] = P.ny; stat[o + 6] = 0; si[o + 7] = P.link;
+      stat[o + 8] = P.rest; stat[o + 9] = P.io === "in" ? 0 : 1;
+    });
+    this.spheres.forEach(([x, y, gi], s) => {
+      const o = (this.sphereBase + s) * 4;
+      stat[o] = x; stat[o + 1] = y; stat[o + 2] = 0; su[o + 3] = gi;
+    });
+    return (this.statData = stat);
+  }
+
+  // Per bead: prev, next, chain (-1: a retired slot), index.
+  buildInfo() {
+    const g = this.graph, nB = this.nB;
+    const info = new Int32Array(Math.max(1, nB) * 4);
+    for (let i = 0; i < nB; i++) {
+      info[i * 4] = g.beadPrev[i]; info[i * 4 + 1] = g.beadNext[i];
+      info[i * 4 + 2] = g.beadLive[i] ? g.beadChain[i] : -1; info[i * 4 + 3] = g.beadIdx[i];
+    }
+    return info;
+  }
+
+  // After a rewrite (graph.js setLength()): new links and live flags, and
+  // the born beads to place -- [{ bead, from, to, j, n }].
+  relinked(born = []) {
+    const q = this.device.queue;
+    q.writeBuffer(this.b.info, 0, this.buildInfo());
+    q.writeBuffer(this.b.stat, 0, this.buildStat());
+    if (!born.length) return;
+    this.pendingBorn = (this.pendingBorn || []).concat(born);
   }
 
   // Positions: `beadXYZ` (nB*3) and gates' centres (nG*3), unrotated, at
@@ -522,14 +586,30 @@ export class Physics {
     u[16] = p.collide ? 1 : 0; f[17] = 60; f[18] = p.gateScale; f[19] = p.restScale;
     // A hash cell must span the widest contact, or a 27-cell search misses it.
     f[20] = p.relax; f[21] = Math.max(1, 2 * beadR, beadR + sphR, 2 * sphR);
-    this.device.queue.writeBuffer(this.b.params, 0, this.paramsData);
     const pass = enc.beginComputePass();
     const run = ([pipes, group], entry, n) => {
       if (n <= 0) return;
       pass.setPipeline(pipes[entry]); pass.setBindGroup(0, group);
       pass.dispatchWorkgroups(Math.ceil(n / WG));
     };
+    // Born beads first, placed against the positions as they stand.
+    const born = this.pendingBorn || [];
+    this.pendingBorn = null;
+    if (born.length) {
+      if (born.length * 16 > this.b.born.size) {
+        // Not destroyed: a frame already submitted may still read it. Rare
+        // (a rewrite of more than 256 beads at once), and small.
+        this.b.born = this.device.createBuffer({ size: born.length * 32, usage: STORAGE });
+        this.k.spawn = this.mkSpawn();
+      }
+      const rec = new Int32Array(born.length * 4);
+      born.forEach((r, i) => { rec[i * 4] = r.bead; rec[i * 4 + 1] = r.from; rec[i * 4 + 2] = r.to; rec[i * 4 + 3] = r.j | (r.n << 16); });
+      this.device.queue.writeBuffer(this.b.born, 0, rec);
+    }
+    u[22] = born.length;
+    this.device.queue.writeBuffer(this.b.params, 0, this.paramsData);
     const K = Math.max(1, p.iterations | 0);
+    if (born.length) run(this.k.spawn, "main", born.length);
     for (let s = 0; s < S; s++) {
       run(this.k.predict, "beads", this.nB); run(this.k.predict, "gates", this.nG);
       if (p.collide) { run(this.k.hash, "clear", this.H); run(this.k.hash, "insert", this.nB + this.nS); }

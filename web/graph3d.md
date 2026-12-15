@@ -432,54 +432,143 @@ Scale: `cpu.npz` has 1,021 gates, 1,395 chains (692 of them direct
 hand-offs), 4,228 beads, 5,514 springs and 346 buried tiles. `test` has
 3,400 gates and 19,572 beads; GameOfLife_SLOW has 57,856 beads.
 
-## Slice 2: windows and Parks
+## Slice 2: windows and Parks -- what was built
 
-- **A graph-native tick.** The rewrite changes L, and the board-derived
-  `Sim` cannot express a run whose length differs from its cells. But
-  `FastSim`'s arrays are already graph-shaped: per run there is `L`, the
-  ring, and the source and destination lanes; per gate there are the
-  channels and the opcodes. So build a `FastSim` straight from a graph (or a
-  netlist), and let a rewrite change one run's `L` (and its ring capacity)
-  between windows. That is also what makes netlist input possible.
-- **Re-encoding a run.** Materialise every item's position at the window
-  boundary, change L, and re-encode:
-  - set the anchor to the head's position;
-  - set each item's entry tick to `t - pos / v`.
+[graph3d/rewrite.js](graph3d/rewrite.js) is the tick side (pure,
+Node-tested in `tests/graph3d_rewrite.test.mjs`). The geometry side is in
+graph.js, physics.js and main.js. **Parks** is on by default; **Shrink** is
+off (it is the one that changes a healthy board's shape).
 
-  Packed items satisfy both terms of the `min`, and free items the
-  unblocked one, so the closed form reproduces exactly the materialised
-  state. Adding a bead at the *tail* end shifts every position up by one;
-  adding it at the head end shifts nothing. Pick one and state it.
-- **Statistics per window:**
-  - per run: mean occupancy, pushes and pops, and the share of the window
-    the run spent full with its producer blocked;
-  - per gate: fires, and ticks starved or blocked.
+### The tick stays the game's own: no second engine
 
-  Needs per-gate fire counters in `FastSim` and the C step: one increment
-  per fire.
-- **Rewrite rules**, each with hysteresis (a run must qualify for H
-  consecutive windows) and a cooldown after a change:
-  - **Parks' grow.** If the network made no progress over a window (no
-    fires) and some run is full with its producer blocked, grow the
-    *smallest* such run by one bead. That is the theorem's rule.
-  - **Throughput grow** (a heuristic, not Parks): a run full and its
-    producer blocked for most of the window grows.
-  - **Shrink**: a run whose occupancy stayed well under capacity for H
-    windows loses an *empty* bead, never below its peak occupancy plus
-    one, and never so a cycle drops to its token count.
-  - **Budget**: optionally conserve total beads, taking growth from the
-    slackest runs.
-- **Geometry follows.** A grown chain gains a bead at the end it grew; a
-  shrunk one loses its bead and its two springs merge. Bead buffers are
-  re-laid on the CPU and re-uploaded at a window boundary. That is rare by
-  design, so a full re-upload is acceptable. The rest positions carry over,
-  so the tangle does not jump.
-- **Checks.**
-  - Outputs against the interpreter (`compiler/interp.js`), as
-    `tokensim.js`'s tests do, on programs that deadlock at small
-    capacities: Parks must make them finish.
-  - Re-encoding must leave every item's position unchanged: an exact
-    comparison, mutation-tested.
+The plan was a graph-native tick. Measuring killed the need for it. A
+rewrite writes the FastSim's state back into its Sim (`writeTo()`), changes
+run lengths there, and compiles a fresh FastSim from it, which FastSim
+already supports mid-run. Measured per rewrite:
+
+| board | writeTo + compile |
+|---|---|
+| `cpu.npz` | 2.7 ms |
+| `test` | 6.3 ms |
+| GameOfLife_SLOW | 27.6 ms (a visible hitch on the largest board, and only on a window that rewrites) |
+
+The board-derived Sim never notices that `seg.length` no longer matches
+its cells: only rebuild() derives it, and nothing in the 3D page triggers
+one.
+
+**Netlist input is therefore still to do.** It needs a FastSim compiled
+from a graph rather than from a board, and is now the only reason to build
+one.
+
+### Resizing a run exactly (`resizeRun()`)
+
+An item's position is `min(unblocked, packed)`, with
+`unblocked = (t - enter) v` and `packed = anchor - (k - head) d`. **Only the
+anchor and an age cap involve the length**, and the cap never decides the
+min. So a resize keeps every entry tick:
+- **grow** changes the length only;
+- **shrink** also pulls the anchor in to the new end, and is refused while
+  an item sits past it.
+
+The change is at the head (destination) end, so positions, which count from
+the tail, never move. The ring grows (a power of two, keeping `k % cap`) when
+the new length needs more slots. The Sim's wake list is dropped, since its
+timed wakes came from the old length.
+
+**The first version re-encoded entry ticks so that unblocked equalled
+position.** It reproduced every position exactly, and still popped a tick
+late. A packed item's unblocked term is usually *ahead* of its position,
+pressed against the anchor, and that pressure is what makes it follow the
+instant the anchor moves (the pop test reads the unblocked term at the
+step's tick). The exactness test caught it on every save within 3 ticks.
+
+**The exactness test** shrinks every run as far as its items allow and
+grows it straight back, every 7 ticks for 400 ticks on three saves, and
+requires the timeline to be identical to an untouched one. It is not
+trivial: a shrink pulls the anchor in and the grow does not undo it. The
+entry-tick version fails it. Removing the anchor clamp passes it, and that
+is equivalent rather than a gap: the tick clamps the anchor first thing in
+every step anyway.
+
+### Windows, local deadlock and the rules (`Rewriter`, `findDeadlocks()`)
+
+Every frame `observe()` samples each run's occupancy. When a window's
+worth of ticks has passed (2,000 by default), `close()` decides.
+
+**Deadlock is local**, after Geilen and Basten's refinement of Parks,
+because on a real board some part is always running, so Parks' global "no
+process can move" never holds. A gate is *stuck* if it did not fire this
+window. A stuck gate *waits for* the gate it needs to move first:
+- blocked on an output: across a full run to its consumer, or across a
+  direct hand-off;
+- starved: across an empty run or hand-off to its producer.
+
+A cycle of stuck gates (a strongly connected component, found with
+Tarjan's algorithm) is deadlocked. It is **artificial** if some edge on it
+waits on a full run; Parks then grows the smallest such run.
+
+Some waits end the walk, since no gate can answer them: an input with no
+feeder, a dangling output, a button or keyboard waiting on the player. A
+`FIRE_ANY` gate counts as waiting only when a single lane has a feeder. A
+Merge waits on its control, or on the lane its control selects.
+
+On the real saves, shrinking every run to its minimum produced no
+artificial deadlock. It did find *direct-only* cycles: idle loops of
+hand-offs holding no token, which are true deadlocks no buffering can fix
+(78 on `cpu.npz`, 1,131 on `Ram2.npz` over the run). They are reported and
+left alone.
+
+**The fixture is built rather than found**: a ring of two Floors joined by
+two 5-tile runs, with every run, lane and zone full (16 tokens in 16
+places). It never fires. The detector reports exactly that one deadlock,
+artificial with both runs full. One Parks grow (5 to 6 beads) restarts it,
+with every token kept. Without a full ring (a bubble), there is no
+deadlock.
+
+**The rules**, each with hysteresis:
+- **Parks**: grow the smallest full run of each artificial deadlock by
+  `max(growStep, growFrac x L)` (default 1 bead, or a quarter), and set that
+  run's floor there, so a shrink can never take it back.
+- **Shrink**: a run joining two gates whose peak occupancy stays at most
+  `slackFrac` (default half) of its capacity for `shrinkWindows`
+  (default 4) consecutive windows loses one bead. Never below its floor,
+  `minL`, or the window's peak plus one; and with a cooldown after any
+  change.
+- A run grows only into its chain's reserved bead slots (`capOf`).
+
+### Geometry: reserved slots, no readback
+
+Each rewritable chain (both ends on gates, not a ring) reserves bead slots
+past its length: its length again, and at least 8. So a grow *appends*
+beads before the destination port and a shrink *retires* them from there,
+and nothing in the bead arrays moves:
+- **`setLength()` and `relink()`** re-derive each live bead's neighbours,
+  the springs and the port links from the chains' current lengths.
+- **The GPU gets new links and live flags** (re-uploaded whole: it happens
+  only on a rewrite). A retired slot has chain -1, and every kernel skips
+  it.
+- **Born beads are placed by a spawn kernel** that spreads them evenly from
+  the old last bead toward the destination port, with a hair of jitter. The
+  positions live on the GPU, so this is the one way to place them without a
+  readback.
+- **The renderer** re-uploads its springs and chain lengths. A grown chain
+  flashes cyan and a shrunk one magenta, fading over a second.
+
+**Reset rebuilds the view** when any run was rewritten, because a fresh
+Sim has the board's own lengths: Reset restores the substrate too.
+
+### What slice 2 left out
+
+- Netlist input (above).
+- Direct hand-offs growing into runs: a hand-off has no ring in the tick.
+- The throughput heuristic (a run its producer is blocked on for most of
+  the window grows). It is easy to add, but without the bead budget it
+  grows every backed-up run behind a slow consumer.
+- The bead budget, and a reservation that can itself grow. A chain that
+  needs more than double its length today stops at its reservation (the
+  grow is clipped and counted as refused).
+- Statistics beyond occupancy and stuck gates (a starved-and-blocked count
+  per gate). Shared view settings will want those; see "Feasibility".
 
 ## Slice 3: geometry driven by tokens (stretch)
 

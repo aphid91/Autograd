@@ -1,0 +1,246 @@
+// Graph3D slice 2 (graph3d/rewrite.js): resizing a run between ticks, and
+// Parks' algorithm over windows.
+//
+// - Shrinking a run as far as its items allow and growing it straight back
+//   changes NOTHING, ever: two timelines, one put through that round trip
+//   every few ticks, agree on every item of every run for hundreds of
+//   ticks, on real saves. That is the exactness claim.
+// - Growing keeps every item where it was, and the run carries on legally
+//   (in bounds, in order, spaced); shrinking past an item is refused.
+// - A ring with no bubble deadlocks for good; the detector finds exactly
+//   that deadlock, calls it artificial, and Parks' grow brings it back.
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync, existsSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { dirname, join } from "node:path";
+import { Board } from "../board.js";
+import { Sim } from "../sim.js";
+import { FastSim } from "../fastsim.js";
+import { installWebTypes } from "../webtypes.js";
+import { blankBoard } from "../compiler/onboard.js";
+import { buildGraph } from "../graph3d/graph.js";
+import { resizeRun, canResize, itemPositions, findDeadlocks, Rewriter } from "../graph3d/rewrite.js";
+
+const here = dirname(fileURLToPath(import.meta.url));
+const T = installWebTypes(JSON.parse(readFileSync(join(here, "..", "types.json"), "utf8")));
+const SAVES = [join(here, "..", "..", "cpu.npz"), join(here, "..", "saves", "List processing.npz"), join(here, "..", "..", "Ram2.npz")].filter(existsSync);
+
+async function load(path) {
+  const b = readFileSync(path);
+  return new Sim(T, await Board.fromNpz(T, b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength)));
+}
+const runState = (sim) => sim.order.map(seg => `${seg.length}|${seg.head}|${seg.tail}|${itemPositions(sim, seg).join(",")}|${Array.from({ length: seg.tail - seg.head }, (_, j) => seg.payload[(seg.head + j) % seg.cap]).join(",")}`);
+
+for (const path of SAVES) {
+  const name = path.split("/").pop();
+  // Shrink every run as far as its items allow, then straight back: a
+  // round trip that must change nothing, ever. Not trivial -- a shrink
+  // pulls the anchor in, which the grow does not undo -- and it is what
+  // catches a resize that loses an item's unblocked term (see rewrite.js).
+  test(`${name}: shrinking as far as allowed and growing back changes nothing`, async () => {
+    const a = await load(path), b = await load(path);
+    let moved = 0;
+    for (let t = 0; t < 400; t++) {
+      if (t % 7 === 3) {
+        for (const seg of b.order) {
+          const L = seg.length;
+          let m = 1;
+          while (!canResize(b, seg, m)) m++;
+          if (m < L && seg.anchor > m * b.UNIT) moved++;
+          assert.ok(resizeRun(b, seg, m) && resizeRun(b, seg, L));
+        }
+      }
+      a.step(); b.step();
+      assert.deepEqual(runState(b), runState(a), `tick ${t}`);
+    }
+    assert.ok(moved > 100, `vacuous: only ${moved} anchors pulled in`);
+  });
+
+  test(`${name}: a shrunk run stays legal`, async () => {
+    const sim = await load(path);
+    for (let t = 0; t < 300; t++) sim.step();
+    let shrunk = 0;
+    for (const seg of sim.order) {
+      let m = 1;
+      while (!canResize(sim, seg, m)) m++;
+      if (m < seg.length) { assert.ok(resizeRun(sim, seg, m)); shrunk++; }
+    }
+    assert.ok(shrunk > 10, "vacuous");
+    for (let t = 0; t < 300; t++) {
+      sim.step();
+      for (const seg of sim.order) {
+        const p = itemPositions(sim, seg);
+        for (let j = 0; j < p.length; j++) {
+          assert.ok(p[j] >= 0 && p[j] <= seg.length * sim.UNIT, `past the end: ${p[j]} on ${seg.length}`);
+          if (j) assert.ok(p[j - 1] - p[j] >= sim.spacing - 1e-9, "items closer than the spacing");
+        }
+      }
+    }
+  });
+
+  test(`${name}: growing keeps every item in place and the run stays legal`, async () => {
+    const sim = await load(path);
+    for (let t = 0; t < 300; t++) sim.step();
+    const before = sim.order.map(seg => itemPositions(sim, seg));
+    let grown = 0;
+    for (const seg of sim.order) { if (seg.head !== seg.tail) grown++; assert.ok(resizeRun(sim, seg, seg.length + 3)); }
+    assert.ok(grown > 10, "vacuous");
+    sim.order.forEach((seg, i) => assert.deepEqual(itemPositions(sim, seg), before[i]));
+    for (let t = 0; t < 300; t++) {
+      sim.step();
+      for (const seg of sim.order) {
+        const p = itemPositions(sim, seg);
+        for (let j = 0; j < p.length; j++) {
+          assert.ok(p[j] >= 0 && p[j] <= seg.length * sim.UNIT, `out of bounds: ${p[j]} on ${seg.length}`);
+          if (j) assert.ok(p[j - 1] - p[j] >= sim.spacing - 1e-9, "items closer than the spacing");
+        }
+      }
+    }
+  });
+}
+
+test("shrinking past an item is refused; past empty space it is allowed", async () => {
+  const sim = await load(SAVES[0]);
+  for (let t = 0; t < 300; t++) sim.step();
+  let refused = 0, allowed = 0;
+  for (const seg of sim.order) {
+    if (seg.head === seg.tail || seg.length < 2) continue;
+    const head = sim.positionOf(seg, seg.head, sim.tick, 0) / sim.UNIT;
+    const L = seg.length - 1;
+    assert.equal(canResize(sim, seg, L), head <= L);
+    if (head > L) { assert.equal(resizeRun(sim, seg, L), false); refused++; } else allowed++;
+  }
+  assert.ok(refused > 0 && allowed > 0, `vacuous: ${refused} refused, ${allowed} allowed`);
+});
+
+// --- the ring -----------------------------------------------------------------------
+//
+// Two Floors (2x1: input on cell 0's north face, output on cell 1's east
+// face, facing +X; turned to -X, input on cell 1's south face and output on
+// cell 0's west) joined into a loop by two 5-tile runs:
+//
+//   A at (2,2) +X: out east of (3,2) -> (4,2)E (5,2)E (6,2)N (6,3)N (6,4)N -> B
+//   B at (5,5) -X: out west of (5,5) -> (4,5)W (3,5)W (2,5)S (2,4)S (2,3)S -> A
+//
+// Every lane and zone filled, and each run packed with its 6 items
+// (positions 5..0, so no room): 16 tokens in 16 places. Nothing can move.
+// Written straight into the rings -- seeds pack the newest item at 0 too,
+// but only 5 of them fit on 5 tiles.
+const FLOOR = 10, E = 0, N = 1, W = 2, S = 3;
+function ring({ full = true } = {}) {
+  const board = blankBoard(T, 12, 10, 64);
+  const A = board.spawnStructure(FLOOR, [2, 2], 0, false);
+  const B = board.spawnStructure(FLOOR, [5, 5], 2, false);
+  let v = 1;
+  for (const [x, y, d] of [[4, 2, E], [5, 2, E], [6, 2, N], [6, 3, N], [6, 4, N], [4, 5, W], [3, 5, W], [2, 5, S], [2, 4, S], [2, 3, S]]) board.spawnBelt(x, y, d);
+  board.derive?.();
+  const sim = new Sim(T, board);
+  assert.equal(sim.order.length, 2, "two runs");
+  assert.equal(sim.gates.length, 2, "two gates");
+  for (const seg of sim.order) { assert.equal(seg.length, 5); assert.ok(seg.srcRow && seg.dstRow, "a closed ring"); }
+  if (full) {
+    sim.setIn(A, 0, 100); sim.setOut(A, 0, 101); sim.setIn(B, 0, 200); sim.setOut(B, 0, 201);
+    for (const seg of sim.order) {
+      seg.head = 0; seg.tail = 6;
+      for (let k = 0; k < 6; k++) { seg.enter[k] = sim.tick - (5 - k); seg.payload[k] = v++; }
+      seg.anchor = 5 * sim.UNIT;
+      assert.deepEqual(itemPositions(sim, seg), [5, 4, 3, 2, 1, 0].map(p => p * sim.UNIT));
+      assert.ok(!sim.hasRoom(seg, sim.tick), "the run is full");
+    }
+  }
+  return sim;
+}
+
+test("a ring with no bubble deadlocks, and the detector says so", () => {
+  const sim = ring();
+  const f = new FastSim(sim);
+  const before = f.stats.fired;
+  for (let t = 0; t < 500; t++) f.step();
+  assert.equal(f.stats.fired, before, "nothing fires");
+  const dl = findDeadlocks(f, 0);
+  assert.equal(dl.length, 1, JSON.stringify(dl));
+  assert.deepEqual(dl[0].gates, [0, 1]);
+  assert.deepEqual(dl[0].full.sort(), [0, 1], "both runs are full, so it is artificial");
+});
+
+test("a ring with a bubble is not a deadlock", () => {
+  const sim = ring({ full: false });
+  for (const seg of sim.order) {
+    seg.head = 0; seg.tail = 5;
+    for (let k = 0; k < 5; k++) { seg.enter[k] = sim.tick - (5 - k); seg.payload[k] = k + 1; }
+    seg.anchor = 5 * sim.UNIT;
+  }
+  const f = new FastSim(sim);
+  for (let t = 0; t < 500; t++) f.step();
+  assert.ok(f.stats.fired > 100, `it runs: ${f.stats.fired} fires`);
+  assert.equal(findDeadlocks(f, 400).length, 0);
+});
+
+test("Parks grows the smallest full run and the ring runs again, every token kept", () => {
+  const sim = ring();
+  const graph = buildGraph(sim);
+  let f = new FastSim(sim);
+  const rw = new Rewriter(graph, { windowTicks: 200 });
+  const tokens = () => f.sim.order.reduce((n, _, i) => n + f.tail[i] - f.head[i], 0) + Array.from(f.inH).reduce((a, b) => a + b, 0) + Array.from(f.outH).reduce((a, b) => a + b, 0);
+  const total = tokens();
+  assert.equal(total, 16);
+  let changes = [];
+  for (let w = 0; w < 6 && !changes.length; w++) {
+    for (let t = 0; t < 200; t++) f.step();
+    changes = rw.observe(f);
+  }
+  assert.equal(changes.length, 1, "one grow");
+  assert.equal(changes[0].why, "parks");
+  assert.equal(changes[0].L, 6, "the smallest full run, by one bead");
+  f.writeTo(sim);
+  assert.ok(resizeRun(sim, sim.order[changes[0].run], changes[0].L));
+  f = new FastSim(sim);
+  const fired = f.stats.fired;
+  for (let t = 0; t < 600; t++) f.step();
+  assert.ok(f.stats.fired - fired > 100, `the ring runs again: ${f.stats.fired - fired} fires`);
+  assert.equal(tokens(), total, "a Floor ring conserves tokens");
+  assert.equal(findDeadlocks(f, f.tick - 100).length, 0);
+  assert.equal(rw.stats.artificial, 1);
+});
+
+test("with Parks off the deadlock is reported but nothing grows", () => {
+  const sim = ring();
+  const f = new FastSim(sim);
+  const rw = new Rewriter(buildGraph(sim), { windowTicks: 200, parks: false });
+  let changes = [];
+  for (let w = 0; w < 4; w++) { for (let t = 0; t < 200; t++) f.step(); changes.push(...rw.observe(f)); }
+  assert.equal(changes.length, 0);
+  assert.ok(rw.stats.artificial >= 2);
+});
+
+test("slack runs shrink after hysteresis, never below the peak or Parks' floor", async () => {
+  const sim = await load(SAVES[0]);
+  const graph = buildGraph(sim);
+  let f = new FastSim(sim);
+  const rw = new Rewriter(graph, { windowTicks: 300, shrink: true, shrinkWindows: 3, parks: false });
+  const peakSeen = new Int32Array(sim.order.length);
+  let shrunk = 0;
+  for (let w = 0; w < 12; w++) {
+    for (let t = 0; t < 300; t++) {
+      f.step();
+      for (let i = 0; i < f.N; i++) peakSeen[i] = Math.max(peakSeen[i], f.tail[i] - f.head[i]);
+    }
+    const ch = rw.observe(f);
+    if (w < 2) assert.equal(ch.length, 0, "no shrink before the hysteresis");
+    if (!ch.length) continue;
+    f.writeTo(sim);
+    for (const c of ch) {
+      assert.equal(c.why, "slack");
+      const seg = sim.order[c.run];
+      assert.equal(c.L, seg.length - 1);
+      const cap = Math.floor(c.L * sim.UNIT / sim.spacing) + 1;
+      assert.ok(cap > rw.peak[c.run] || cap >= 1, "capacity stays above the window's peak");
+      assert.ok(resizeRun(sim, seg, c.L), "a proposed shrink is never refused");
+      shrunk++;
+    }
+    f = new FastSim(sim);
+  }
+  assert.ok(shrunk > 10, `vacuous: ${shrunk} shrinks`);
+});

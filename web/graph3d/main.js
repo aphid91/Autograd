@@ -7,7 +7,8 @@ import { Sim } from "../sim.js";
 import { FastSim } from "../fastsim.js";
 import { installWebTypes } from "../webtypes.js";
 import { openSaves, listSaves, getSave } from "../saves.js";
-import { buildGraph, scatterPositions, fillTokens } from "./graph.js";
+import { buildGraph, scatterPositions, fillTokens, setLength } from "./graph.js";
+import { Rewriter, REWRITE_DEFAULTS, resizeRun } from "./rewrite.js";
 import { Physics, DEFAULTS } from "./physics.js";
 import { Renderer, orbit } from "./render.js";
 
@@ -83,6 +84,8 @@ const SLIDERS = {
 // or a physics slider (which copies all of these across) would snap them.
 const params = { ...DEFAULTS };
 for (const k of ["gateScale", "restScale", "noodleR"]) delete params[k];
+// The rewriting rules' settings (slice 2), read by newRewriter().
+const rwOpts = { ...REWRITE_DEFAULTS };
 for (const [id, s] of Object.entries(SLIDERS)) {
   const el = $(id), out = el.parentElement.querySelector("output");
   el.value = s.from(params[s.key]);
@@ -92,6 +95,25 @@ for (const [id, s] of Object.entries(SLIDERS)) {
     out.textContent = s.fmt(params[s.key]);
     if (state.phys) Object.assign(state.phys.p, params);
   });
+}
+// Rewriting (slice 2): the rules' switches and dials. A change starts a
+// fresh Rewriter (its hysteresis counts restart), lengths as they stand.
+{
+  const tog = (id, key) => {
+    const el = $(id);
+    el.classList.toggle("on", !!rwOpts[key]);
+    el.onclick = () => { rwOpts[key] = !rwOpts[key]; el.classList.toggle("on", rwOpts[key]); if (state.graph) newRewriter(); };
+  };
+  tog("parks", "parks"); tog("shrink", "shrink");
+  const dial = (id, key, m, fmt) => {
+    const el = $(id), out = el.parentElement.querySelector("output");
+    el.value = m.from(rwOpts[key]); out.textContent = fmt(rwOpts[key]);
+    el.addEventListener("input", () => { rwOpts[key] = m.to(Number(el.value)); out.textContent = fmt(rwOpts[key]); if (state.graph) newRewriter(); });
+  };
+  const ilog = (lo, hi) => { const m = logMap(lo, hi); return { to: (x) => Math.round(m.to(x)), from: m.from }; };
+  dial("window", "windowTicks", ilog(100, 50000), String);
+  dial("shrinkAfter", "shrinkWindows", { to: Number, from: Number }, String);
+  dial("slackFrac", "slackFrac", { to: Number, from: Number }, fmt2);
 }
 $("ptitle").onclick = () => $("panel").classList.toggle("closed");
 const toggle = (id, fn) => { $(id).onclick = () => { const on = !$(id).classList.contains("on"); $(id).classList.toggle("on", on); fn(on); }; };
@@ -256,8 +278,42 @@ function rebuildView() {
   state.ren.showPorts = $("ports").classList.contains("on");
   state.ren.snakeMode = $("snake").classList.contains("on");
   slewSizes(0);
-  state.heat = new Float32Array(Math.max(4, state.graph.chains.length));
+  state.heat = new Float32Array(Math.max(4, state.graph.chains.length * 2));
+  state.flash = new Float32Array(Math.max(1, state.graph.chains.length));
   state.gateHeat = new Float32Array(Math.max(1, state.graph.gates.length));
+  newRewriter();
+}
+
+// --- slice 2: windows and rewrites ---------------------------------------------------
+function newRewriter() {
+  const g = state.graph;
+  // A run may grow only into its chain's reserved bead slots.
+  state.rw = new Rewriter(g, { ...rwOpts, capOf: (run) => g.chains[g.runChain[run]].cap });
+  state.rwLog = { grown: 0, shrunk: 0, refused: 0, last: "" };
+}
+
+// A window's rewrites, applied: the fast tick's state back into the Sim,
+// each run resized there (resizeRun(): exact, entry ticks kept), a fresh
+// FastSim compiled, and the graph and the GPU told which beads came alive.
+function applyRewrites(changes) {
+  const f = state.fast, sim = state.sim, g = state.graph;
+  f.writeTo(sim);
+  const born = [];
+  for (const ch of changes) {
+    const seg = sim.order[ch.run], ci = g.runChain[ch.run], c = g.chains[ci];
+    const from = c.L;
+    if (ch.L > c.cap || !resizeRun(sim, seg, ch.L)) { state.rwLog.refused++; continue; }
+    const got = setLength(g, ci, ch.L);
+    if (!got) { resizeRun(sim, seg, from); state.rwLog.refused++; continue; }
+    // Born beads spread from the old last bead toward the destination port.
+    got.forEach((bead, j) => born.push({ bead, from: c.beadStart + from - 1, to: g.beadNext[c.beadStart + ch.L - 1], j, n: got.length }));
+    state.flash[ci] = ch.L > from ? 1 : -1;
+    if (ch.L > from) state.rwLog.grown++; else state.rwLog.shrunk++;
+    state.rwLog.last = `${ch.why}: run ${ch.run} ${from} -> ${ch.L}`;
+  }
+  state.fast = new FastSim(sim);
+  state.phys.relinked(born);
+  state.ren.relinked();
 }
 
 // Reset: a fresh Sim on the same board (a rebuild flushes every item and
@@ -271,7 +327,11 @@ function resetSim() {
   state.sim = sim;
   compileFast();
   state.acc = 0;
-  if (!same) { console.warn("graph3d: the runs came back numbered differently; rebuilding the view"); rebuildView(); }
+  // A fresh Sim has the board's own lengths, so a view whose runs were
+  // rewritten is rebuilt to match: Reset restores the substrate too.
+  const rewritten = state.graph.chains.some(c => c.L !== c.L0);
+  if (!same || rewritten) rebuildView();
+  else newRewriter();
 }
 
 // The tick engine: a FastSim compiled from the Sim when the board allows,
@@ -311,10 +371,11 @@ function heatAndTokens() {
   g.chains.forEach((c, ci) => {
     if (c.run >= 0) {
       const lp = f ? Math.max(f.lastPush[c.run], f.lastPop[c.run]) : Math.max(sim.order[c.run].lastPush, sim.order[c.run].lastPop);
-      state.heat[ci] = h(lp);
+      state.heat[ci * 2] = h(lp);
     } else {
-      state.heat[ci] = state.gateHeat[g.ports[c.src].gate];
+      state.heat[ci * 2] = state.gateHeat[g.ports[c.src].gate];
     }
+    state.heat[ci * 2 + 1] = state.flash[ci];
   });
   const alpha = state.playing && state.rate > 0 ? state.acc : 0;
   const n = fillTokens(f || sim, g, alpha, ren.tokenData);
@@ -332,7 +393,15 @@ function loop(now) {
   const w = Math.max(1, Math.round(canvas.clientWidth * dpr)), hgt = Math.max(1, Math.round(canvas.clientHeight * dpr));
   if (canvas.width !== w || canvas.height !== hgt) { canvas.width = w; canvas.height = hgt; }
 
-  state.ticks += tickWindow(dt);
+  const ticked = tickWindow(dt);
+  state.ticks += ticked;
+  // Slice 2: the window closes on the fast tick (the rewrite needs its
+  // arrays; a board the fast tick cannot run is never rewritten).
+  if (ticked && state.fast && (rwOpts.parks || rwOpts.shrink)) {
+    const changes = state.rw.observe(state.fast);
+    if (changes.length) applyRewrites(changes);
+  }
+  if (state.flash) { const k = Math.exp(-1.2 * dt); for (let i = 0; i < state.flash.length; i++) state.flash[i] *= k; }
   slewSizes(dt);
   // One frame in flight at most. Nothing else waits for the GPU, so on a
   // slow one (a phone, or SwiftShader in tests) frames would queue faster
@@ -354,9 +423,13 @@ function loop(now) {
     state.fps = state.gpuFrames / s; state.tps = state.ticks / s;
     state.frames = 0; state.gpuFrames = 0; state.ticks = 0; state.statT = now;
     const g = state.graph, tick = state.fast ? state.fast.tick : state.sim.tick;
+    const live = g.beadLive.reduce((n, v) => n + v, 0), rw = state.rw, log = state.rwLog;
+    const dl = rw?.last || [];
     $("stats").textContent =
-      `${state.name}\n${g.gates.length} gates  ${g.chains.length} chains  ${g.nBeads} beads  ${g.springs.length} springs\n` +
-      `tick ${tick}  ${Math.round(state.tps)} tps  ${nTok} tokens  ${state.fps.toFixed(0)} fps${state.fast ? "" : "  (Sim)"}`;
+      `${state.name}\n${g.gates.length} gates  ${g.chains.length} chains  ${live}/${g.nBeads} beads  ${g.springs.length} springs\n` +
+      `tick ${tick}  ${Math.round(state.tps)} tps  ${nTok} tokens  ${state.fps.toFixed(0)} fps${state.fast ? "" : "  (Sim: no rewriting)"}\n` +
+      `rewrites +${log.grown} -${log.shrunk}${log.refused ? ` (${log.refused} refused)` : ""}  window ${rw.stats.windows}: ${dl.filter(d => d.full.length).length} artificial / ${dl.length} deadlocks` +
+      (log.last ? `\nlast: ${log.last}` : "");
   }
 }
 
@@ -372,6 +445,9 @@ function drawTarget(w, h) {
 
 // The last offscreen frame as a PNG data URL (tests).
 state.frameLive = frameLive;
+state.applyRewrites = (ch) => applyRewrites(ch);
+state.rwOpts = rwOpts;
+state.newRewriter = () => newRewriter();
 state.scatter = (rnd) => scatterPositions(state.graph, rnd);
 state.snapshot = async () => {
   const tex = state.tex, d = state.device;

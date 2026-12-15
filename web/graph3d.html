@@ -58,6 +58,14 @@
     <div class="row"><label for="tokenR">Token size</label><input id="tokenR" type="range" min="0" max="1" step="0.001"><output></output></div>
     <div class="row"><label for="noodleR">Noodle width</label><input id="noodleR" type="range" min="0" max="1" step="0.001"><output></output></div>
     <div class="row" title="How fast a size moves toward its slider: doublings per second"><label for="slew">Resize speed</label><input id="slew" type="range" min="0" max="1" step="0.001"><output></output></div>
+    <h4>Rewriting (runs that grow and shrink)</h4>
+    <div class="buttons" style="margin-top: 2px">
+      <button id="parks" title="Grow the smallest full run of an artificial deadlock (Parks' algorithm)">Parks</button>
+      <button id="shrink" title="Shrink runs that stay slack, after hysteresis">Shrink</button>
+    </div>
+    <div class="row" title="Ticks per window: statistics are gathered over a window and rewrites decided at its end"><label for="window">Window</label><input id="window" type="range" min="0" max="1" step="0.001"><output></output></div>
+    <div class="row" title="Windows a run must stay slack before it shrinks"><label for="shrinkAfter">Shrink after</label><input id="shrinkAfter" type="range" min="1" max="20" step="1"><output></output></div>
+    <div class="row" title="Slack: the run's peak occupancy at most this share of its capacity"><label for="slackFrac">Slack below</label><input id="slackFrac" type="range" min="0.05" max="0.95" step="0.05"><output></output></div>
     <div class="buttons">
       <button id="collide" class="on">Collide</button>
       <button id="ports" class="on">Ports</button>
