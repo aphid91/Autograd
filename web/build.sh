@@ -13,6 +13,10 @@ mkdir -p "$OUT/saves"
 cp "$ROOT"/web/index.html "$ROOT"/web/style.css "$ROOT"/web/*.js "$ROOT"/web/types.json "$ROOT"/web/fastsim.wasm "$OUT"/
 cp "$ROOT"/web/manifest.webmanifest "$OUT"/
 cp -r "$ROOT"/web/vendor "$ROOT"/web/icons "$OUT"/
+# Graph3D, the 3D spring-graph view (web/graph3d.md): its page and modules.
+cp "$ROOT"/web/graph3d.html "$OUT"/
+mkdir -p "$OUT/graph3d"
+cp "$ROOT"/web/graph3d/*.js "$OUT/graph3d/"
 mkdir -p "$OUT/compiler"
 cp "$ROOT"/web/compiler/*.js "$OUT/compiler/"
 cp "$ROOT"/web/saves/*.npz "$OUT/saves/"

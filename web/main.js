@@ -4743,6 +4743,26 @@ function resumeSave() {
 // board, so it is put down first (what fits goes back, as leaving Build
 // does); anything that still does not fit would be missing from the save,
 // so that is asked about rather than lost quietly.
+// Board > Open in 3D view: the board as it stands goes to the browser under
+// VIEW3D_SAVE, and graph3d.html opens on it in a new tab. The tab is opened
+// before the await, inside the tap, or a browser blocks it as a popup. A
+// lifted selection is not on the board, so it is not in the view.
+const VIEW3D_SAVE = "(3D view)";
+async function open3D() {
+  if (!board) return;
+  const url = `graph3d.html?board=${encodeURIComponent(VIEW3D_SAVE)}`;
+  const win = window.open("", "_blank");
+  try {
+    await putSave(VIEW3D_SAVE, await board.toNpz());
+  } catch (err) {
+    win?.close();
+    toast(`Could not hand the board to the 3D view: ${err.message}`);
+    return;
+  }
+  if (win) win.location.href = url;
+  else location.href = url;
+}
+
 async function saveLocal(name) {
   if (!board) return;
   name = name || "board";
@@ -5238,6 +5258,7 @@ async function init() {
     onEmit: (row, v) => { if (!pickable(row)) { syncInspect(); return; } board.setEmit(row, v); shell.setInspectValue(handValueOf(row)); redraw(); },
     onSeed: (row, on, v) => { if (!pickable(row)) { syncInspect(); return; } board.setSeed(row, on, v); shell.setInspectValue(handValueOf(row)); redraw(); },
     onSaveLocal: (name) => saveLocal(name),
+    onOpen3D: () => open3D(),
     onLoadLocal: (name) => loadLocal(name),
     onExportLocal: (name) => exportLocal(name),
     onDeleteLocal: (name) => deleteLocal(name),

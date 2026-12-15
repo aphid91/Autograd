@@ -1,0 +1,256 @@
+// Graph3D's model: a board's simulation as a graph of rigid gates joined by
+// chains of beads (see web/graph3d.md). Pure: no DOM, no GPU, so Node tests
+// it.
+//
+//   buildGraph(sim) -> graph       from a synced Sim (its runs, gates, edges)
+//   scatterPositions(graph, rnd)   random initial conditions for that graph
+//   fillTokens(src, graph, alpha, out) -> count   the tick's items, per chain
+//
+// A run of length L (cells plus buried tiles: the sim's seg.length) becomes
+// L beads, bead k standing for closed-form position k; its springs run
+// source port -> bead 0 -> ... -> bead L-1 -> destination port, L+1 of them
+// when both ends are connected. A direct hand-off is a chain of 0 beads: one
+// spring, port to port. Coordinates are cells, board x and y kept, centred
+// on the board's middle; z is out of the board, and a buried underground
+// tile sits at z = -1.
+
+export const BEAD_REST = 1;        // bead to bead
+export const PORT_REST = 0.5;      // port anchor to its bead (a half cell)
+export const DIRECT_REST = 0;      // port to port, a direct hand-off: the faces stay docked
+export const BURIED_Z = -1;
+
+// A spring end: a bead index (>= 0), a port (<= -2, port p is -2 - p), or
+// nothing (-1).
+export const NONE = -1;
+export const portRef = (p) => -2 - p;
+export const refPort = (ref) => -2 - ref;
+
+export function buildGraph(sim) {
+  sim.sync();
+  const T = sim.T, S = T.cell.DIR_STEPS;
+  const gates = [], ports = [], chains = [];
+  const beadXYZ = [], beadChain = [], beadIdx = [];
+  const springs = [];   // [refA, refB, chain]
+
+  // --- gates and their ports ----------------------------------------------------
+  // One graph gate per sim gate, in the sim's order (row order), so gate g is
+  // FastSim's gate g too.
+  const portAt = new Map();   // `${row}:${io}:${x},${y},${face}` -> port index
+  for (const g of sim.gates) {
+    const o = sim.orientOf(g.row), [ox, oy] = sim.originOf(g.row);
+    const w = o.w, h = o.h, cx = ox + w / 2, cy = oy + h / 2;
+    const gi = gates.length;
+    const gate = {
+      row: g.row, name: g.td.name, colour: g.td.colour || [0.6, 0.6, 0.6],
+      x: cx, y: cy, w, h, ports: [], cells: [],
+    };
+    for (let ly = 0; ly < h; ly++) for (let lx = 0; lx < w; lx++) gate.cells.push([ox + lx + 0.5 - cx, oy + ly + 0.5 - cy]);
+    const add = (f, io) => {
+      const [dx, dy] = S[f.face];
+      const p = {
+        gate: gi, io, ch: f.ch, face: f.face,
+        // The anchor: the middle of the port's face, relative to the centre.
+        ox: f.x + 0.5 + dx / 2 - cx, oy: f.y + 0.5 + dy / 2 - cy,
+        nx: dx, ny: dy, link: NONE, rest: PORT_REST,
+      };
+      portAt.set(`${g.row}:${io}:${f.x},${f.y},${f.face}`, ports.length);
+      gate.ports.push(ports.length);
+      ports.push(p);
+    };
+    for (const f of g.inFaces) add(f, "in");
+    for (const f of g.outFaces) add(f, "out");
+    gates.push(gate);
+  }
+  const gateOfRow = new Map(gates.map((g, i) => [g.row, i]));
+
+  // --- runs -----------------------------------------------------------------------
+  // `runChain[i]`: the chain of sim.order[i] (FastSim's run i).
+  const runChain = new Int32Array(sim.order.length);
+  sim.order.forEach((seg, i) => {
+    const ci = chains.length;
+    runChain[i] = ci;
+    const L = seg.length, start = beadXYZ.length / 3;
+    // Bead k at closed-form position k: a cell's position is its offset; a
+    // buried tile lies between the two ends it joins, below the board.
+    const cellAtOff = new Map();
+    seg.cells.forEach(([x, y], j) => cellAtOff.set(seg.offs[j], [x + 0.5, y + 0.5]));
+    let last = null;
+    for (let k = 0; k < L; k++) {
+      let p = cellAtOff.get(k);
+      if (p) { beadXYZ.push(p[0], p[1], 0); last = [k, p]; }
+      else {
+        // Between `last` and the next cell along.
+        let nk = k + 1;
+        while (!cellAtOff.has(nk) && nk < L) nk++;
+        const q = cellAtOff.get(nk) || last[1];
+        const t = (k - last[0]) / Math.max(1, nk - last[0]);
+        beadXYZ.push(last[1][0] + (q[0] - last[1][0]) * t, last[1][1] + (q[1] - last[1][1]) * t, BURIED_Z);
+      }
+      beadChain.push(ci); beadIdx.push(k);
+    }
+    // The ports the sim resolved (srcRow/dstRow: validated live ports).
+    let src = NONE, dst = NONE;
+    if (seg.srcRow) {
+      const [row, face] = seg.src, [tx, ty] = seg.cells[0];
+      src = portAt.get(`${row}:out:${tx - S[face][0]},${ty - S[face][1]},${face}`) ?? NONE;
+    }
+    if (seg.dstRow) {
+      const [row, face] = seg.dst, [hx, hy] = seg.cells[seg.cells.length - 1];
+      dst = portAt.get(`${row}:in:${hx - S[face][0]},${hy - S[face][1]},${face}`) ?? NONE;
+    }
+    // A closed loop: no tail was found, so the sim cut it somewhere and its
+    // last cell feeds its first.
+    let ring = false;
+    if (src === NONE && dst === NONE && seg.cells.length > 1) {
+      const nxt = sim.nextCell(...seg.cells[seg.cells.length - 1]);
+      const [fx, fy] = seg.cells[0];
+      ring = !!nxt && nxt[0][0] === fx && nxt[0][1] === fy;
+    }
+    const chain = { run: i, sid: seg.sid, L, beadStart: start, src, dst, ring, direct: false };
+    chains.push(chain);
+    if (src !== NONE) ports[src].link = L > 0 ? start : NONE;
+    if (dst !== NONE) ports[dst].link = L > 0 ? start + L - 1 : NONE;
+    // Springs, in order along the chain.
+    if (src !== NONE) springs.push([portRef(src), start, ci]);
+    for (let k = 0; k + 1 < L; k++) springs.push([start + k, start + k + 1, ci]);
+    if (dst !== NONE) springs.push([start + L - 1, portRef(dst), ci]);
+    if (ring && L > 2) springs.push([start + L - 1, start, ci]);
+  });
+
+  // --- direct hand-offs: a chain of no beads ----------------------------------------
+  for (const [srcRow, srcCh, dstRow, dstCh] of sim.edges) {
+    const ga = gates[gateOfRow.get(srcRow)], gb = gateOfRow.get(dstRow);
+    if (!ga || gb === undefined) continue;
+    // The output face of srcRow, on channel srcCh, whose neighbour is dstRow.
+    let pa = NONE, pb = NONE;
+    for (const pi of ga.ports) {
+      const p = ports[pi];
+      if (p.io !== "out" || p.ch !== srcCh) continue;
+      const g = sim.gateOf.get(srcRow);
+      const f = g.outFaces.find(q => q.face === p.face && q.ch === p.ch && Math.abs(q.x + 0.5 + S[q.face][0] / 2 - ga.x - p.ox) < 1e-9 && Math.abs(q.y + 0.5 + S[q.face][1] / 2 - ga.y - p.oy) < 1e-9);
+      if (!f) continue;
+      const nx = f.x + S[f.face][0], ny = f.y + S[f.face][1];
+      if (sim.rowAt(nx, ny) !== dstRow) continue;
+      const k = portAt.get(`${dstRow}:in:${nx},${ny},${(f.face + 2) % 4}`);
+      if (k === undefined || ports[k].ch !== dstCh) continue;
+      pa = pi; pb = k;
+      break;
+    }
+    if (pa === NONE) continue;
+    const ci = chains.length;
+    chains.push({ run: -1, sid: 0, L: 0, beadStart: beadXYZ.length / 3, src: pa, dst: pb, ring: false, direct: true });
+    ports[pa].link = portRef(pb); ports[pb].link = portRef(pa);
+    ports[pa].rest = ports[pb].rest = DIRECT_REST;
+    springs.push([portRef(pa), portRef(pb), ci]);
+  }
+
+  // --- centre everything on the board's middle ---------------------------------------
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (const g of gates) { x0 = Math.min(x0, g.x - g.w / 2); x1 = Math.max(x1, g.x + g.w / 2); y0 = Math.min(y0, g.y - g.h / 2); y1 = Math.max(y1, g.y + g.h / 2); }
+  for (let i = 0; i < beadXYZ.length; i += 3) { x0 = Math.min(x0, beadXYZ[i]); x1 = Math.max(x1, beadXYZ[i]); y0 = Math.min(y0, beadXYZ[i + 1]); y1 = Math.max(y1, beadXYZ[i + 1]); }
+  if (!isFinite(x0)) { x0 = y0 = x1 = y1 = 0; }
+  const mx = (x0 + x1) / 2, my = (y0 + y1) / 2;
+  for (const g of gates) { g.x -= mx; g.y -= my; }
+  for (let i = 0; i < beadXYZ.length; i += 3) { beadXYZ[i] -= mx; beadXYZ[i + 1] -= my; }
+
+  const nBeads = beadXYZ.length / 3;
+  // Each bead's two neighbours along its chain, as spring-end refs.
+  const beadPrev = new Int32Array(nBeads).fill(NONE), beadNext = new Int32Array(nBeads).fill(NONE);
+  for (const c of chains) {
+    if (c.direct) continue;
+    const s = c.beadStart, L = c.L;
+    for (let k = 0; k < L; k++) {
+      beadPrev[s + k] = k > 0 ? s + k - 1 : c.src !== NONE ? portRef(c.src) : c.ring && L > 2 ? s + L - 1 : NONE;
+      beadNext[s + k] = k < L - 1 ? s + k + 1 : c.dst !== NONE ? portRef(c.dst) : c.ring && L > 2 ? s : NONE;
+    }
+  }
+  // Each bead's rest length to its previous and next neighbour. One tile,
+  // except a spring touching a buried tile: its starting length, so a tunnel
+  // keeps its dip rather than pulling its chain taut -- a straight span of
+  // k+1 tiles cannot dip below the board at unit spacing. Port ends rest
+  // at the port's own length (the stat table); these are bead-to-bead.
+  const beadRest = new Float32Array(nBeads * 2).fill(BEAD_REST);
+  const at = (i) => [beadXYZ[i * 3], beadXYZ[i * 3 + 1], beadXYZ[i * 3 + 2]];
+  for (let i = 0; i < nBeads; i++) {
+    for (const [slot, j] of [[0, beadPrev[i]], [1, beadNext[i]]]) {
+      if (j < 0 || (beadXYZ[i * 3 + 2] === 0 && beadXYZ[j * 3 + 2] === 0)) continue;
+      const a = at(i), b = at(j);
+      beadRest[i * 2 + slot] = Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+    }
+  }
+  return {
+    gates, ports, chains, springs, runChain, beadRest,
+    nBeads,
+    beadXYZ: Float32Array.from(beadXYZ),
+    beadChain: Int32Array.from(beadChain), beadIdx: Int32Array.from(beadIdx),
+    beadPrev, beadNext,
+    extent: [x1 - x0, y1 - y0],
+    itemCap: chains.reduce((n, c) => n + (c.direct ? 0 : c.L + 2), 0),
+  };
+}
+
+// Random initial conditions for a graph: gates anywhere in a cube sized to
+// the board, each chain's beads along the line between its ports (or from
+// its source, or a random point, onward), jittered. Returns
+// { beadXYZ, gateXYZ } and leaves the graph alone; gates start unrotated.
+export function scatterPositions(graph, rnd = Math.random) {
+  const side = Math.max(8, Math.cbrt(graph.extent[0] * graph.extent[1] * 8));
+  const r = () => (rnd() - 0.5) * side;
+  const gateXYZ = new Float32Array(graph.gates.length * 3);
+  graph.gates.forEach((g, i) => { gateXYZ[i * 3] = r(); gateXYZ[i * 3 + 1] = r(); gateXYZ[i * 3 + 2] = r(); });
+  const anchor = (p) => {
+    const P = graph.ports[p], g = P.gate;
+    return [gateXYZ[g * 3] + P.ox, gateXYZ[g * 3 + 1] + P.oy, gateXYZ[g * 3 + 2]];
+  };
+  const beadXYZ = new Float32Array(graph.nBeads * 3);
+  for (const c of graph.chains) {
+    if (c.direct || c.L === 0) continue;
+    const a = c.src !== NONE ? anchor(c.src) : [r(), r(), r()];
+    const b = c.dst !== NONE ? anchor(c.dst) : [a[0] + (rnd() - 0.5) * c.L, a[1] + (rnd() - 0.5) * c.L, a[2] + (rnd() - 0.5) * c.L];
+    for (let k = 0; k < c.L; k++) {
+      const t = (k + 1) / (c.L + 1), i = (c.beadStart + k) * 3;
+      for (let d = 0; d < 3; d++) beadXYZ[i + d] = a[d] + (b[d] - a[d]) * t + (rnd() - 0.5) * 0.5;
+    }
+  }
+  return { beadXYZ, gateXYZ };
+}
+
+// The tick's items, for drawing: per item its chain, its closed-form
+// position (cells from the tail cell's centre, so bead k is position k and
+// L is the hand-off into the next machine) and its value, as four floats
+// [chain, pos, value, 0] into `out`. `src` is a FastSim (its arrays read
+// directly) or a Sim. Returns the number of items written.
+export function fillTokens(src, graph, alpha, out) {
+  let n = 0;
+  const max = out.length >> 2;
+  if (src.base) {
+    // FastSim: its run i is sim.order[i].
+    const f = src, t = f.tick, v = f.v, d = f.d, U = f.sim.UNIT;
+    for (let i = 0; i < f.N && n < max; i++) {
+      const head = f.head[i], tail = f.tail[i];
+      if (head === tail) continue;
+      const L = f.L[i], b = f.base[i], m = f.mask[i], lim = f.lim[i];
+      const anchor = Math.min(f.anchor[i] + alpha * v, L), ci = graph.runChain[i];
+      for (let k = head; k < tail && n < max; k++) {
+        let age = t - f.enter[b + (k & m)] + alpha;
+        if (age > lim) age = lim;
+        const un = age * v, pk = anchor - (k - head) * d;
+        const o = n * 4;
+        out[o] = ci; out[o + 1] = (un < pk ? un : pk) / U; out[o + 2] = f.payload[b + (k & m)]; out[o + 3] = 0;
+        n++;
+      }
+    }
+    return n;
+  }
+  const sim = src;
+  sim.order.forEach((seg, i) => {
+    for (let k = seg.head; k < seg.tail && n < max; k++) {
+      const o = n * 4;
+      out[o] = graph.runChain[i];
+      out[o + 1] = sim.positionOf(seg, k, sim.tick, alpha) / sim.UNIT;
+      out[o + 2] = seg.payload[k % seg.cap]; out[o + 3] = 0;
+      n++;
+    }
+  });
+  return n;
+}

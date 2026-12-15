@@ -1,0 +1,148 @@
+// Graph3D's model (graph3d/graph.js) against the simulation it is built
+// from: every run a chain of its own length, every connection the sim makes
+// a spring, the board layout satisfying the springs' rest lengths with each
+// port facing its bead, and the tokens exactly the closed form's items.
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync, existsSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { dirname, join } from "node:path";
+import { Board } from "../board.js";
+import { Sim } from "../sim.js";
+import { FastSim } from "../fastsim.js";
+import { installWebTypes } from "../webtypes.js";
+import { buildGraph, scatterPositions, fillTokens, NONE, portRef, refPort, PORT_REST, DIRECT_REST } from "../graph3d/graph.js";
+
+const here = dirname(fileURLToPath(import.meta.url));
+const T = installWebTypes(JSON.parse(readFileSync(join(here, "..", "types.json"), "utf8")));
+const SAVES = [
+  join(here, "..", "..", "cpu.npz"),
+  join(here, "..", "..", "Ram2.npz"),
+  join(here, "..", "saves", "GameOfLife_SLOW.npz"),
+  join(here, "..", "saves", "List processing.npz"),
+].filter(existsSync);
+
+async function load(path) {
+  const b = readFileSync(path);
+  return new Sim(T, await Board.fromNpz(T, b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength)));
+}
+
+const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+const beadAt = (g, i) => [g.beadXYZ[i * 3], g.beadXYZ[i * 3 + 1], g.beadXYZ[i * 3 + 2]];
+const anchorAt = (g, p) => { const P = g.ports[p], G = g.gates[P.gate]; return [G.x + P.ox, G.y + P.oy, 0]; };
+const endAt = (g, ref) => (ref >= 0 ? beadAt(g, ref) : anchorAt(g, refPort(ref)));
+
+test("there are saves to check", () => assert.ok(SAVES.length >= 3, `found ${SAVES.length}`));
+
+for (const path of SAVES) {
+  const name = path.split("/").pop();
+
+  test(`${name}: chains, springs and ports match the sim`, async () => {
+    const sim = await load(path);
+    const g = buildGraph(sim);
+    assert.equal(g.gates.length, sim.gates.length);
+    g.gates.forEach((G, i) => assert.equal(G.row, sim.gates[i].row));
+    // One chain per run, of the run's length, then one per direct edge.
+    const runs = g.chains.filter(c => !c.direct);
+    assert.equal(runs.length, sim.order.length);
+    assert.equal(g.nBeads, sim.order.reduce((n, s) => n + s.length, 0));
+    sim.order.forEach((seg, i) => {
+      const c = g.chains[g.runChain[i]];
+      assert.equal(c.L, seg.length);
+      assert.equal(c.src !== NONE, !!seg.srcRow, `run ${i} source`);
+      assert.equal(c.dst !== NONE, !!seg.dstRow, `run ${i} destination`);
+      if (c.src !== NONE) { const P = g.ports[c.src]; assert.equal(g.gates[P.gate].row, seg.srcRow); assert.equal(P.ch, seg.srcCh); assert.equal(P.io, "out"); }
+      if (c.dst !== NONE) { const P = g.ports[c.dst]; assert.equal(g.gates[P.gate].row, seg.dstRow); assert.equal(P.ch, seg.dstCh); assert.equal(P.io, "in"); }
+    });
+    const direct = g.chains.filter(c => c.direct);
+    assert.equal(direct.length, sim.edges.length, "every direct hand-off is a chain");
+    // Springs: L-1 inside a run, one per connected end, one more for a ring.
+    const per = new Map();
+    for (const [, , ci] of g.springs) per.set(ci, (per.get(ci) || 0) + 1);
+    g.chains.forEach((c, ci) => {
+      const want = c.direct ? 1 : Math.max(0, c.L - 1) + (c.src !== NONE) + (c.dst !== NONE) + (c.ring && c.L > 2 ? 1 : 0);
+      assert.equal(per.get(ci) || 0, want, `chain ${ci}`);
+    });
+    // Each linked port links back the way its spring does.
+    for (const [a, b] of g.springs) {
+      if (a < -1) assert.equal(g.ports[refPort(a)].link, b);
+      if (b < -1) assert.equal(g.ports[refPort(b)].link, a);
+    }
+    // Bead neighbours are consistent with the springs.
+    for (const [a, b] of g.springs) {
+      if (a >= 0) assert.ok(g.beadNext[a] === b || g.beadPrev[a] === b);
+      if (b >= 0) assert.ok(g.beadPrev[b] === a || g.beadNext[b] === a);
+    }
+  });
+
+  test(`${name}: the board layout rests every spring, ports facing their beads`, async () => {
+    const sim = await load(path);
+    const g = buildGraph(sim);
+    let checked = 0, ports = 0, direct = 0, buried = 0;
+    for (const [a, b] of g.springs) {
+      const pa = endAt(g, a), pb = endAt(g, b);
+      if (a >= 0 && b >= 0) {
+        // Bead to bead: each end's rest length is the spring's length now --
+        // one tile, or a tunnel's starting length -- the same from both ends.
+        const ra = g.beadRest[a * 2 + (g.beadNext[a] === b ? 1 : 0)], rb = g.beadRest[b * 2 + (g.beadPrev[b] === a ? 0 : 1)];
+        assert.ok(Math.abs(dist(pa, pb) - ra) < 1e-5 && Math.abs(ra - rb) < 1e-6, `rest ${ra}/${rb} at length ${dist(pa, pb)}`);
+        if (pa[2] === 0 && pb[2] === 0) { assert.equal(ra, 1); checked++; } else buried++;
+      } else if (a < -1 && b < -1) {
+        assert.ok(dist(pa, pb) < 1e-6, "a direct hand-off's two faces coincide");
+        direct++;
+      } else {
+        const p = refPort(a < -1 ? a : b), bead = a < -1 ? pb : pa, P = g.ports[p];
+        assert.equal(P.rest, PORT_REST);
+        assert.ok(Math.abs(dist(pa, pb) - PORT_REST) < 1e-6);
+        // Out along the port's normal.
+        const an = anchorAt(g, p);
+        assert.ok(Math.abs(an[0] + P.nx * PORT_REST - bead[0]) < 1e-6 && Math.abs(an[1] + P.ny * PORT_REST - bead[1]) < 1e-6, "the port faces its bead");
+        ports++;
+      }
+    }
+    for (const c of g.chains) if (c.direct) assert.equal(g.ports[c.src].rest, DIRECT_REST);
+    assert.ok(checked > 50 && ports > 10 && buried > 10 && direct > 10, `vacuous: ${checked} bead springs, ${buried} buried, ${ports} port springs, ${direct} direct`);
+    // Every port anchor sits on its gate's surface.
+    for (const P of g.ports) {
+      const G = g.gates[P.gate];
+      assert.ok(Math.abs(Math.abs(P.ox) - G.w / 2) < 1e-9 || Math.abs(Math.abs(P.oy) - G.h / 2) < 1e-9, "anchor on the box");
+    }
+  });
+
+  test(`${name}: tokens are the closed form's items, at any alpha`, async () => {
+    const a = await load(path), b = await load(path);
+    const g = buildGraph(a);
+    const fast = FastSim.supports(b) ? new FastSim(b) : null;
+    const outA = new Float32Array(g.itemCap * 4 + 4), outB = new Float32Array(g.itemCap * 4 + 4);
+    let seen = 0;
+    for (let t = 0; t < 120; t++) {
+      a.step(); fast ? fast.step() : b.step();
+      if (t % 7) continue;
+      for (const alpha of [0, 0.37, 0.99]) {
+        const na = fillTokens(a, g, alpha, outA), nb = fillTokens(fast || b, g, alpha, outB);
+        assert.equal(na, nb);
+        // Same multiset per chain: the FastSim walks runs in the same order.
+        for (let i = 0; i < na * 4; i++) assert.ok(Math.abs(outA[i] - outB[i]) < 1e-4 || Object.is(outA[i], outB[i]), `tick ${t} alpha ${alpha} slot ${i}: ${outA[i]} vs ${outB[i]}`);
+        for (let i = 0; i < na; i++) {
+          const c = g.chains[outA[i * 4]], p = outA[i * 4 + 1];
+          assert.ok(p >= -1e-6 && p <= c.L + 1e-6, `position ${p} on a chain of ${c.L}`);
+        }
+        seen += na;
+      }
+    }
+    assert.ok(seen > 0, "no items ever");
+  });
+}
+
+test("scatter keeps every chain's beads between its ports", async () => {
+  const sim = await load(SAVES[0]);
+  const g = buildGraph(sim);
+  let s = 1;
+  const rnd = () => ((s = (s * 1664525 + 1013904223) >>> 0) / 2 ** 32);
+  const { beadXYZ, gateXYZ } = scatterPositions(g, rnd);
+  assert.equal(beadXYZ.length, g.nBeads * 3);
+  assert.equal(gateXYZ.length, g.gates.length * 3);
+  assert.ok(beadXYZ.every(Number.isFinite) && gateXYZ.every(Number.isFinite));
+  assert.ok(portRef(0) === -2 && refPort(-2) === 0);
+});

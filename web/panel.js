@@ -116,6 +116,8 @@ export class Panel {
     this.saveBinding = null;
     board.addButton({ title: "Open .npz…" }).on("click", () => cb.onOpenFile());
     board.addButton({ title: "Fit board" }).on("click", () => cb.onFit());
+    // Graph3D (graph3d.md): this board as a tangle of springs, in a new tab.
+    board.addButton({ title: "Open in 3D view" }).on("click", () => cb.onOpen3D?.());
 
     // Browser saves: the board as it stands, kept in this browser under a
     // name. The list below picks one to load, download as an .npz, or

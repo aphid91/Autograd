@@ -5207,6 +5207,28 @@ programs whose failure is an extra output). One rule is **defensive**:
 an input stub never faces off the stamp's west edge -- inputs sit at x = 0
 and everything they feed is east, so the router never picks west anyway.
 
+## Graph3D: the board as a tangle of springs
+
+**[graph3d.md](graph3d.md) is the design record and spec** -- read it first;
+it holds the reasoning, the decisions and the slices to come. In short:
+[graph3d.html](graph3d.html) shows a board's simulation as a 3D graph --
+gates as rigid boxes, each belt run a chain of beads (one per tile, buried
+underground tiles included) between the ports it joins -- simulated by a
+position-based solver on **WebGPU** at an adjustable temperature, with the
+game's own exact tick (`FastSim`) driving the tokens along the chains. It is
+an experiment toward a substrate whose runs grow and shrink (Parks'
+algorithm), not an editor: nothing in 3D edits the board.
+
+- **Reached** from the editor's **Board > Open in 3D view** (the board goes
+  to the browser saves as `(3D view)` and a new tab opens on it), or
+  directly, choosing any browser save, bundled save or `.npz`.
+- **Its only coupling to the app** is reading: `Board`, `Sim`, `FastSim`,
+  `saves.js`. Nothing in the editor, the sim or the renderer knows it exists
+  beyond that one button.
+- `tests/graph3d.test.mjs` (in the suite) holds the graph to the sim;
+  `tests/graph3d_gpu.mjs` (by hand) runs the page in headless Chromium on
+  WebGPU -- see "Testing".
+
 ## Saving
 
 The panel's **Board** folder saves the board **to this browser** under a
@@ -5576,6 +5598,7 @@ nothing at all -- three checks that could not fail.
 | `wasmsim.js` | the fast tick in WebAssembly: a FastSim whose arrays live in the module's memory and whose step is `fastsim.wasm` (see "The WebAssembly tick") |
 | `wasm/fastsim.c`, `fastsim.wasm` | the step in C, and its build (committed; `tools/build_wasm.sh`) |
 | `chunktap.js` | the fast tick's audio: run activity and binned fires per chunk of ticks, for the synth (see "Chunked audio") |
+| `graph3d.html`, `graph3d/*.js` | Graph3D, the 3D spring-graph view (see [graph3d.md](graph3d.md)): `graph.js` the model (pure), `physics.js` the WebGPU solver, `render.js` the WebGPU renderer, `main.js` the page |
 | `flow.js` | where items are drawn: belt paths, the machines' internal links and wait points, the tick animated from the forecast |
 | `ui.js` | the shell's state and DOM: modes, sim and turn buttons, thumb pads, swatches, long press, picker |
 | `tools.js` | the tool catalog (from `types.json`) and the swatch drawings |
@@ -5678,3 +5701,27 @@ Playwright with phone emulation (`devices['Pixel 7']`) and CDP
 Python (`entities[:,0] != 0`, grouped by type) to confirm a save parsed.
 Measured on `cpu.npz` (4.9k entities) with the CPU throttled 4×: about 10 ms
 a frame with the whole board visible, and 2–5 ms zoomed in.
+
+**Graph3D in a browser** ([tests/graph3d_gpu.mjs](tests/graph3d_gpu.mjs),
+by hand: a few minutes):
+
+```bash
+bash web/build.sh /tmp/g3site && node web/tests/graph3d_gpu.mjs /tmp/g3site "CPU experiments" /tmp/g3out
+```
+
+Headless Chromium runs WebGPU on SwiftShader (`--enable-unsafe-webgpu
+--use-webgpu-adapter=swiftshader`, on a `localhost` page: `about:blank` is
+not a secure context and has no `navigator.gpu`). Two traps, both found the
+hard way:
+
+- **Configuring a WebGPU canvas destroys the device** there, at once, with
+  every launch flag tried (reason `destroyed`, no `destroy()` called, on a
+  20-line page too). So the page has an **`?offscreen`** mode that draws
+  into a texture instead, and `graph3d.snapshot()` reads the picture back;
+  the check uses it. The canvas path itself is only exercised in a real
+  browser.
+- **SwiftShader manages about 2-3 frames a second** on `cpu.npz`, and
+  `requestAnimationFrame` still fires at 60: the page keeps **one frame in
+  flight** (`queue.onSubmittedWorkDone()`), or frames pile up and any
+  readback waits behind the whole backlog -- which first read as a hang.
+  The check therefore waits for GPU frames (`gpuTotal`), never for time.

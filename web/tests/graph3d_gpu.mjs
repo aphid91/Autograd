@@ -1,0 +1,138 @@
+// Graph3D in a real browser: WebGPU on headless Chromium (SwiftShader).
+// Not part of the suite (it needs a built site, a browser and a few minutes
+// of CPU rasterising); run by hand:
+//
+//   bash web/build.sh /tmp/g3site && node web/tests/graph3d_gpu.mjs /tmp/g3site [BOARD] [OUT_DIR]
+//
+// Loads graph3d.html on BOARD (a bundled save's name, "CPU experiments" by
+// default), fails on any page error or WebGPU validation error, and checks
+// the physics:
+//   - at temperature 0 with bending off, the board layout is exactly at
+//     rest: every spring at its rest length, so nothing moves;
+//   - heated and played, every bead and gate stays finite and bounded, and
+//     the chains keep their rest lengths to within a stretch tolerance;
+//   - tokens are drawn while the tick runs.
+// Writes screenshots (top view, then orbited) to OUT_DIR.
+
+import { createServer } from "node:http";
+import { readFile, writeFile } from "node:fs/promises";
+import { extname, join } from "node:path";
+import { chromium } from "/opt/node22/lib/node_modules/playwright/index.mjs";
+
+const [site, boardName = "CPU experiments", outDir = site] = process.argv.slice(2);
+if (!site) { console.error("usage: graph3d_gpu.mjs SITE_DIR [BOARD] [OUT_DIR]"); process.exit(2); }
+const TYPES = { ".html": "text/html", ".js": "text/javascript", ".json": "application/json", ".wasm": "application/wasm", ".css": "text/css" };
+const server = createServer(async (req, res) => {
+  try {
+    const path = decodeURIComponent(new URL(req.url, "http://x").pathname);
+    const data = await readFile(join(site, path === "/" ? "index.html" : path));
+    res.writeHead(200, { "content-type": TYPES[extname(path)] || "application/octet-stream" });
+    res.end(data);
+  } catch { res.writeHead(404); res.end(); }
+}).listen(0);
+const port = server.address().port;
+
+const browser = await chromium.launch({ args: ["--enable-unsafe-webgpu", "--use-webgpu-adapter=swiftshader"] });
+const page = await browser.newPage({ viewport: { width: 640, height: 480 } });
+const errors = [];
+page.on("pageerror", (e) => errors.push(`pageerror: ${e.message}`));
+page.on("console", (m) => { if (m.type() === "error" || m.type() === "warning") errors.push(`${m.type()}: ${m.text()}`); });
+// The picture, read back from the offscreen target (a headless browser
+// cannot present a WebGPU canvas).
+const shot = async (path) => {
+  const url = await page.evaluate(() => window.graph3d.snapshot());
+  if (!url) throw new Error("no frame to snapshot");
+  await writeFile(path, Buffer.from(url.split(",")[1], "base64"));
+};
+const fail = async (why) => { console.error("FAIL:", why); console.error(errors.join("\n")); await browser.close(); server.close(); process.exit(1); };
+
+await page.goto(`http://localhost:${port}/graph3d.html?offscreen&board=${encodeURIComponent(boardName)}`);
+await page.waitForFunction(() => window.graph3d?.ren && window.graph3d.tex || window.graph3d?.lastError, null, { timeout: 120000 });
+const stats = await page.evaluate(() => { const g = window.graph3d.graph; return { gates: g.gates.length, beads: g.nBeads, springs: g.springs.length, err: window.graph3d.lastError }; });
+console.log("loaded", boardName, stats);
+if (stats.err) await fail(stats.err);
+
+// Wait for n more GPU frames (SwiftShader manages a few a second).
+const frames = async (n) => {
+  const at = await page.evaluate(() => window.graph3d.gpuTotal || 0);
+  await page.waitForFunction((f) => (window.graph3d.gpuTotal || 0) >= f, at + n, { timeout: 600000, polling: 250 });
+};
+
+// The physics, read back: bead positions and gate states.
+const readBack = () => page.evaluate(async () => {
+  const s = window.graph3d, r = await s.phys.read(), g = s.graph;
+  const bead = (i) => [r.beads[i * 4], r.beads[i * 4 + 1], r.beads[i * 4 + 2]];
+  let maxAbs = 0, finite = true, worst = 0, sum = 0, n = 0;
+  for (let i = 0; i < g.nBeads * 4; i++) { if (!Number.isFinite(r.beads[i])) finite = false; else maxAbs = Math.max(maxAbs, Math.abs(r.beads[i])); }
+  for (let i = 0; i < g.gates.length * 8; i++) if (!Number.isFinite(r.gates[i])) finite = false;
+  for (const [a, b] of g.springs) {
+    if (a < 0 || b < 0) continue;
+    const p = bead(a), q = bead(b), d = Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]);
+    const buried = g.beadXYZ[a * 3 + 2] !== 0 || g.beadXYZ[b * 3 + 2] !== 0;   // a buried tile starts below the board
+    const e = Math.abs(d - 1);
+    sum += e; n++;
+    if (!buried) worst = Math.max(worst, e);
+  }
+  return { finite, maxAbs, worstStretch: worst, meanStretch: sum / Math.max(1, n), beads: Array.from(r.beads.slice(0, 4 * Math.min(g.nBeads, 2000))) };
+});
+
+// Each GPU frame advances at most 1/30 s of physics; a few more substeps'
+// worth per frame keeps the run short.
+await page.evaluate(() => { window.graph3d.phys.p.speed = 3; });
+
+// 1. Cold: temperature 0, no bending: the board layout does not move.
+// Bending is off for this part: its rest shape is straight, so with it on
+// every corner of the board relaxes (that is the noodle physics, not a
+// fault). Without it the board layout must be an exact rest state.
+await page.evaluate(() => { const s = window.graph3d; s.phys.p.temperature = 0; s.phys.p.bend = 0; s.phys.layoutBoard(); });
+const before = await readBack();
+await frames(15);
+const cold = await readBack();
+let drift = 0;
+for (let i = 0; i < before.beads.length; i += 4) drift = Math.max(drift, Math.hypot(cold.beads[i] - before.beads[i], cold.beads[i + 1] - before.beads[i + 1], cold.beads[i + 2] - before.beads[i + 2]));
+console.log("cold:", { drift: drift.toFixed(3), worstStretch: cold.worstStretch.toFixed(3), meanStretch: cold.meanStretch.toFixed(3) });
+if (!cold.finite) await fail("cold: a non-finite position");
+if (drift > 0.05) await fail(`cold: the board layout is not at rest (a bead moved ${drift})`);
+await page.evaluate(() => { window.graph3d.phys.p.bend = 0.15; });
+await shot(join(outDir, "graph3d_top.png"));
+
+// 2. Hot and playing.
+await page.evaluate(() => { const s = window.graph3d; s.phys.p.temperature = 1.5; s.rate = 240; document.getElementById("play").click(); });
+await frames(40);
+const hot = await readBack();
+const tok = await page.evaluate(() => ({ tokens: window.graph3d.ren.nTokens, tick: (window.graph3d.fast || window.graph3d.sim).tick, fps: window.graph3d.fps }));
+console.log("hot:", { finite: hot.finite, maxAbs: hot.maxAbs.toFixed(1), worstStretch: hot.worstStretch.toFixed(3), meanStretch: hot.meanStretch.toFixed(3), ...tok });
+if (!hot.finite) await fail("hot: a non-finite position");
+if (hot.maxAbs > 5000) await fail(`hot: something flew off (${hot.maxAbs})`);
+if (hot.meanStretch > 0.5) await fail(`hot: the chains do not hold their length (mean ${hot.meanStretch})`);
+if (!(tok.tick > 0)) await fail("the tick did not run");
+await page.evaluate(() => { const c = window.graph3d.cam; c.yaw = 0.7; c.pitch = 0.5; });
+await frames(2);
+await shot(join(outDir, "graph3d_orbit.png"));
+// Close up on the gate with the most ports, to see noodles meet their ports.
+await page.evaluate(async () => {
+  const s = window.graph3d, r = await s.phys.read(), g = s.graph;
+  let best = 0;
+  g.gates.forEach((G, i) => { if (G.ports.length > g.gates[best].ports.length) best = i; });
+  s.cam.target = [r.gates[best * 8], r.gates[best * 8 + 1], r.gates[best * 8 + 2]];
+  s.cam.dist = 14; s.cam.yaw = 0.5; s.cam.pitch = 0.6;
+});
+await frames(2);
+await shot(join(outDir, "graph3d_close.png"));
+
+// 3. Scatter, then settle.
+await page.evaluate(() => { document.getElementById("scatter").click(); window.graph3d.phys.p.temperature = 0.05; });
+await frames(80);
+const sc = await readBack();
+console.log("scattered:", { finite: sc.finite, maxAbs: sc.maxAbs.toFixed(1), meanStretch: sc.meanStretch.toFixed(3) });
+if (!sc.finite) await fail("scatter: a non-finite position");
+await page.evaluate(() => window.graph3d.frameLive());
+await page.evaluate(() => { const c = window.graph3d.cam; c.yaw = 0.5; c.pitch = 0.35; });
+await frames(2);
+await shot(join(outDir, "graph3d_scatter.png"));
+
+const bad = errors.filter(e => !/GPU stall due to ReadPixels|powerPreference|Unrecognized feature/.test(e));
+if (bad.length) await fail(`browser errors:\n${bad.join("\n")}`);
+console.log("ok");
+await browser.close();
+server.close();

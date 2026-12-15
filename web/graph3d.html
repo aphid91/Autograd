@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Gates — 3D graph</title>
+<style>
+  :root { color-scheme: dark; --bg: #131418; --fg: #d8dbe2; --dim: #8a8f9a; --panel: rgba(24, 26, 32, 0.92); --line: #2c2f38; --acc: #e9c46a; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg); font: 13px/1.35 system-ui, sans-serif; overflow: hidden; }
+  canvas { display: block; width: 100vw; height: 100vh; touch-action: none; }
+  #bar { position: fixed; left: 8px; top: 8px; right: 8px; display: flex; gap: 6px; flex-wrap: wrap; align-items: center; pointer-events: none; }
+  #bar > * { pointer-events: auto; }
+  select, button, input[type=number] { background: var(--panel); color: var(--fg); border: 1px solid var(--line); border-radius: 6px; padding: 5px 8px; font: inherit; }
+  button { cursor: pointer; touch-action: manipulation; }
+  button.on { border-color: var(--acc); color: var(--acc); }
+  #board { max-width: 46vw; }
+  #panel { position: fixed; right: 8px; bottom: 8px; width: min(300px, calc(100vw - 16px)); background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; max-height: 60vh; overflow: auto; }
+  #panel.closed .body { display: none; }
+  #panel h3 { margin: 0; font-size: 12px; color: var(--dim); font-weight: 600; letter-spacing: .04em; text-transform: uppercase; cursor: pointer; user-select: none; }
+  .row { display: grid; grid-template-columns: 92px 1fr 48px; gap: 6px; align-items: center; margin: 5px 0; }
+  .row output { text-align: right; color: var(--dim); font-variant-numeric: tabular-nums; }
+  .row input[type=range] { width: 100%; }
+  .buttons { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
+  #stats { position: fixed; left: 8px; bottom: 8px; color: var(--dim); font-variant-numeric: tabular-nums; white-space: pre; pointer-events: none; font-size: 12px; }
+  #msg { position: fixed; inset: 0; display: none; align-items: center; justify-content: center; text-align: center; padding: 24px; color: var(--fg); }
+  #msg.show { display: flex; }
+  a { color: var(--acc); }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="bar">
+  <a href="./" title="Back to the editor"><button>Editor</button></a>
+  <select id="board" title="Board"></select>
+  <button id="open" title="Open an .npz file">Open…</button>
+  <input id="file" type="file" accept=".npz" hidden>
+  <button id="play">Play</button>
+  <input id="rate" type="number" min="0" max="100000" step="1" value="30" title="Ticks per second" style="width: 80px">
+  <button id="reset" title="Tick 0, every item gone, seeds back on">Reset</button>
+</div>
+<div id="panel">
+  <h3 id="ptitle">Physics</h3>
+  <div class="body">
+    <div class="row"><label for="temp">Temperature</label><input id="temp" type="range" min="0" max="1" step="0.001"><output></output></div>
+    <div class="row"><label for="damp">Damping</label><input id="damp" type="range" min="0" max="1" step="0.001"><output></output></div>
+    <div class="row"><label for="bend">Bending</label><input id="bend" type="range" min="0" max="0.6" step="0.01"><output></output></div>
+    <div class="row"><label for="align">Port align</label><input id="align" type="range" min="0" max="1" step="0.01"><output></output></div>
+    <div class="row"><label for="speed">Time scale</label><input id="speed" type="range" min="0" max="4" step="0.05"><output></output></div>
+    <div class="row"><label for="substeps">Substeps</label><input id="substeps" type="range" min="1" max="32" step="1"><output></output></div>
+    <div class="row"><label for="iters">Iterations</label><input id="iters" type="range" min="1" max="6" step="1"><output></output></div>
+    <div class="buttons">
+      <button id="collide" class="on">Collide</button>
+      <button id="ports" class="on">Ports</button>
+      <button id="layout" title="Back to the board's own layout">Board layout</button>
+      <button id="scatter" title="Random initial conditions">Scatter</button>
+      <button id="frame" title="Fit the view">Frame</button>
+    </div>
+  </div>
+</div>
+<div id="stats"></div>
+<div id="msg"></div>
+<script type="module" src="graph3d/main.js"></script>
+</body>
+</html>

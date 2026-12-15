@@ -3,7 +3,8 @@
 A design record and spec. It holds the brainstorm that produced the idea,
 the decisions taken, the model, and the build plan. The first slice is
 built (see "Slice 1: what was built"); everything after that section is
-still a plan.
+still a plan. The [web/CLAUDE.md](CLAUDE.md) section "Graph3D" points
+here.
 
 ## The idea
 
@@ -267,7 +268,8 @@ means no float atomics, which WGSL lacks, and it ports straight to CUDA.
 4. **Velocity** = (position - previous) / dt. For a gate, angular velocity
    comes from the orientation change.
 
-A weak pull toward the origin stops the whole tangle drifting off. Units
+An optional pull toward the origin exists, off by default (see "What
+slice 1 taught"). Units
 are cells. The defaults: bead radius 0.35, chain rest length 1, port-to-bead
 rest 0.5, gate sphere radius 0.45, port-to-port rest 0.2.
 
@@ -311,8 +313,41 @@ modules:
   bending, substeps and iterations; **Board layout** (back to the board's
   initial conditions) and **Scatter**.
 
+- **Reached** from the editor's **Board > Open in 3D view**: the board as it
+  stands is saved to the browser as `(3D view)` and a new tab opens on it.
+
 **Not in slice 1:** any rewriting, netlist input, window statistics beyond
 the afterglow, or tokens held inside gates.
+
+### What slice 1 taught
+
+- **No centring force.** A pull toward the origin proportional to distance
+  (meant to stop drift) squeezed the board: at temperature 0, beads at the
+  edge of `cpu.npz` moved 6 cells in a second and a half. It is off by
+  default. The thermal kicks are zero-mean, so the drift it guarded against
+  is a slow random walk.
+- **One GPU frame in flight.** `requestAnimationFrame` fires at 60 whatever
+  the GPU manages. Without a cap, a slow GPU (SwiftShader in tests: 2-3
+  frames a second on `cpu.npz`; plausibly a phone on a big board) queues
+  work without bound, and every readback waits behind the backlog. The page
+  waits on `queue.onSubmittedWorkDone()` before encoding the next frame.
+  The tick goes on meanwhile, and the skipped time is carried into the next
+  physics step (capped at 1/30 s).
+- **Headless Chromium cannot present a WebGPU canvas**: configuring one
+  destroys the device. Hence `?offscreen`, which draws into a texture, and
+  `snapshot()`. See web/CLAUDE.md, "Testing".
+- **Binding budget.** Every kernel fits 8 storage buffers. That is why the
+  gate headers, ports and spheres share one packed array, and why the
+  predict kernel does beads and gates from one bind group.
+- **Explicit bind group layouts.** `layout: "auto"` drops bindings an entry
+  point does not use. The port shader reads no beads, so its bind group
+  would not match an auto layout.
+- **A backtick in a WGSL comment ends the JS template string** holding the
+  shader. web/CLAUDE.md warns of this for GLSL, and it happened here anyway.
+
+Scale: `cpu.npz` has 1,021 gates, 1,395 chains (692 of them direct
+hand-offs), 4,228 beads, 5,514 springs and 346 buried tiles. `test` has
+3,400 gates and 19,572 beads; GameOfLife_SLOW has 57,856 beads.
 
 ## Slice 2: windows and Parks
 
