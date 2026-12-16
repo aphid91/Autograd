@@ -7,7 +7,7 @@
 // The length counts every spring of the chain: port to first bead, bead to
 // bead, last bead to port. The rest length is what the solver is holding
 // each to -- the bead's rest (a tunnel's own) times the segment length and
-// the chain's easing factor (Physics.restMul), a port's half-tile times the
+// the chain's easing factor (Physics.easeMul()), a port's half-tile times the
 // segment length.
 
 function qrot(q, v) {

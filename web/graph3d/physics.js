@@ -70,6 +70,7 @@ struct Params {
   collide: u32, maxSpeed: f32, gateScale: f32, restScale: f32,
   relax: f32, cellSize: f32, nSpawn: u32, pad2: u32,
   repel: f32, repelCell: f32, gHashMask: u32, gSlots: u32,
+  now: f32, easeTau: f32, pad3: u32, pad4: u32,
 };
 @group(0) @binding(0) var<uniform> P: Params;
 
@@ -188,7 +189,15 @@ const SOLVE = COMMON + /* wgsl */ `
 @group(0) @binding(5) var<storage, read_write> gOut: array<vec4f>;
 @group(0) @binding(6) var<storage, read> stat: array<vec4f>;
 @group(0) @binding(7) var<storage, read_write> grid: array<atomic<u32>>;
-@group(0) @binding(8) var<storage, read> rest: array<vec2f>;      // rest to prev, to next
+@group(0) @binding(8) var<storage, read> rest: array<vec4f>;      // rest to prev, to next; easing factor at t0, t0
+
+// Rest easing: a resized chain's rests start at factor m0 (so its total rest
+// is what it was) and relax to 1 as exp(-(now - t0) / tau). Evaluated here,
+// so easing a chain costs one write when it is resized and nothing after.
+fn easeMul(r: vec4f) -> f32 {
+  if (r.z == 1.0 || P.easeTau <= 0.0) { return 1.0; }
+  return 1.0 + (r.z - 1.0) * exp(-max(0.0, P.now - r.w) / P.easeTau);
+}
 
 // A gate's inverse mass at a point r from its centre, along direction n.
 fn gateW(g: u32, r: vec3f, n: vec3f) -> f32 {
@@ -223,7 +232,7 @@ fn sphereAt(s: u32) -> vec4f {   // centre, gate (bitcast)
     if (r == ${NONE}) { continue; }
     var q: vec3f; var wo: f32; var rl: f32;
     if (r >= 0) {
-      let o = posIn[u32(r)]; q = o.xyz; wo = o.w; rl = rest[i][side] * P.restScale;
+      let o = posIn[u32(r)]; q = o.xyz; wo = o.w; rl = rest[i][side] * P.restScale * easeMul(rest[i]);
     } else {
       let an = anchorOf(u32(-2 - r));
       q = an.a; rl = an.rest;
@@ -535,18 +544,23 @@ export class Physics {
 
     const buf = (bytes, usage = STORAGE) => device.createBuffer({ size: Math.max(16, bytes), usage });
     const B = this.b = {
-      params: buf(112, GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST),
+      params: buf(128, GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST),
       pos0: buf(nB * 16), pos1: buf(nB * 16), prev: buf(nB * 16), vel: buf(nB * 16),
       info: buf(info.byteLength),
       born: buf(16 * 256),
-      rest: buf(graph.beadRest.byteLength),
+      rest: buf(nB * 16),
       gs0: buf(nG * 32), gs1: buf(nG * 32), gprev: buf(nG * 32), gvel: buf(nG * 32),
       stat: buf(stat.byteLength),
       grid: buf((H + H * SLOTS) * 4),
       ggrid: buf((this.GH + this.GH * G_SLOTS) * 4),
     };
     device.queue.writeBuffer(B.info, 0, info);
-    if (nB) device.queue.writeBuffer(B.rest, 0, graph.beadRest);
+    // Per bead: its two rests, then its chain's easing (factor at t0, t0).
+    this.restData = new Float32Array(Math.max(1, nB) * 4);
+    for (let i = 0; i < nB; i++) { this.restData[i * 4] = graph.beadRest[i * 2]; this.restData[i * 4 + 1] = graph.beadRest[i * 2 + 1]; this.restData[i * 4 + 2] = 1; }
+    this.ease = new Map();   // chain -> { m0, t0 }, for easeMul() on the CPU
+    this.time = 0;           // seconds of step(), the shader's now
+    if (nB) device.queue.writeBuffer(B.rest, 0, this.restData);
     device.queue.writeBuffer(B.stat, 0, stat);
 
     // Pipelines with explicit layouts: [uniform, then each storage binding
@@ -578,7 +592,7 @@ export class Physics {
       solveBA: [so.pipes, so.group([B.pos1, B.pos0, B.info, B.gs1, B.gs0, B.stat, B.grid, B.rest])],
       velocity: [ve.pipes, ve.group([B.pos0, B.prev, B.vel, B.gs0, B.gprev, B.gvel])],
     };
-    this.paramsData = new ArrayBuffer(112);
+    this.paramsData = new ArrayBuffer(128);
     this.layoutBoard();
   }
 
@@ -621,23 +635,31 @@ export class Physics {
     this.device.queue.writeBuffer(this.b.stat, 0, this.statData, 0, this.nG * 8);
   }
 
-  // A chain's rest-length factor (rest easing, main.js): its beads' rests
-  // times `mul`, written for that chain's slots alone.
-  setRestMul(ci, mul) {
-    const c = this.graph.chains[ci], base = this.graph.beadRest;
+  // Rest easing (main.js): chain ci's rests start at factor m0 now and
+  // relax back to 1 on the GPU (easeMul() in the shader). One write, of the
+  // chain's own slots.
+  setEase(ci, m0) {
+    const c = this.graph.chains[ci];
     if (!c || !c.cap) return;
-    (this.restMul ||= new Map());
-    if (mul === 1) this.restMul.delete(ci); else this.restMul.set(ci, mul);
-    const a = c.beadStart * 2, n = c.cap * 2, out = new Float32Array(n);
-    for (let k = 0; k < n; k++) out[k] = base[a + k] * mul;
-    this.device.queue.writeBuffer(this.b.rest, a * 4, out);
+    if (m0 === 1) this.ease.delete(ci); else this.ease.set(ci, { m0, t0: this.time });
+    const d = this.restData, a = c.beadStart, n = c.cap;
+    for (let k = a; k < a + n; k++) { d[k * 4 + 2] = m0; d[k * 4 + 3] = this.time; }
+    this.device.queue.writeBuffer(this.b.rest, a * 16, d, a * 4, n * 4);
+  }
+  // Chain ci's easing factor now: the shader's formula.
+  easeMul(ci) {
+    const e = this.ease.get(ci), tau = this.p.restEase;
+    if (!e || !(tau > 0)) return 1;
+    const m = 1 + (e.m0 - 1) * Math.exp(-Math.max(0, this.time - e.t0) / tau);
+    if (Math.abs(m - 1) < 1e-4) { this.ease.delete(ci); return 1; }
+    return m;
   }
 
   // Per bead: prev, next, chain (-1: a retired slot), index.
-  buildInfo() {
-    const g = this.graph, nB = this.nB;
-    const info = new Int32Array(Math.max(1, nB) * 4);
-    for (let i = 0; i < nB; i++) {
+  buildInfo(from = 0, to = this.nB) {
+    const g = this.graph;
+    const info = (this.infoData ||= new Int32Array(Math.max(1, this.nB) * 4));
+    for (let i = from; i < to; i++) {
       info[i * 4] = g.beadPrev[i]; info[i * 4 + 1] = g.beadNext[i];
       info[i * 4 + 2] = g.beadLive[i] ? g.beadChain[i] : -1; info[i * 4 + 3] = g.beadIdx[i];
     }
@@ -645,11 +667,27 @@ export class Physics {
   }
 
   // After a rewrite (graph.js setLength()): new links and live flags, and
-  // the born beads to place -- [{ bead, from, to, j, n }].
-  relinked(born = []) {
+  // the born beads to place -- [{ bead, from, to, j, n }]. With `chains`,
+  // only those chains' bead slots and their two ports' links are written;
+  // without, everything.
+  relinked(born = [], chains = null) {
     const q = this.device.queue;
-    q.writeBuffer(this.b.info, 0, this.buildInfo());
-    q.writeBuffer(this.b.stat, 0, this.buildStat());
+    if (!chains) {
+      q.writeBuffer(this.b.info, 0, this.buildInfo());
+      q.writeBuffer(this.b.stat, 0, this.buildStat());
+    } else {
+      const g = this.graph, info = this.infoData, si = new Int32Array(this.statData.buffer);
+      for (const ci of chains) {
+        const c = g.chains[ci];
+        if (c.cap) { this.buildInfo(c.beadStart, c.beadStart + c.cap); q.writeBuffer(this.b.info, c.beadStart * 16, info, c.beadStart * 4, c.cap * 4); }
+        for (const pi of [c.src, c.dst]) {
+          if (pi < 0) continue;
+          const o = (this.portBase + pi * 3) * 4;
+          si[o + 7] = g.ports[pi].link;
+          q.writeBuffer(this.b.stat, (o + 4) * 4, this.statData, o + 4, 4);
+        }
+      }
+    }
     if (!born.length) return;
     this.pendingBorn = (this.pendingBorn || []).concat(born);
   }
@@ -718,6 +756,8 @@ export class Physics {
       this.device.queue.writeBuffer(this.b.born, 0, rec);
     }
     u[22] = born.length;
+    this.time += seconds;
+    f[28] = this.time; f[29] = p.restEase > 0 ? p.restEase : 0;
     this.device.queue.writeBuffer(this.b.params, 0, this.paramsData);
     const K = Math.max(1, p.iterations | 0);
     if (born.length) run(this.k.spawn, "main", born.length);
@@ -750,6 +790,19 @@ export class Physics {
       return out;
     };
     return { beads: await copy(B.pos0, this.nB * 16), gates: await copy(B.gs0, this.nG * 32) };
+  }
+
+  // A whole buffer's bytes, for checks (web/tests/graph3d_gpu.mjs: the
+  // per-chain writes against what a full rebuild would write).
+  async readBuffer(buf) {
+    const dst = this.device.createBuffer({ size: buf.size, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+    const enc = this.device.createCommandEncoder();
+    enc.copyBufferToBuffer(buf, 0, dst, 0, buf.size);
+    this.device.queue.submit([enc.finish()]);
+    await dst.mapAsync(GPUMapMode.READ);
+    const out = dst.getMappedRange().slice(0);
+    dst.unmap(); dst.destroy();
+    return out;
   }
 
   destroy() { for (const b of Object.values(this.b)) b.destroy(); }

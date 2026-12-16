@@ -5239,11 +5239,15 @@ algorithm), not an editor: nothing in 3D edits the board.
   ([graph3d/rewrite.js](graph3d/rewrite.js)). Parks' algorithm grows the
   smallest full run of an artificial deadlock (found locally, as a cycle of
   gates that made no progress in the window), and an optional rule shrinks
-  runs that stay slack. The tick is still the game's own: a rewrite writes
-  the FastSim back into its Sim, resizes the runs there (`resizeRun()`,
-  exact: it keeps every entry tick), and compiles a fresh FastSim. Each
-  rewritable chain reserves bead slots, so the GPU only appends or retires
-  beads and never reads anything back.
+  runs that stay slack. The tick is still the game's own: a rewrite resizes
+  the run on the FastSim's own arrays (`resizeFast()`, exact: it keeps every
+  entry tick, and is held tick for tick to the old write-back, resize and
+  recompile). Each rewritable chain reserves bead slots and a block of
+  spring slots, so a resize relinks that chain alone and writes only its
+  slots to the GPU, which never reads anything back: about 4 µs a resize
+  on a 1,366-run board. Shrinks queue and leave at a **shrinks / s** dial
+  in random order, never as a wave, and rest easing is evaluated in the
+  solver. See graph3d.md, "Rewrites in place, and a stream of shrinks".
 - `tests/graph3d.test.mjs` holds the graph to the sim,
   `tests/graph3d_rewrite.test.mjs` the resizing and the rules, and
   `tests/graph3d_status.test.mjs` the colours against the editor's rules,

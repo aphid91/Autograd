@@ -36,7 +36,6 @@ export function buildGraph(sim) {
   const T = sim.T, S = T.cell.DIR_STEPS;
   const gates = [], ports = [], chains = [];
   const beadXYZ = [], beadChain = [], beadIdx = [];
-  const springs = [];   // [refA, refB, chain]
 
   // --- gates and their ports ----------------------------------------------------
   // One graph gate per sim gate, in the sim's order (row order), so gate g is
@@ -162,16 +161,22 @@ export function buildGraph(sim) {
 
   const nBeads = beadXYZ.length / 3;
   const graph = {
-    gates, ports, chains, springs, runChain,
+    gates, ports, chains, runChain,
     nBeads,
     beadXYZ: Float32Array.from(beadXYZ),
     beadChain: Int32Array.from(beadChain), beadIdx: Int32Array.from(beadIdx),
     beadPrev: new Int32Array(nBeads), beadNext: new Int32Array(nBeads), beadLive: new Uint8Array(nBeads),
     extent: [x1 - x0, y1 - y0],
     itemCap: chains.reduce((n, c) => n + (c.direct ? 0 : c.cap + 2), 0),
-    springCap: chains.reduce((n, c) => n + (c.direct ? 1 : c.cap + 1), 0),
+    springCap: 0,
     revision: 0,
   };
+  // Each chain owns a fixed block of spring slots (springStart, springSlots),
+  // so a resize rewrites its own block alone (setLength()).
+  for (const c of chains) { c.springStart = graph.springCap; c.springSlots = c.direct ? 1 : c.cap + 1; graph.springCap += c.springSlots; }
+  graph.springSlot = new Int32Array(Math.max(1, graph.springCap) * 4);
+  graph.nSprings = 0;
+  Object.defineProperty(graph, "springs", { get: () => liveSprings(graph), enumerable: false });
   relink(graph);
   const { beadPrev, beadNext } = graph;
   // Each bead's rest length to its previous and next neighbour. One tile,
@@ -198,43 +203,66 @@ export function buildGraph(sim) {
 // bead's neighbours, which slots are live, the springs, and the port links.
 // Called by buildGraph() and after every rewrite (setLength()).
 export function relink(graph) {
-  const { chains, ports, beadPrev, beadNext, beadLive } = graph;
-  beadPrev.fill(NONE); beadNext.fill(NONE); beadLive.fill(0);
-  const springs = [];
-  chains.forEach((c, ci) => {
-    if (c.direct) {
-      ports[c.src].link = portRef(c.dst); ports[c.dst].link = portRef(c.src);
-      springs.push([portRef(c.src), portRef(c.dst), ci]);
-      return;
-    }
-    const s = c.beadStart, L = c.L;
-    for (let k = 0; k < L; k++) {
-      beadLive[s + k] = 1;
-      beadPrev[s + k] = k > 0 ? s + k - 1 : c.src !== NONE ? portRef(c.src) : c.ring && L > 2 ? s + L - 1 : NONE;
-      beadNext[s + k] = k < L - 1 ? s + k + 1 : c.dst !== NONE ? portRef(c.dst) : c.ring && L > 2 ? s : NONE;
-    }
-    if (c.src !== NONE) ports[c.src].link = L > 0 ? s : NONE;
-    if (c.dst !== NONE) ports[c.dst].link = L > 0 ? s + L - 1 : NONE;
-    // Springs, in order along the chain.
-    if (c.src !== NONE && L > 0) springs.push([portRef(c.src), s, ci]);
-    for (let k = 0; k + 1 < L; k++) springs.push([s + k, s + k + 1, ci]);
-    if (c.dst !== NONE && L > 0) springs.push([s + L - 1, portRef(c.dst), ci]);
-    if (c.ring && L > 2) springs.push([s + L - 1, s, ci]);
-  });
-  graph.springs = springs;
+  graph.beadPrev.fill(NONE); graph.beadNext.fill(NONE); graph.beadLive.fill(0);
+  graph.springSlot.fill(0);
+  graph.nSprings = 0;
+  graph.chains.forEach((c, ci) => linkChain(graph, ci));
   graph.revision++;
 }
 
-// A rewrite of chain `ci` to length L: the slots between the old and new
-// length come alive (or retire). Returns the beads that came alive, for the
-// GPU to place; refuses anything outside the reservation.
+// One chain's links, written over its own bead slots, its ports' links and
+// its own block of spring slots, and nothing else -- so a resize costs the
+// chain's reservation, not the board. A spring slot is (a, b, chain, live):
+// slot 0 the source port's spring, slot k (1..L-1) bead k-1 to bead k, slot
+// L the destination port's (or a ring's closing spring); dead slots have
+// live 0 and draw nothing.
+function linkChain(graph, ci) {
+  const { chains, ports, beadPrev, beadNext, beadLive, springSlot: sp } = graph;
+  const c = chains[ci], o = c.springStart * 4;
+  for (let j = 0; j < c.springSlots; j++) {
+    if (sp[o + j * 4 + 3]) graph.nSprings--;
+    sp[o + j * 4] = NONE; sp[o + j * 4 + 1] = NONE; sp[o + j * 4 + 2] = ci; sp[o + j * 4 + 3] = 0;
+  }
+  const put = (j, a, b) => { sp[o + j * 4] = a; sp[o + j * 4 + 1] = b; sp[o + j * 4 + 3] = 1; graph.nSprings++; };
+  if (c.direct) {
+    ports[c.src].link = portRef(c.dst); ports[c.dst].link = portRef(c.src);
+    put(0, portRef(c.src), portRef(c.dst));
+    return;
+  }
+  const s = c.beadStart, L = c.L;
+  for (let k = 0; k < c.cap; k++) {
+    if (k >= L) { beadLive[s + k] = 0; beadPrev[s + k] = NONE; beadNext[s + k] = NONE; continue; }
+    beadLive[s + k] = 1;
+    beadPrev[s + k] = k > 0 ? s + k - 1 : c.src !== NONE ? portRef(c.src) : c.ring && L > 2 ? s + L - 1 : NONE;
+    beadNext[s + k] = k < L - 1 ? s + k + 1 : c.dst !== NONE ? portRef(c.dst) : c.ring && L > 2 ? s : NONE;
+  }
+  if (c.src !== NONE) ports[c.src].link = L > 0 ? s : NONE;
+  if (c.dst !== NONE) ports[c.dst].link = L > 0 ? s + L - 1 : NONE;
+  if (c.src !== NONE && L > 0) put(0, portRef(c.src), s);
+  for (let k = 1; k < L; k++) put(k, s + k - 1, s + k);
+  if (c.dst !== NONE && L > 0) put(L, s + L - 1, portRef(c.dst));
+  if (c.ring && L > 2) put(L, s + L - 1, s);
+}
+
+// The live springs, in slot order: [a, b, chain] each. Built on demand (for
+// tests and the readout); the GPU reads springSlot itself.
+function liveSprings(graph) {
+  const sp = graph.springSlot, out = [];
+  for (let j = 0; j < graph.springCap; j++) if (sp[j * 4 + 3]) out.push([sp[j * 4], sp[j * 4 + 1], sp[j * 4 + 2]]);
+  return out;
+}
+
+// Resize a rewritable chain to L beads, in place: its own slots only (see
+// linkChain()). Returns the beads that came alive (to be placed), or null
+// if refused.
 export function setLength(graph, ci, L) {
   const c = graph.chains[ci];
   if (!c.rewritable || L < 1 || L > c.cap) return null;
   const born = [];
   for (let k = c.L; k < L; k++) born.push(c.beadStart + k);
   c.L = L;
-  relink(graph);
+  linkChain(graph, ci);
+  graph.revision++;
   return born;
 }
 

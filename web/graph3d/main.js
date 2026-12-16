@@ -8,7 +8,7 @@ import { FastSim } from "../fastsim.js";
 import { installWebTypes } from "../webtypes.js";
 import { openSaves, listSaves, getSave } from "../saves.js";
 import { buildGraph, scatterPositions, fillTokens, setLength } from "./graph.js";
-import { Rewriter, REWRITE_DEFAULTS, resizeRun } from "./rewrite.js";
+import { Rewriter, REWRITE_DEFAULTS, resizeFast, presizeRings } from "./rewrite.js";
 import { Physics, DEFAULTS } from "./physics.js";
 import { Renderer, orbit } from "./render.js";
 import { Panel } from "./panel.js";
@@ -128,7 +128,9 @@ panel = new Panel($("own-pane"), { params, target, slew, rw: rwOpts, view, sim: 
   onParams: () => { if (state.phys) Object.assign(state.phys.p, params); },
   // A change starts a fresh Rewriter (its hysteresis counts restart), the
   // lengths as they stand.
-  onRewrite: () => { if (state.graph) newRewriter(); },
+  // Options apply to the live rewriter: a new one would forget every run's
+  // slack count and the shrink queue on each slider move.
+  onRewrite: () => { if (state.rw) Object.assign(state.rw.o, rwOpts); },
   onView: () => { applyView(); applyTruth(); },
   onSave: () => saveSettings(),
   onSound: (on) => setSound(on),
@@ -386,6 +388,15 @@ async function loadBytes(bytes, name) {
 function rebuildView() {
   state.ren?.destroy(); state.phys?.destroy();
   state.graph = buildGraph(state.sim);
+  // Every run's ring big enough for its chain's reservation, so a resize
+  // never needs a bigger one (resizeFast() refuses then): a FastSim takes
+  // its ring sizes from the Sim, so it is recompiled if any grew.
+  const g0 = state.graph;
+  if (presizeRings(state.sim, (run) => g0.chains[g0.runChain[run]].cap) && state.fast) {
+    state.fast.writeTo(state.sim);
+    compileFast();
+    state.audio?.setFast(state.fast);
+  }
   state.phys = new Physics(state.device, state.graph);
   Object.assign(state.phys.p, params);
   state.ren = new Renderer(state.device, state.context, state.format, state.phys);
@@ -393,7 +404,6 @@ function rebuildView() {
   slewSizes(0);
   state.heat = new Float32Array(Math.max(4, state.graph.chains.length * 4));
   state.gScale = null; state.gHeat = null; state.cHeat = null; state.thick = null;
-  easing.clear();
   state.flash = new Float32Array(Math.max(1, state.graph.chains.length));
   state.gateCol = new Float32Array(Math.max(1, state.graph.gates.length) * 4);
   state.status = new StatusColours(state.graph, state.sim.board);
@@ -404,25 +414,16 @@ function rebuildView() {
 // A chain going from `from` to `to` beads first has its bead-to-bead rests
 // scaled so their total is what it was (old total / new total -- tunnel
 // rests included), and the factor then eases back to 1 over
-// params.restEase seconds. Without it a shrink pulled the noodle a tile
+// params.restEase seconds -- on the GPU (Physics.setEase(): one write per
+// resize, nothing per frame). Without it a shrink pulled the noodle a tile
 // tighter at once; with a wave of shrinks the whole board jumped.
-const easing = new Map();   // chain -> { m0: the factor at the resize, t: seconds since }
 const restTotal = (c, L) => { let r = 0; for (let k = 0; k + 1 < L; k++) r += state.graph.beadRest[(c.beadStart + k) * 2 + 1]; return r; };
 function easeRest(ci, from, to) {
   if (!(params.restEase > 0)) return;
-  const c = state.graph.chains[ci], now = state.phys.restMul?.get(ci) ?? 1;
-  const before = restTotal(c, from) * now, after = restTotal(c, to);
+  const c = state.graph.chains[ci];
+  const before = restTotal(c, from) * state.phys.easeMul(ci), after = restTotal(c, to);
   if (!(after > 0) || !(before > 0)) return;
-  easing.set(ci, { m0: before / after, t: 0 });
-  state.phys.setRestMul(ci, before / after);
-}
-function stepEasing(dt) {
-  for (const [ci, e] of easing) {
-    e.t += dt;
-    const m = params.restEase > 0 ? 1 + (e.m0 - 1) * Math.exp(-e.t / params.restEase) : 1;
-    if (Math.abs(m - 1) < 1e-3) { easing.delete(ci); state.phys.setRestMul(ci, 1); }
-    else state.phys.setRestMul(ci, m);
-  }
+  state.phys.setEase(ci, before / after);
 }
 
 // --- tension, read back for the rewriter's tension rule --------------------------------
@@ -434,7 +435,7 @@ function readTension(now) {
   phys.read().then((r) => {
     if (phys !== state.phys || rw !== state.rw) return;   // replaced meanwhile
     rw.setTension(tensions(graph, r.beads, r.gates, {
-      restScale: sizes.restScale, scale: (g) => sizes.gateScale * (state.gScale?.[g] ?? 1), mul: (ci) => phys.restMul?.get(ci) ?? 1,
+      restScale: sizes.restScale, scale: (g) => sizes.gateScale * (state.gScale?.[g] ?? 1), mul: (ci) => phys.easeMul(ci),
     }));
   }).catch(() => {}).finally(() => { tensionBusy = false; });
 }
@@ -475,31 +476,30 @@ function newRewriter() {
   state.rwLog = { grown: 0, shrunk: 0, refused: 0, last: "" };
 }
 
-// A window's rewrites, applied: the fast tick's state back into the Sim,
-// each run resized there (resizeRun(): exact, entry ticks kept), a fresh
-// FastSim compiled, and the graph and the GPU told which beads came alive.
+// Rewrites, applied in place: each run resized on the fast tick's own
+// arrays (resizeFast(): exact, entry ticks kept, no recompile), its chain
+// relinked over its own slots (setLength()), and only those chains written
+// to the GPU. Costs the chains touched, not the board.
 function applyRewrites(changes) {
   const f = state.fast, sim = state.sim, g = state.graph;
-  f.writeTo(sim);
-  const born = [];
+  const born = [], touched = [], runs = [];
   for (const ch of changes) {
-    const seg = sim.order[ch.run], ci = g.runChain[ch.run], c = g.chains[ci];
+    const ci = g.runChain[ch.run], c = g.chains[ci];
     const from = c.L;
-    if (ch.L > c.cap || !resizeRun(sim, seg, ch.L)) { state.rwLog.refused++; continue; }
-    const got = setLength(g, ci, ch.L);
-    if (!got) { resizeRun(sim, seg, from); state.rwLog.refused++; continue; }
+    if (ch.L > c.cap || !c.rewritable || !resizeFast(f, ch.run, ch.L)) { state.rwLog.refused++; continue; }
+    setLength(g, ci, ch.L);
     // Born beads spread from the old last bead toward the destination port.
-    got.forEach((bead, j) => born.push({ bead, from: c.beadStart + from - 1, to: g.beadNext[c.beadStart + ch.L - 1], j, n: got.length }));
+    for (let k = from; k < ch.L; k++) born.push({ bead: c.beadStart + k, from: c.beadStart + from - 1, to: g.beadNext[c.beadStart + ch.L - 1], j: k - from, n: ch.L - from });
     state.flash[ci] = ch.L > from ? 1 : -1;
     easeRest(ci, from, ch.L);
+    touched.push(ci); runs.push(ch.run);
     if (ch.L > from) state.rwLog.grown++; else state.rwLog.shrunk++;
     state.rwLog.last = `${ch.why}: run ${ch.run} ${from} -> ${ch.L}`;
   }
-  state.fast = new FastSim(sim);
-  applyTruth();
-  state.audio?.rewritten(sim, state.fast, changes.map(ch => ch.run));
-  state.phys.relinked(born);
-  state.ren.relinked();
+  if (!touched.length) return;
+  state.audio?.rewritten(sim, f, runs);
+  state.phys.relinked(born, touched);
+  state.ren.relinked(touched);
 }
 
 // Reset: a fresh Sim on the same board (a rebuild flushes every item and
@@ -524,7 +524,10 @@ function resetSim() {
 // The tick engine: a FastSim compiled from the Sim when the board allows,
 // else the Sim itself.
 function compileFast() {
-  const sim = state.sim;
+  const sim = state.sim, g = state.graph;
+  // Rings sized for the reservations (see rebuildView()), when the graph
+  // in hand is this board's: a Reset keeps it.
+  if (g && g.runChain.length === sim.order.length) presizeRings(sim, (run) => g.chains[g.runChain[run]].cap);
   applyTruth();
   state.fast = FastSim.supports(sim) ? new FastSim(sim) : null;
 }
@@ -593,6 +596,14 @@ function loop(now) {
     const changes = state.rw.observe(state.fast);
     if (changes.length) applyRewrites(changes);
   }
+  // Shrinks stream out of the queue at shrinkRate a second, in random
+  // order, a few a frame: a gradual tightening at any tick rate or board
+  // size, never a wave.
+  if (state.playing && state.fast && rwOpts.shrink && state.rw.queue.length) {
+    state.shrinkAcc = Math.min((state.shrinkAcc || 0) + dt * rwOpts.shrinkRate, Math.max(1, rwOpts.shrinkRate * 0.1));
+    const n = Math.floor(state.shrinkAcc);
+    if (n > 0) { state.shrinkAcc -= n; const ch = state.rw.drain(state.fast, n); if (ch.length) applyRewrites(ch); }
+  } else state.shrinkAcc = 0;
   if (state.audio) {
     state.audio.frame(Math.max(1, state.rate), state.playing);
     const st = state.audio.stats;
@@ -608,7 +619,6 @@ function loop(now) {
   // than they ran, and anything reading back -- or the next input -- would
   // wait behind the whole backlog. The tick goes on regardless.
   if (state.inflight) { state.gpuDt = Math.min(1 / 30, state.gpuDt + dt); return; }
-  stepEasing(Math.min(state.gpuDt + dt, 0.1));
   activitySizes(Math.min(state.gpuDt + dt, 0.1));
   const nTok = heatAndTokens();
   const enc = state.device.createCommandEncoder();
@@ -628,9 +638,9 @@ function loop(now) {
     const live = g.beadLive.reduce((n, v) => n + v, 0), rw = state.rw, log = state.rwLog;
     const dl = rw?.last || [];
     $("stats").textContent =
-      `${state.name}\n${g.gates.length} gates  ${g.chains.length} chains  ${live}/${g.nBeads} beads  ${g.springs.length} springs\n` +
+      `${state.name}\n${g.gates.length} gates  ${g.chains.length} chains  ${live}/${g.nBeads} beads  ${g.nSprings} springs\n` +
       `tick ${tick}  ${Math.round(state.tps)} tps  ${nTok} tokens  ${state.fps.toFixed(0)} fps${state.fast ? "" : "  (Sim: no rewriting)"}\n` +
-      `rewrites +${log.grown} -${log.shrunk}${log.refused ? ` (${log.refused} refused)` : ""}  (Parks ${rw.stats.grown - rw.stats.busyGrown - rw.stats.tenseGrown}, busy ${rw.stats.busyGrown}, tension ${rw.stats.tenseGrown}${rw.stats.deferred ? `, ${rw.stats.deferred} shrinks deferred` : ""})\n` +
+      `rewrites +${log.grown} -${log.shrunk}${log.refused ? ` (${log.refused} refused)` : ""}  (Parks ${rw.stats.grown - rw.stats.busyGrown - rw.stats.tenseGrown}, busy ${rw.stats.busyGrown}, tension ${rw.stats.tenseGrown}${rw.queue.length ? `, ${rw.queue.length} shrinks queued` : ""})\n` +
       `window ${rw.stats.windows}: ${dl.filter(d => d.full.length).length} artificial / ${dl.length} deadlocks` +
       (log.last ? `\nlast: ${log.last}` : "");
   }

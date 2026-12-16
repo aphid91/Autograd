@@ -175,8 +175,9 @@ export class Panel {
     slider(rw, R, "windowTicks", "window (ticks)", logMap(100, 50000), { fmt: (v) => String(Math.round(v)), round: true, on: onR });
     slider(rw, R, "shrinkWindows", "shrink after", lin, { min: 1, max: 20, step: 1, fmt: String, on: onR });
     slider(rw, R, "slackFrac", "slack below", lin, { min: 0.05, max: 0.95, step: 0.05, on: onR });
-    // At most this share of the runs shrink in one window: spreads a wave.
-    slider(rw, R, "shrinkBudget", "shrinks / window", logMap(0.002, 1), { fmt: (v) => `${(v * 100).toFixed(1)}%`, on: onR });
+    // Runs that qualify queue up; this many a second leave the queue, in
+    // random order -- a gradual tightening, never a wave.
+    slider(rw, R, "shrinkRate", "shrinks / s", logMap(0.2, 500), { fmt: (v) => (v < 10 ? v.toFixed(1) : String(Math.round(v))), on: onR });
     rw.addBinding(R, "busy", { label: "grow when busy" }).on("change", changed(onR));
     slider(rw, R, "busyFrac", "busy above", lin, { min: 0.3, max: 1, step: 0.05, on: onR });
     rw.addBinding(R, "tension", { label: "grow when taut" }).on("change", changed(onR));

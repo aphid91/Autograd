@@ -12,7 +12,7 @@ import { Board } from "../board.js";
 import { Sim } from "../sim.js";
 import { FastSim } from "../fastsim.js";
 import { installWebTypes } from "../webtypes.js";
-import { buildGraph, scatterPositions, fillTokens, setLength, NONE, portRef, refPort, PORT_REST, DIRECT_REST } from "../graph3d/graph.js";
+import { buildGraph, scatterPositions, fillTokens, setLength, relink, NONE, portRef, refPort, PORT_REST, DIRECT_REST } from "../graph3d/graph.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const T = installWebTypes(JSON.parse(readFileSync(join(here, "..", "types.json"), "utf8")));
@@ -169,6 +169,26 @@ test("setLength: a grown chain's beads, springs and port links follow, and shrin
   assert.equal(snap(), before, "back exactly where it started");
   const fixed = g.chains.findIndex(c => !c.rewritable && !c.direct);
   if (fixed >= 0) assert.equal(setLength(g, fixed, g.chains[fixed].L + 1), null, "a dangling run or ring is not rewritten");
+});
+
+test("setLength touches its own chain alone: many resizes end where a full relink does", async () => {
+  for (const name of SAVES) {
+    const sim = await load(name);
+    const g = buildGraph(sim);
+    const snap = () => JSON.stringify({ s: Array.from(g.springSlot), n: g.nSprings, p: Array.from(g.beadPrev), x: Array.from(g.beadNext), l: Array.from(g.beadLive), links: g.ports.map(p => p.link) });
+    const rw = g.chains.map((c, i) => i).filter(i => g.chains[i].rewritable);
+    let s = 7, done = 0;
+    const rnd = () => ((s = (s * 1664525 + 1013904223) >>> 0) / 2 ** 32);
+    for (let t = 0; t < 400; t++) {
+      const ci = rw[Math.floor(rnd() * rw.length)], c = g.chains[ci];
+      if (setLength(g, ci, 1 + Math.floor(rnd() * c.cap))) done++;
+    }
+    const inc = snap();
+    relink(g);
+    assert.equal(inc, snap(), `${name}: the incremental links are the full relink's`);
+    assert.equal(g.nSprings, g.springs.length);
+    assert.ok(done > 300, `vacuous: ${done}`);
+  }
 });
 
 test("tensions: 0 in the board layout, and a stretched chain reads its stretch", async () => {

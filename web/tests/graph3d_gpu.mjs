@@ -168,7 +168,7 @@ await shot(join(outDir, "graph3d_snake.png"));
 await page.evaluate(() => {
   const s = window.graph3d;
   Object.assign(s.target, { gateScale: 1, restScale: 1, tokenR: 0.3, noodleR: 0.2 });
-  Object.assign(s.rwOpts, { shrink: true, windowTicks: 300, shrinkWindows: 2 });
+  Object.assign(s.rwOpts, { shrink: true, windowTicks: 300, shrinkWindows: 2, shrinkRate: 200 });
   s.newRewriter();
   s.rate = 3000;
 });
@@ -177,6 +177,35 @@ const rw = await page.evaluate(() => { const s = window.graph3d; return { ...s.r
 const shrunk = await readBack();
 console.log("rewriting:", { ...rw, finite: shrunk.finite, meanStretch: shrunk.meanStretch.toFixed(3) });
 if (!(rw.shrunk > 0)) await fail(`no run shrank over ${rw.windows} windows`);
+// The rewrites wrote only the chains they touched (bead links, port links,
+// spring slots, chain records, easing): every byte of those buffers must be
+// what a full rebuild from the graph writes now, and the fast tick's length
+// for every run the graph's.
+const links = await page.evaluate(async () => {
+  const s = window.graph3d, g = s.graph, ph = s.phys, rn = s.ren;
+  // Paused first: a frame drawn while the readback is awaited may rewrite.
+  const was = s.playing;
+  if (was) s.ui.play();
+  const info = new Int32Array(await ph.readBuffer(ph.b.info));
+  const stat = new Int32Array(await ph.readBuffer(ph.b.stat));
+  const rest = new Float32Array(await ph.readBuffer(ph.b.rest));
+  const springs = new Int32Array(await rn.phys.readBuffer(rn.r.springs));
+  const chains = new Int32Array(await rn.phys.readBuffer(rn.r.chains));
+  const bad = [];
+  const want = ph.buildInfo().slice();
+  for (let i = 0; i < want.length; i++) if (info[i] !== want[i]) { bad.push(`info ${i}`); break; }
+  g.ports.forEach((P, pi) => { if (stat[(ph.portBase + pi * 3) * 4 + 7] !== P.link) bad.push(`port ${pi} link`); });
+  for (let i = 0; i < g.springCap * 4; i++) if (springs[i] !== g.springSlot[i]) { bad.push(`spring slot ${i >> 2}`); break; }
+  g.chains.forEach((c, i) => { if (chains[i * 4] !== c.beadStart || chains[i * 4 + 1] !== c.L || chains[i * 4 + 2] !== c.src || chains[i * 4 + 3] !== c.dst) bad.push(`chain ${i}`); });
+  for (let i = 0; i < ph.restData.length; i++) if (rest[i] !== ph.restData[i]) { bad.push(`rest ${i}`); break; }
+  let lens = 0; g.runChain.forEach((ci, run) => { if (s.fast.L[run] / s.fast.sim.UNIT !== g.chains[ci].L) lens++; });
+  if (was) s.ui.play();
+  return { bad: bad.slice(0, 5), nBad: bad.length, lens, eased: ph.ease.size };
+});
+console.log("partial writes:", links);
+if (links.nBad) await fail(`a per-chain write left the GPU disagreeing with the graph: ${links.bad.join(", ")}`);
+if (links.lens) await fail(`${links.lens} runs' lengths differ between the fast tick and the graph`);
+if (!(links.eased > 0)) await fail("no chain is easing after the shrinks");
 if (!shrunk.finite) await fail("rewriting: a non-finite position");
 if (shrunk.meanStretch > 0.5) await fail(`rewriting: chains do not hold their length (${shrunk.meanStretch})`);
 // A forced grow: born beads must land between the old last bead and the

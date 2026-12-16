@@ -227,7 +227,7 @@ test("slack runs shrink after hysteresis, never below the peak or Parks' floor",
       f.step();
       for (let i = 0; i < f.N; i++) peakSeen[i] = Math.max(peakSeen[i], f.tail[i] - f.head[i]);
     }
-    const ch = rw.observe(f);
+    const ch = [...rw.observe(f), ...rw.drain(f, Infinity)];
     if (w < 2) assert.equal(ch.length, 0, "no shrink before the hysteresis");
     if (!ch.length) continue;
     f.writeTo(sim);
@@ -270,7 +270,7 @@ test("every full run of a deadlock is floored, not just the one grown", () => {
   let f = new FastSim(sim);
   const rw = new Rewriter(graph, { windowTicks: 200, shrink: true, shrinkWindows: 1, cooldown: 0, slackFrac: 1 });
   let ch = [];
-  for (let w = 0; w < 4 && !ch.length; w++) { for (let t = 0; t < 200; t++) f.step(); ch = rw.observe(f); }
+  for (let w = 0; w < 4 && !ch.length; w++) { for (let t = 0; t < 200; t++) f.step(); ch = [...rw.observe(f), ...rw.drain(f, Infinity)]; }
   assert.equal(ch.filter(c => c.why === "parks").length, 1);
   assert.ok(rw.floor[0] >= 5 && rw.floor[1] >= 5, `floors ${rw.floor[0]}, ${rw.floor[1]}`);
   // Applied, and run on with shrinking eager: neither run goes below 5.
@@ -279,7 +279,7 @@ test("every full run of a deadlock is floored, not just the one grown", () => {
   f = new FastSim(sim);
   for (let w = 0; w < 12; w++) {
     for (let t = 0; t < 200; t++) f.step();
-    const more = rw.observe(f);
+    const more = [...rw.observe(f), ...rw.drain(f, Infinity)];
     if (!more.length) continue;
     f.writeTo(sim);
     for (const c of more) { assert.ok(c.L >= 5, `${c.why} took run ${c.run} to ${c.L}`); resizeRun(sim, sim.order[c.run], c.L); }
@@ -288,20 +288,35 @@ test("every full run of a deadlock is floored, not just the one grown", () => {
   assert.equal(findDeadlocks(f, f.tick - 200).length, 0, "and it stays running");
 });
 
-test("the shrink budget spreads a wave over windows", async () => {
+// A board's slack counts all start together, so shrinking each run the
+// window it qualified moved whole waves at once and the board jumped. They
+// queue instead, and leave in random order at whatever rate is asked.
+test("shrinks queue, and leave in random order, as many as asked", async () => {
   const sim = await load(SAVES[0]);
   const graph = buildGraph(sim);
-  const f = new FastSim(sim);
-  const rw = new Rewriter(graph, { windowTicks: 300, shrink: true, shrinkWindows: 2, shrinkBudget: 0.01 });
-  const budget = Math.max(1, Math.floor(0.01 * f.N));
-  let most = 0;
-  for (let w = 0; w < 8; w++) {
+  let f = new FastSim(sim);
+  const rw = new Rewriter(graph, { windowTicks: 300, shrink: true, shrinkWindows: 2, parks: false });
+  for (let w = 0; w < 6; w++) {
     for (let t = 0; t < 300; t++) f.step();
-    const ch = rw.observe(f);
-    most = Math.max(most, ch.filter(c => c.why === "slack").length);
+    assert.equal(rw.observe(f).filter(c => c.why === "slack").length, 0, "observe() never shrinks");
   }
-  assert.equal(most, budget, "a full window's worth, never more");
-  assert.ok(rw.stats.deferred > 0, "vacuous: nothing was ever over budget");
+  const queued = rw.queue.length;
+  assert.ok(queued > 30, `vacuous: ${queued} queued`);
+  assert.equal(rw.drain(f, 5).length, 5, "as many as asked");
+  const runs = [];
+  for (let k = 0; k < 400 && rw.queue.length; k++) {
+    for (const c of rw.drain(f, 3)) {
+      assert.ok(canResizeFast(f, c.run, c.L), "a drained shrink is never refused");
+      assert.ok(resizeFast(f, c.run, c.L));
+      runs.push(c.run);
+    }
+    f.step();
+  }
+  assert.ok(runs.length > queued / 2, `most of the queue shrank: ${runs.length} of ${queued}`);
+  let inversions = 0;
+  for (let k = 1; k < runs.length; k++) if (runs[k] < runs[k - 1]) inversions++;
+  assert.ok(inversions > runs.length / 4 && inversions < runs.length * 3 / 4, `random order: ${inversions} inversions in ${runs.length}`);
+  assert.equal(new Set(runs).size, runs.length, "each run shrinks once (its cooldown)");
 });
 
 // The in-place resize (resizeFast(), on the FastSim's arrays) against the

@@ -442,9 +442,11 @@ off (it is the one that changes a healthy board's shape).
 ### The tick stays the game's own: no second engine
 
 The plan was a graph-native tick. Measuring killed the need for it. A
-rewrite writes the FastSim's state back into its Sim (`writeTo()`), changes
-run lengths there, and compiles a fresh FastSim from it, which FastSim
-already supports mid-run. Measured per rewrite:
+rewrite first wrote the FastSim's state back into its Sim (`writeTo()`),
+changed run lengths there, and compiled a fresh FastSim from it, which
+FastSim already supports mid-run. That was fast enough for a window's
+batch and too slow for a stream (see "Rewrites in place" below), so a run
+is now resized on the FastSim's own arrays. What it cost per rewrite:
 
 | board | writeTo + compile |
 |---|---|
@@ -452,7 +454,7 @@ already supports mid-run. Measured per rewrite:
 | `test` | 6.3 ms |
 | GameOfLife_SLOW | 27.6 ms (a visible hitch on the largest board, and only on a window that rewrites) |
 
-The board-derived Sim never notices that `seg.length` no longer matches
+Both ways, the board-derived Sim never notices that `seg.length` no longer matches
 its cells: only rebuild() derives it, and nothing in the 3D page triggers
 one.
 
@@ -542,11 +544,16 @@ Each rewritable chain (both ends on gates, not a ring) reserves bead slots
 past its length: its length again, and at least 8. So a grow *appends*
 beads before the destination port and a shrink *retires* them from there,
 and nothing in the bead arrays moves:
-- **`setLength()` and `relink()`** re-derive each live bead's neighbours,
-  the springs and the port links from the chains' current lengths.
-- **The GPU gets new links and live flags** (re-uploaded whole: it happens
-  only on a rewrite). A retired slot has chain -1, and every kernel skips
-  it.
+- **`setLength()`** re-derives the chain's beads' neighbours, its springs
+  and its two port links, over its own slots only (`relink()` does every
+  chain, at build). Each chain owns a fixed block of spring slots too
+  (`springStart`, `springSlots`: its reservation plus one), so nothing
+  else moves.
+- **The GPU gets that chain's links and live flags**, its two ports' links,
+  its spring slots and its chain record, and nothing else
+  (`Physics.relinked(born, chains)`, `Renderer.relinked(chains)`). A
+  retired slot has chain -1, and every kernel skips it; a dead spring slot
+  draws nothing.
 - **Born beads are placed by a spawn kernel** that spreads them evenly from
   the old last bead toward the destination port, with a hair of jitter. The
   positions live on the GPU, so this is the one way to place them without a
@@ -579,17 +586,75 @@ and each fails with its fix reverted.
 
 **Shrinks were waves.** Every run's slack count started together, so
 hysteresis plus cooldown made a 6-window period: 977 runs shrank in one
-window on cpu5_3, then 638, 525, 359, … and the board jumped. Now at most
-`shrinkBudget` of the runs (2% by default; panel: "shrinks / window")
-shrink in a window, the longest-slack first, and the rest wait their turn.
-The largest window fell to 27 shrinks.
+window on cpu5_3, then 638, 525, 359, … and the board jumped. A per-window
+budget (the longest-slack 2% first) cut the largest window to 27, but kept
+the jolt (they still went together), correlated the shrinks (longest slack
+first), made the rate tiny on a big board, and each window's batch was a
+hitch. Replaced by the stream below.
+
+### Rewrites in place, and a stream of shrinks
+
+Rewriting was too slow to tune by: on cpu5_3 (1,366 runs, 2,116 gates,
+23,376 bead slots) a window of 40 rewrites cost about 53 ms, ~45 ms of it
+`setLength()` re-deriving every chain and ~8.5 ms the recompile, plus the
+GPU buffers re-uploaded whole. Each rewrite now costs only what it
+touches:
+
+- **`resizeFast()`** resizes a run on the FastSim's arrays: the length,
+  the two fields derived from it (`lim`, `ceilL`), the anchor clamp, a
+  bigger timed-wake wheel if the run outgrew it, and a wake. No
+  `writeTo()`, no recompile. Its ring must already be big enough, so
+  **`presizeRings()`** gives every run a ring for its chain's whole
+  reservation before the FastSim is compiled (at load and on Reset).
+  `tests/graph3d_rewrite.test.mjs` holds it to the old recompiled resize,
+  tick for tick, over hundreds of random grows and shrinks on two saves:
+  every ring, counter, anchor and channel. Mutation-tested: dropping the
+  `lim` or `ceilL` update, or the wake, each fails it.
+- **`setLength()`** relinks one chain (above). A test makes 400 random
+  resizes on each save and requires the result to equal a full `relink()`
+  byte for byte; it fails if retired slots are not cleared or the spring
+  count is not kept.
+- **The GPU writes** are per chain (above). The browser check
+  (`tests/graph3d_gpu.mjs`) reads the buffers back after a run of shrinks
+  and compares every byte with a full rebuild from the graph.
+
+Measured in Node: **4.2 µs per resize on cpu5_3** (resizeFast plus
+setLength), 5.0 µs on `cpu.npz`, against about 1.3 ms each plus the
+recompile before. The per-window cost that remains is the deadlock search
+(1.7 ms on cpu5_3), once a window.
+
+**Shrinks are a stream.** A run that qualifies (slack for
+`shrinkWindows` windows, out of cooldown, above its floor, minL and the
+window's peak plus one, not taut, no item past the new end) joins a
+**queue**; it leaves the queue if it stops being slack or grows.
+`Rewriter.drain(f, n)` takes up to n runs from it **at random**,
+re-asking the same questions of each (`mayShrink()`): one that may no
+longer shrink is dropped (it rejoins when it qualifies again), one whose
+head is only passing the new end stays for a later drain. main.js drains
+at **shrinks / s** (Rewriting; 20 by default, real time, so the same at any
+tick rate or board size), a few a frame, only while playing. Grows (Parks,
+busy, taut) stay immediate: they unblock the machine. `observe()` itself
+never shrinks. A test pins the queue: nothing shrinks from `observe()`,
+`drain()` returns as many as asked, every one resizes, each run once, and
+the order is random (it fails with the queue taken last-in first-out).
+
+Changing a Rewriting option now applies it to the live rewriter instead
+of making a new one, which forgot every slack count and the queue on each
+slider move.
 
 **Rest easing** (Physics > rest easing, 2 s by default). A resize first
 scales the chain's bead-to-bead rests so its total rest length is what it
 was (old total ÷ new total, tunnels included), then eases the factor back
-to 1 (`Physics.setRestMul()`, written for that chain's slots only). A
-shrink no longer snaps a noodle a tile tighter, and a grow no longer
-leaves new beads crushed.
+to 1. A shrink no longer snaps a noodle a tile tighter, and a grow no
+longer leaves new beads crushed. **The easing runs on the GPU**: each
+bead's rest entry carries its chain's factor at the resize and the time
+of it, `(rest to prev, rest to next, m0, t0)`, and the solver evaluates
+`1 + (m0 - 1) exp(-(now - t0) / tau)` against a `now` in its params
+(`easeMul()` in physics.js). A resize is one write of its chain's slots
+(`Physics.setEase()`); nothing is written per frame, where the CPU used to
+rewrite every easing chain every frame -- hundreds of them with a stream
+of shrinks. `Physics.easeMul()` is the same formula on the CPU, for the
+next resize and for tension.js.
 
 **Two more ways to grow**, both off by default (Rewriting folder), with
 Parks kept as the safety net:

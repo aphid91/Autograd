@@ -126,6 +126,7 @@ export function resizeFast(f, i, L) {
 // never needs a bigger one. A ring's size is only a modulus to the closed
 // form; the items keep their k % cap places.
 export function presizeRings(sim, capOf) {
+  let grown = 0;
   sim.order.forEach((seg, i) => {
     const want = capOf(i);
     if (!(want > 0)) return;
@@ -136,7 +137,9 @@ export function presizeRings(sim, capOf) {
     const enter = new Float64Array(cap), payload = new Float32Array(cap);
     for (let k = seg.head; k < seg.tail; k++) { enter[k % cap] = seg.enter[k % seg.cap]; payload[k % cap] = seg.payload[k % seg.cap]; }
     seg.cap = cap; seg.enter = enter; seg.payload = payload;
+    grown++;
   });
+  return grown;
 }
 
 // Whether a run has room for another item now (Sim.hasRoom over a FastSim).
@@ -158,7 +161,11 @@ export const REWRITE_DEFAULTS = {
   cooldown: 4,         // windows after any change before the run may shrink
   minL: 1,
   maxL: 512,
-  shrinkBudget: 0.02,  // at most this share of the runs shrink in one window (at least 1)
+  // Shrinks are a stream, not a batch: a run that qualifies joins a queue
+  // (close()), and drain() takes them out in random order, as many as the
+  // caller asks for (main.js: shrinkRate a second, of real time).
+  shrinkRate: 20,
+  seed: 1,             // the queue's random order
   // Growing for being busy (not Parks): a run whose occupancy -- items over
   // capacity, averaged over the window, then smoothed across windows --
   // stays above busyFrac for busyWindows windows grows.
@@ -194,7 +201,10 @@ export class Rewriter {
     this.tense = null;                   // the physics' stretch per run (setTension()), or null
     this.tenseFor = new Int32Array(N);   // consecutive stretched windows
     this.start = null;                   // the tick this window began
-    this.stats = { windows: 0, deadlocks: 0, artificial: 0, stuckDirect: 0, grown: 0, shrunk: 0, refused: 0, busyGrown: 0, tenseGrown: 0, deferred: 0 };
+    this.queue = [];                     // runs waiting to shrink (drain())
+    this.queued = new Uint8Array(N);
+    this.rnd = (this.o.seed >>> 0) || 1;
+    this.stats = { windows: 0, deadlocks: 0, artificial: 0, stuckDirect: 0, grown: 0, shrunk: 0, refused: 0, busyGrown: 0, tenseGrown: 0, dropped: 0 };
     this.last = null;                    // the last window's findings, for the panel and tests
   }
 
@@ -271,46 +281,71 @@ export class Rewriter {
       if (this.busyFor[i] >= o.busyWindows && grow(i, "busy")) { this.busyFor[i] = 0; this.stats.busyGrown++; continue; }
       if (this.tenseFor[i] >= o.tensionWindows && grow(i, "tension")) { this.tenseFor[i] = 0; this.stats.tenseGrown++; }
     }
-    // --- shrink: slack runs, a few a window ------------------------------------------
+    // --- shrink: slack runs join the queue ------------------------------------
+    // A run's slack count starts with everyone else's (at load, after a
+    // Reset), so shrinking each the window it qualified moved whole waves
+    // at once -- 977 runs in one window on cpu5_3 -- and the board jumped.
+    // Queued, they leave at drain()'s rate in random order.
     if (o.shrink) {
-      const ready = [];
       for (let i = 0; i < f.N; i++) {
-        if (grown.has(i)) { this.slack[i] = 0; continue; }
+        if (grown.has(i)) { this.slack[i] = 0; this.unqueue(i); continue; }
         if (this.cool[i] > 0) { this.cool[i]--; this.slack[i] = 0; continue; }
         // Only runs joining two gates: a dangling run is a sink or a source.
         if (f.srcLane[i] < 0 || f.dstLane[i] < 0) continue;
-        if (this.peak[i] <= o.slackFrac * items(i, L(i))) this.slack[i]++; else this.slack[i] = 0;
-        if (this.slack[i] < o.shrinkWindows) continue;
-        // Never below the floor, the window's peak plus one, or minL.
-        const to = L(i) - 1;
-        if (to < Math.max(o.minL, this.floor[i]) || items(i, to) < this.peak[i] + 1) { this.slack[i] = 0; continue; }
-        // A stretched noodle is not shrunk (it would only pull tighter), so
-        // tension growing and slack shrinking cannot chase each other.
-        if (o.tension && this.tense && this.tense[i] > o.tensionAbove / 2) continue;
-        // resizeRun() refuses while an item sits past the new end; asking
-        // here keeps a refusal from being proposed at all (it was 1,441 of
-        // 3,416 proposals on cpu.npz before this). Not reset: the run is
-        // still slack, and the head moves on.
-        if (f.head[i] !== f.tail[i] && f.pos(i, f.head[i], f.tick, f.head[i], f.anchor[i]) > to * f.sim.UNIT) continue;
-        ready.push(i);
+        if (this.peak[i] <= o.slackFrac * items(i, L(i))) this.slack[i]++; else { this.slack[i] = 0; this.unqueue(i); }
+        if (this.slack[i] >= o.shrinkWindows && !this.queued[i] && this.mayShrink(f, i)) { this.queued[i] = 1; this.queue.push(i); }
       }
-      // A budget a window, the longest slack first. Every run's count starts
-      // together, so without it whole waves shrank at once -- 977 runs in
-      // one window on cpu5_3, then 638 six windows later, and so on -- and
-      // the board jumped. Those over budget keep their count and go next.
-      const budget = Math.max(1, Math.floor(o.shrinkBudget * f.N));
-      ready.sort((a, b) => this.slack[b] - this.slack[a] || a - b);
-      ready.forEach((i, k) => {
-        if (k >= budget) { this.stats.deferred++; return; }
-        out.push({ run: i, L: L(i) - 1, why: "slack" });
-        this.slack[i] = 0;
-        this.cool[i] = o.cooldown;
-        this.stats.shrunk++;
-      });
-    }
+    } else if (this.queue.length) { for (const i of this.queue) this.queued[i] = 0; this.queue.length = 0; }
     return out;
   }
 
+  // Whether run i may lose a tile now: asked when it is queued and again
+  // when it is drained, since the run has moved on meanwhile.
+  mayShrink(f, i) {
+    const o = this.o, to = f.L[i] / f.sim.UNIT - 1;
+    // Never below the floor, the window's peak plus one, or minL.
+    if (to < Math.max(o.minL, this.floor[i])) return false;
+    if (Math.floor(to * f.sim.UNIT / f.d) + 1 < Math.max(this.peak[i], f.tail[i] - f.head[i]) + 1) return false;
+    // A stretched noodle is not shrunk (it would only pull tighter), so
+    // tension growing and slack shrinking cannot chase each other.
+    if (o.tension && this.tense && this.tense[i] > o.tensionAbove / 2) return false;
+    // No item past the new end (resizeRun() and resizeFast() refuse it).
+    return f.head[i] === f.tail[i] || f.pos(i, f.head[i], f.tick, f.head[i], f.anchor[i]) <= to * f.sim.UNIT;
+  }
+
+  unqueue(i) {
+    if (!this.queued[i]) return;
+    this.queued[i] = 0;
+    const k = this.queue.indexOf(i);
+    this.queue[k] = this.queue[this.queue.length - 1]; this.queue.pop();
+  }
+
+  // Up to n shrinks from the queue, chosen at random ([{ run, L, why }]). A
+  // queued run that may no longer shrink (mayShrink()) leaves the queue
+  // without one -- it rejoins when it qualifies again; one whose head is
+  // only passing the new end stays for a later drain.
+  drain(f, n) {
+    const out = [];
+    if (!this.o.shrink) return out;
+    let tries = this.queue.length;
+    while (out.length < n && this.queue.length && tries-- > 0) {
+      this.rnd = (Math.imul(this.rnd, 1664525) + 1013904223) >>> 0;
+      const k = Math.floor((this.rnd / 2 ** 32) * this.queue.length), i = this.queue[k];
+      const take = () => { this.queue[k] = this.queue[this.queue.length - 1]; this.queue.pop(); this.queued[i] = 0; };
+      if (this.cool[i] > 0 || this.slack[i] < this.o.shrinkWindows) { take(); this.stats.dropped++; continue; }
+      if (!this.mayShrink(f, i)) {
+        const to = f.L[i] / f.sim.UNIT - 1;
+        if (to < Math.max(this.o.minL, this.floor[i])) { take(); this.stats.dropped++; }
+        continue;
+      }
+      take();
+      out.push({ run: i, L: f.L[i] / f.sim.UNIT - 1, why: "slack" });
+      this.slack[i] = 0;
+      this.cool[i] = this.o.cooldown;
+      this.stats.shrunk++;
+    }
+    return out;
+  }
 }
 
 // Local deadlock detection over a window (Geilen & Basten's refinement of

@@ -130,7 +130,7 @@ const SPHERE_FS = /* wgsl */ `
 `;
 
 const SPRINGS = CAMERA + ENDS + /* wgsl */ `
-@group(0) @binding(4) var<storage, read> springs: array<vec4i>;   // a, b, chain, 0
+@group(0) @binding(4) var<storage, read> springs: array<vec4i>;   // a, b, chain, live (graph.springSlot)
 @group(0) @binding(5) var<storage, read> heat: array<vec4f>;      // per chain: colour, rewrite flash
 @group(0) @binding(6) var<storage, read> thick: array<f32>;       // per chain: noodle width factor (activity sizes)
 // A chain's colour (worked out on the CPU: graph3d/status.js); a rewrite
@@ -141,6 +141,8 @@ fn chainColour(h: vec4f) -> vec3f {
 }
 @vertex fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> Imp {
   let s = springs[ii];
+  // A dead slot (a chain's unused reservation): off screen, no fragments.
+  if (s.w == 0) { return Imp(vec4f(2.0, 2.0, 2.0, 1.0), vec3f(0.0), vec3f(0.0), vec3f(0.0), vec4f(0.0)); }
   let a = endPos(s.x); let b = endPos(s.y);
   let r = C.misc.z * thick[u32(s.z)];
   let m = (a + b) * 0.5;
@@ -252,7 +254,7 @@ export class Renderer {
     this.phys = physics;
     const g = physics.graph;
     const B = physics.b;
-    const buf = (data, usage = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST) => {
+    const buf = (data, usage = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC) => {
       const b = device.createBuffer({ size: Math.max(16, data.byteLength), usage });
       device.queue.writeBuffer(b, 0, data);
       return b;
@@ -262,7 +264,7 @@ export class Renderer {
     this.nGates = g.gates.length;
     // Sized for every chain at its full reservation, so a rewrite only
     // rewrites them (relinked()).
-    const springs = new Int32Array(Math.max(1, g.springCap) * 4);
+    const springs = g.springSlot;
     const chains = new Int32Array(Math.max(1, g.chains.length) * 4);
     this.heat = new Float32Array(Math.max(4, g.chains.length * 4));
     this.colour = new Float32Array(Math.max(1, g.gates.length) * 4);
@@ -312,15 +314,25 @@ export class Renderer {
     this.showPorts = true;
   }
 
-  // After a rewrite: the springs and the chains' lengths.
-  relinked() {
-    const g = this.graph, sp = this.springData, ch = this.chainData;
-    sp.fill(0);
-    g.springs.forEach(([a, b, c], i) => { sp[i * 4] = a; sp[i * 4 + 1] = b; sp[i * 4 + 2] = c; });
-    this.nSprings = g.springs.length;
-    g.chains.forEach((c, i) => { ch[i * 4] = c.beadStart; ch[i * 4 + 1] = c.L; ch[i * 4 + 2] = c.src; ch[i * 4 + 3] = c.dst; });
-    this.device.queue.writeBuffer(this.r.springs, 0, sp);
-    this.device.queue.writeBuffer(this.r.chains, 0, ch);
+  // After a rewrite: the springs and the chains' lengths. With `chains`,
+  // only those chains' spring slots and records are written. Every slot is
+  // drawn; a dead one is degenerate.
+  relinked(chains = null) {
+    const g = this.graph, ch = this.chainData, q = this.device.queue;
+    const rec = (i) => { const c = g.chains[i]; ch[i * 4] = c.beadStart; ch[i * 4 + 1] = c.L; ch[i * 4 + 2] = c.src; ch[i * 4 + 3] = c.dst; };
+    this.nSprings = g.springCap;
+    if (!chains) {
+      g.chains.forEach((c, i) => rec(i));
+      q.writeBuffer(this.r.springs, 0, g.springSlot);
+      q.writeBuffer(this.r.chains, 0, ch);
+      return;
+    }
+    for (const i of chains) {
+      const c = g.chains[i];
+      rec(i);
+      q.writeBuffer(this.r.chains, i * 16, ch, i * 4, 4);
+      q.writeBuffer(this.r.springs, c.springStart * 16, g.springSlot, c.springStart * 4, c.springSlots * 4);
+    }
   }
 
   // Per frame: each chain's colour and flash (C * 4) and each gate's
