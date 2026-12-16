@@ -21,7 +21,8 @@ const cleanName = (n) => String(n ?? "").trim().slice(0, NAME_MAX);
 // The parts of a record and, per part, which keys of the live settings it
 // takes (the view part leaves out the readout switch).
 export const PARTS = ["params", "target", "slew", "rw", "view"];
-export const VIEW_KEYS = ["ports", "snake", "editorColours", "lightAz", "lightEl", "activity", "activityHot", "activityCold", "activityTau"];
+export const VIEW_KEYS = ["ports", "snake", "editorColours", "lightAz", "lightEl", "activity", "activityHot", "activityCold", "activityTau",
+  "tubeDetail", "bulge", "gateShape", "roundness"];
 
 // Known keys only, of the type the default has, numbers finite.
 function clean(defaults, from) {

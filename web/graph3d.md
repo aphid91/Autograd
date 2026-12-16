@@ -356,16 +356,69 @@ chain* around the token's position, in the noodle's colour.
 A WebGPU render pass reading the physics buffers directly. **Nothing is
 read back to the CPU.**
 
-- **Chains** are capsule impostors, one per spring: a camera-facing quad
-  with a ray-capsule test per pixel that writes depth. Consecutive capsules
-  share their end spheres, so a chain reads as one smooth noodle. Tinted by
-  recent activity (the run's last push or pop, as the 2D afterglow does).
-- **Gates** are lit boxes in the machine's own colour, brightened by recent
-  firing. Ports are small spheres: blue for inputs, red for outputs.
+- **Chains** are smooth tubes (see "Tubes, bulges and gate shapes" below).
+  Tinted by recent activity (the run's last push or pop, as the 2D
+  afterglow does).
+- **Gates** are lit boxes, rounded boxes or ovals in the machine's own
+  colour, brightened by recent firing. Ports are small spheres: blue for
+  inputs, red for outputs.
 - **Tokens** are sphere impostors, green above zero and red at or below, as
-  on the board. The CPU uploads one record per item per frame (chain, its
-  closed-form position, its value). The vertex shader places it by
-  interpolating between beads, so token placement needs no readback either.
+  on the board, or in snake mode a swelling of the tube. The CPU uploads
+  one record per item per frame (chain, its closed-form position, its
+  value). The vertex shader places it on the tube's own curve, so token
+  placement needs no readback either.
+
+#### Tubes, bulges and gate shapes
+
+The first noodles were one straight capsule per spring, and snake mode
+drew each token as a fatter capsule from the chain point before it to the
+one after: a rigid cylinder that cut the corner at a bend and swelled a
+whole stretch at once, rather than a bulge. Option A of the geometry
+discussion (cheap analytic shapes, no blending) replaced both:
+
+- **The centreline is a curve.** Each spring is a cubic Hermite segment:
+  at a bead the Catmull-Rom tangent (half the span from the bead before to
+  the bead after, so neighbouring springs join with a continuous
+  direction), at a port the port's normal times the spring's length, so a
+  noodle leaves and enters a face square, as the solver's port align
+  pulls it to. `segOf()` / `hermite()` in render.js's CURVE, which reads
+  the physics' bead table (`info`) for the neighbours. Tokens are placed
+  on the same curve (`chainPoint()`), so a token sits in its noodle at a
+  bend.
+- **Each spring is drawn in `tubeDetail` pieces** (View > tube detail, 6 by
+  default, 1..8), each a **round cone** impostor: a sphere at each end and
+  the cone tangent to both, so the radius can change along it. iq's
+  intersector, checked against ray-marching the exact SDF on 20,000 random
+  cones (the only disagreements are where one sphere holds the other,
+  where the reference itself is ill-defined and ours correctly draws the
+  bigger sphere). The draw is `springCap × tubeDetail` instances; a dead
+  slot is culled in the vertex shader.
+- **Snake bulges are a radius profile.** The tube's radius at chain
+  position u is the noodle's plus (token radius − noodle radius) times the
+  biggest of the nearby tokens' bumps (1 − x²)², x the distance in
+  bulge lengths (View > bulge length, 0.8 tiles each way by default).
+  Packed tokens merge into a lumpy queue. Evaluated at each piece's ends in
+  the vertex shader: the chain's tokens are contiguous and in falling
+  position (fillTokens()), so the renderer uploads each chain's first
+  token and count with its width factor (`chainx`, replacing the old
+  width buffer), and the shader bisects to the first token in reach. That
+  pipeline uses all 8 storage buffers a stage may bind. The radius is
+  linear between piece ends, so tube detail is also the bulge's
+  resolution: at 1 (sampled at the beads only) a moving bulge visibly
+  steps.
+- **Gate shapes** (View > gate shape): box (the old mesh), **rounded** (an
+  impostor sphere-tracing the exact rounded-box SDF from where the ray
+  enters the box, View > roundness 0..1 of the smallest half-extent), and
+  **oval** (an analytic ellipsoid in the gate's frame). The oval is the
+  ellipsoid through the box's mid-faces scaled by √2 in the board's plane,
+  so it holds every port: a port at a cell's face, off the axis, sat
+  outside the tighter one with its noodle floating. Drawing only: the
+  collision spheres are unchanged. The impostors read the gate's frame in
+  the fragment shader, so their buffers are bound to both stages.
+
+Checked by eye in headless Chromium (each shape, balls and snake, detail
+1 and 6), and the browser check draws ovals with snake bulges and then
+rounded gates through its later phases.
 - Orbit camera: drag to orbit, the wheel or a pinch to zoom, and
   right-drag or a two-finger drag to pan.
 

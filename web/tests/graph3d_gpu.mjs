@@ -137,7 +137,8 @@ await page.evaluate(() => {
   const s = window.graph3d;
   s.phys.p.temperature = 0.3;
   Object.assign(s.target, { gateScale: 3, restScale: 2, tokenR: 0.8, noodleR: 0.45 });
-  s.ui.view.snake = true; s.ui.applyView();
+  // Snake bulges on oval gates (render.js TUBES, GATES).
+  s.ui.view.snake = true; s.ui.view.gateShape = 2; s.ui.applyView();
 });
 await frames(60);
 const big = await readBack();
@@ -168,6 +169,7 @@ await shot(join(outDir, "graph3d_snake.png"));
 await page.evaluate(() => {
   const s = window.graph3d;
   Object.assign(s.target, { gateScale: 1, restScale: 1, tokenR: 0.3, noodleR: 0.2 });
+  s.ui.view.gateShape = 1; s.ui.applyView();   // rounded boxes, sphere-traced
   Object.assign(s.rwOpts, { shrink: true, windowTicks: 300, shrinkWindows: 2, shrinkRate: 200 });
   s.newRewriter();
   s.rate = 3000;

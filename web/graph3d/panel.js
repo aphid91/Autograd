@@ -147,6 +147,13 @@ export class Panel {
     help(view.addBinding(s.view, "stats", { label: "readout" }).on("change", changed(cb.onView)), "The text in the top left: counts, rates and what the rewriter last did.");
     help(view.addBinding(s.view, "ports").on("change", changed(cb.onView)), "Draw each gate's ports: blue in, red out.");
     help(view.addBinding(s.view, "snake", { label: "snake tokens" }).on("change", changed(cb.onView)), "Draw tokens as a swelling of the noodle rather than as balls on it.");
+    slider(view, s.view, "bulge", "bulge length", logMap(0.2, 4), { fmt: fmt2, on: cb.onView,
+      help: "Snake tokens: how far along the noodle a token's swelling reaches each way, in tiles. Tokens closer than this merge into one long lump." });
+    slider(view, s.view, "tubeDetail", "tube detail", lin, { min: 1, max: 8, step: 1, fmt: String, on: cb.onView,
+      help: "Pieces each tile of noodle is drawn in, along a smooth curve through the beads. 1 is straight segments; more is smoother bends and bulges, for more GPU time." });
+    help(view.addBinding(s.view, "gateShape", { label: "gate shape", options: { box: 0, rounded: 1, oval: 2 } }).on("change", changed(cb.onView)),
+      "How gates are drawn. Ovals are a little bigger than the box so every port sits inside them. Drawing only: collisions are unchanged.");
+    slider(view, s.view, "roundness", "roundness", lin, { step: 0.01, on: cb.onView, help: "Rounded gates: how round the corners are, from a box (0) to fully rounded (1)." });
     // The editor's status colours, afterglow, truthiness and layer tints
     // (shared, read from its preferences); off, gates wear their type's
     // colour and noodles warm with activity.

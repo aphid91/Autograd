@@ -1,8 +1,10 @@
 // Graph3D's renderer: draws straight from the physics buffers, nothing read
 // back (see web/graph3d.md, "Drawing").
 //
-//   chains  one capsule impostor per spring, tinted by the run's activity
-//   gates   lit boxes in the machine's colour, brightened by recent firing
+//   chains  a smooth tube: each spring a cubic (Hermite) curve through its
+//           beads, cut into a few tapered round-cone impostors; in snake
+//           mode the radius swells round each token
+//   gates   lit boxes, rounded boxes or ovals in the machine's colour
 //   ports   small spheres: blue inputs, red outputs
 //   tokens  sphere impostors, green above zero and red at or below, placed
 //           by interpolating between beads in the vertex shader
@@ -21,7 +23,8 @@ struct Cam {
   eye: vec4f, right: vec4f, up: vec4f,
   light: vec4f,
   misc: vec4f,     // x: port base, y: gate scale, z: noodle radius, w: token radius
-  opts: vec4f,     // x: rest scale
+  opts: vec4f,     // x: rest scale, y: snake (bulges) on, z: bulge half-length (positions), w: tube pieces per spring
+  shape: vec4f,    // x: gate shape (0 box, 1 rounded, 2 oval), y: roundness
 };
 @group(0) @binding(0) var<uniform> C: Cam;
 
@@ -78,44 +81,6 @@ fn endPos(r: i32) -> vec3f {
 }
 `;
 
-// Ray against a capsule a-b of radius r (iq's): the distance, or -1.
-const CAPSULE_FS = /* wgsl */ `
-fn capsule(ro: vec3f, rd: vec3f, pa: vec3f, pb: vec3f, r: f32) -> f32 {
-  let ba = pb - pa; let oa = ro - pa;
-  let baba = dot(ba, ba); let bard = dot(ba, rd); let baoa = dot(ba, oa);
-  let rdoa = dot(rd, oa); let oaoa = dot(oa, oa);
-  let a = baba - bard * bard;
-  var b = baba * rdoa - baoa * bard;
-  var c = baba * oaoa - baoa * baoa - r * r * baba;
-  var h = b * b - a * c;
-  if (h >= 0.0 && a > 1e-8) {
-    let t = (-b - sqrt(h)) / a;
-    let y = baoa + t * bard;
-    if (y > 0.0 && y < baba) { return t; }
-  }
-  // The caps.
-  let y0 = baoa;
-  let oc = select(ro - pb, oa, y0 <= 0.0 || a <= 1e-8);
-  b = dot(rd, oc); c = dot(oc, oc) - r * r; h = b * b - c;
-  if (h > 0.0) { return -b - sqrt(h); }
-  // The other cap, for a ray that missed the near one.
-  let oc2 = select(oa, ro - pb, y0 <= 0.0 || a <= 1e-8);
-  b = dot(rd, oc2); c = dot(oc2, oc2) - r * r; h = b * b - c;
-  if (h > 0.0) { return -b - sqrt(h); }
-  return -1.0;
-}
-@fragment fn fs(v: Imp) -> FragOut {
-  let ro = C.eye.xyz; let rd = normalize(v.world - ro);
-  let t = capsule(ro, rd, v.a, v.b, v.colour.w);
-  if (t <= 0.0) { discard; }
-  let p = ro + rd * t;
-  let ba = v.b - v.a;
-  let h = clamp(dot(p - v.a, ba) / max(dot(ba, ba), 1e-8), 0.0, 1.0);
-  let n = normalize(p - v.a - ba * h);
-  return FragOut(vec4f(shade(n, v.colour.rgb, p), 1.0), depthOf(p));
-}
-`;
-
 const SPHERE_FS = /* wgsl */ `
 @fragment fn fs(v: Imp) -> FragOut {
   let ro = C.eye.xyz; let rd = normalize(v.world - ro);
@@ -129,28 +94,139 @@ const SPHERE_FS = /* wgsl */ `
 }
 `;
 
-const SPRINGS = CAMERA + ENDS + /* wgsl */ `
+// The chains' centreline: each spring a cubic Hermite curve, its tangent
+// at a bead the Catmull-Rom one (half the span from the bead before to the
+// bead after, so neighbouring springs join smoothly) and at a port the
+// port's own normal -- a noodle leaves and enters a face square, as the
+// physics' port align pulls it to. Used by the tubes and by the tokens, so a
+// token rides the curve the tube is drawn on.
+const CURVE = /* wgsl */ `
+@group(0) @binding(7) var<storage, read> info: array<vec4i>;      // the physics' bead table: prev, next, chain, index
+fn portNormal(p: u32) -> vec3f {
+  let base = u32(C.misc.x);
+  let g = bitcast<u32>(stat[base + p * 3u].w);
+  return qrot(gs[g * 2u + 1u], stat[base + p * 3u + 1u].xyz);
+}
+struct Seg { p1: vec3f, p2: vec3f, m1: vec3f, m2: vec3f };
+fn segOf(a: i32, b: i32) -> Seg {
+  let p1 = endPos(a); let p2 = endPos(b);
+  let d = p2 - p1; let len = length(d);
+  var m1 = d; var m2 = d;
+  if (a >= 0) { let pr = info[u32(a)].x; if (pr != -1) { m1 = (p2 - endPos(pr)) * 0.5; } }
+  else { m1 = portNormal(u32(-2 - a)) * len; }
+  if (b >= 0) { let nx = info[u32(b)].y; if (nx != -1) { m2 = (endPos(nx) - p1) * 0.5; } }
+  else { m2 = -portNormal(u32(-2 - b)) * len; }
+  return Seg(p1, p2, m1, m2);
+}
+fn hermite(s: Seg, t: f32) -> vec3f {
+  let t2 = t * t; let t3 = t2 * t;
+  return (2.0 * t3 - 3.0 * t2 + 1.0) * s.p1 + (t3 - 2.0 * t2 + t) * s.m1 + (3.0 * t2 - 2.0 * t3) * s.p2 + (t3 - t2) * s.m2;
+}
+`;
+
+// Ray against a round cone -- a sphere of radius ra at pa, one of rb at
+// pb, and the cone tangent to both (iq's intersector). (t, normal), or t
+// <= 0 for a miss. Checked against ray-marching its exact SDF on 20,000
+// random cones; where one sphere holds the other there is no cone, only
+// the caps, which is the bigger sphere.
+const TUBE_FS = /* wgsl */ `
+fn roundCone(ro: vec3f, rd: vec3f, pa: vec3f, pb: vec3f, ra: f32, rb: f32) -> vec4f {
+  let ba = pb - pa; let oa = ro - pa; let ob = ro - pb;
+  let rr = ra - rb;
+  let m0 = dot(ba, ba); let m1 = dot(ba, oa); let m2 = dot(ba, rd);
+  let m3 = dot(rd, oa); let m5 = dot(oa, oa); let m6 = dot(ob, rd); let m7 = dot(ob, ob);
+  let d2 = m0 - rr * rr;
+  if (d2 > 1e-8) {
+    let k2 = d2 - m2 * m2;
+    let k1 = d2 * m3 - m1 * m2 + m2 * rr * ra;
+    let k0 = d2 * m5 - m1 * m1 + m1 * rr * ra * 2.0 - m0 * ra * ra;
+    let h = k1 * k1 - k0 * k2;
+    if (h >= 0.0 && abs(k2) > 1e-10) {
+      let t = (-sqrt(h) - k1) / k2;
+      let y = m1 - ra * rr + t * m2;
+      if (y > 0.0 && y < d2) { return vec4f(t, normalize(d2 * (oa + t * rd) - ba * y)); }
+    }
+  }
+  var r = vec4f(-1.0);
+  let h1 = m3 * m3 - m5 + ra * ra;
+  if (h1 > 0.0) { let t = -m3 - sqrt(h1); r = vec4f(t, (oa + t * rd) / ra); }
+  let h2 = m6 * m6 - m7 + rb * rb;
+  if (h2 > 0.0) { let t = -m6 - sqrt(h2); if (r.x <= 0.0 || t < r.x) { r = vec4f(t, (ob + t * rd) / rb); } }
+  return r;
+}
+@fragment fn fs(v: TubeV) -> FragOut {
+  let ro = C.eye.xyz; let rd = normalize(v.world - ro);
+  let h = roundCone(ro, rd, v.a, v.b, v.colour.w, v.rb);
+  if (h.x <= 0.0) { discard; }
+  let p = ro + rd * h.x;
+  return FragOut(vec4f(shade(normalize(h.yzw), v.colour.rgb, p), 1.0), depthOf(p));
+}
+`;
+
+const TUBES = CAMERA + ENDS + CURVE + /* wgsl */ `
 @group(0) @binding(4) var<storage, read> springs: array<vec4i>;   // a, b, chain, live (graph.springSlot)
 @group(0) @binding(5) var<storage, read> heat: array<vec4f>;      // per chain: colour, rewrite flash
-@group(0) @binding(6) var<storage, read> thick: array<f32>;       // per chain: noodle width factor (activity sizes)
+@group(0) @binding(6) var<storage, read> chainx: array<vec4f>;    // per chain: width factor (activity sizes), first token, token count
+@group(0) @binding(8) var<storage, read> tokens: array<vec4f>;    // chain, pos, value, 0 -- a chain's together, head first
+struct TubeV {
+  @builtin(position) pos: vec4f,
+  @location(0) world: vec3f,
+  @location(1) a: vec3f,
+  @location(2) b: vec3f,
+  @location(3) colour: vec4f,     // rgb, radius at a
+  @location(4) rb: f32,           // radius at b
+};
 // A chain's colour (worked out on the CPU: graph3d/status.js); a rewrite
 // flashes it cyan (grown) or magenta (shrunk), fading.
 fn chainColour(h: vec4f) -> vec3f {
   let flash = select(vec3f(0.95, 0.35, 0.85), vec3f(0.3, 0.9, 1.0), h.w > 0.0);
   return mix(h.rgb, flash, min(abs(h.w), 1.0));
 }
-@vertex fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> Imp {
-  let s = springs[ii];
-  // A dead slot (a chain's unused reservation): off screen, no fragments.
-  if (s.w == 0) { return Imp(vec4f(2.0, 2.0, 2.0, 1.0), vec3f(0.0), vec3f(0.0), vec3f(0.0), vec4f(0.0)); }
-  let a = endPos(s.x); let b = endPos(s.y);
-  let r = C.misc.z * thick[u32(s.z)];
-  let m = (a + b) * 0.5;
-  let R = length(b - a) * 0.5 + r;
-  let p = billboard(m, R, vi);
-  return Imp(C.viewProj * p, p.xyz, a, b, vec4f(chainColour(heat[u32(s.z)]), r));
+// Snake mode: how swollen chain ci is at position u, 0..1 -- the biggest of
+// its tokens' bumps (1 - x^2)^2, x the distance in half-lengths. A chain's
+// tokens are in falling position, so the first one in reach is found by
+// bisection, and the scan stops at the first past it.
+fn bulgeAt(ci: u32, u: f32) -> f32 {
+  let cx = chainx[ci];
+  let n = i32(cx.z);
+  if (C.opts.y < 0.5 || n <= 0) { return 0.0; }
+  let first = i32(cx.y); let w = max(C.opts.z, 0.05);
+  var lo = 0; var hi = n;
+  loop {
+    if (lo >= hi) { break; }
+    let mid = (lo + hi) / 2;
+    if (tokens[u32(first + mid)].y > u + w) { lo = mid + 1; } else { hi = mid; }
+  }
+  var b = 0.0;
+  for (var k = lo; k < min(n, lo + 16); k++) {
+    let x = (tokens[u32(first + k)].y - u) / w;
+    if (x <= -1.0) { break; }
+    let q = 1.0 - x * x;
+    b = max(b, q * q);
+  }
+  return b;
 }
-` + CAPSULE_FS;
+@vertex fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> TubeV {
+  let sub = max(1u, u32(C.opts.w));
+  let s = springs[ii / sub]; let j = ii % sub;
+  // A dead slot (a chain's unused reservation): off screen, no fragments.
+  if (s.w == 0) { return TubeV(vec4f(2.0, 2.0, 2.0, 1.0), vec3f(0.0), vec3f(0.0), vec3f(0.0), vec4f(0.0), 0.0); }
+  let sg = segOf(s.x, s.y);
+  let t0 = f32(j) / f32(sub); let t1 = f32(j + 1u) / f32(sub);
+  let a = hermite(sg, t0); let b = hermite(sg, t1);
+  let ci = u32(s.z);
+  let base = C.misc.z * chainx[ci].x;
+  // Where the spring starts along the chain: its bead's position, or -1
+  // from the source port.
+  let u0 = select(-1.0, f32(info[u32(max(s.x, 0))].w), s.x >= 0);
+  let amp = max(C.misc.w - base, 0.0);
+  let ra = base + amp * bulgeAt(ci, u0 + t0);
+  let rb = base + amp * bulgeAt(ci, u0 + t1);
+  let m = (a + b) * 0.5;
+  let p = billboard(m, length(b - a) * 0.5 + max(ra, rb), vi);
+  return TubeV(C.viewProj * p, p.xyz, a, b, vec4f(chainColour(heat[ci]), ra), rb);
+}
+` + TUBE_FS;
 
 // A point along a chain at closed-form position p: bead k at position k,
 // the destination port one step past the last bead, the source port one
@@ -163,23 +239,27 @@ fn chainColour(h: vec4f) -> vec3f {
   let flash = select(vec3f(0.95, 0.35, 0.85), vec3f(0.3, 0.9, 1.0), h.w > 0.0);
   return mix(h.rgb, flash, min(abs(h.w), 1.0));
 }
+// On the tubes' curve (CURVE), so a token sits in its noodle at a bend.
 fn chainPoint(c: vec4i, p0: f32) -> vec3f {
   let L = c.y;
   if (L <= 0) { return vec3f(0.0); }
-  let first = pos[u32(c.x)].xyz;
-  if (p0 < 0.0) { return select(first, mix(anchor(u32(c.z)), first, clamp(p0 + 1.0, 0.0, 1.0)), c.z >= 0); }
+  let s = c.x;
+  if (p0 < 0.0) {
+    if (c.z < 0) { return pos[u32(s)].xyz; }
+    return hermite(segOf(-2 - c.z, s), clamp(p0 + 1.0, 0.0, 1.0));
+  }
   let p = min(p0, f32(L));
   if (p <= f32(L - 1)) {
-    let k = i32(floor(p));
-    let k2 = min(k + 1, L - 1);
-    return mix(pos[u32(c.x + k)].xyz, pos[u32(c.x + k2)].xyz, p - f32(k));
+    let k = min(i32(floor(p)), L - 2);
+    if (L == 1) { return pos[u32(s)].xyz; }
+    return hermite(segOf(s + k, s + k + 1), p - f32(k));
   }
-  let last = pos[u32(c.x + L - 1)].xyz;
-  return select(last, mix(last, anchor(u32(c.w)), p - f32(L - 1)), c.w >= 0);
+  if (c.w < 0) { return pos[u32(s + L - 1)].xyz; }
+  return hermite(segOf(s + L - 1, -2 - c.w), p - f32(L - 1));
 }
 `;
 
-const TOKENS = CAMERA + ENDS + CHAIN + /* wgsl */ `
+const TOKENS = CAMERA + ENDS + CURVE + CHAIN + /* wgsl */ `
 @vertex fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> Imp {
   let tk = tokens[ii];
   let c = chains[u32(tk.x)];
@@ -190,23 +270,6 @@ const TOKENS = CAMERA + ENDS + CHAIN + /* wgsl */ `
   return Imp(C.viewProj * pos4, pos4.xyz, m, m, vec4f(col, r));
 }
 ` + SPHERE_FS;
-
-// Snake mode: a token is a swollen stretch of its own noodle -- a capsule of
-// the token radius along the chain, centred on the token, in the noodle's
-// colour. Its half-length along the chain follows the radius so a small
-// token is a short bump and a big one a long swallowed lump.
-const SNAKE = CAMERA + ENDS + CHAIN + /* wgsl */ `
-@vertex fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> Imp {
-  let tk = tokens[ii];
-  let c = chains[u32(tk.x)];
-  let r = C.misc.w;
-  let h = 0.6 * r / max(C.opts.x, 0.05);   // along the chain, in positions
-  let a = chainPoint(c, tk.y - h); let b = chainPoint(c, tk.y + h);
-  let m = (a + b) * 0.5;
-  let p = billboard(m, length(b - a) * 0.5 + r, vi);
-  return Imp(C.viewProj * p, p.xyz, a, b, vec4f(chainColour(heat[u32(tk.x)]), r));
-}
-` + CAPSULE_FS;
 
 const PORTS = CAMERA + ENDS + /* wgsl */ `
 @vertex fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> Imp {
@@ -248,6 +311,69 @@ struct V { @builtin(position) pos: vec4f, @location(0) n: vec3f, @location(1) c:
 }
 `;
 
+// Rounded boxes and ovals: an impostor round the gate's bounding sphere,
+// the ray taken into the gate's own frame. An oval is the ellipsoid through
+// the box's middle-of-face points scaled by sqrt 2 in the board's plane, so
+// it holds every port (a port at a cell's face, off the axis, would float
+// outside the ellipsoid through the faces' middles). A rounded box is its
+// exact SDF, sphere-traced from where the ray enters the box.
+const GATES = CAMERA + /* wgsl */ `
+@group(0) @binding(1) var<storage, read> gs: array<vec4f>;
+@group(0) @binding(2) var<storage, read> stat: array<vec4f>;
+@group(0) @binding(3) var<storage, read> colour: array<vec4f>;
+struct GV { @builtin(position) pos: vec4f, @location(0) world: vec3f, @location(1) @interpolate(flat) g: u32, @location(2) c: vec3f };
+fn extentOf(g: u32) -> vec3f {
+  let sc = C.misc.y * stat[g * 2u].z;
+  let he = vec3f(stat[g * 2u].xy, 0.5) * sc - vec3f(0.06, 0.06, 0.1) * sc;
+  return select(he, he * vec3f(1.41421356, 1.41421356, 1.0), C.shape.x > 1.5);
+}
+@vertex fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) g: u32) -> GV {
+  let p = billboard(gs[g * 2u].xyz, length(extentOf(g)), vi);
+  return GV(C.viewProj * p, p.xyz, g, colour[g].rgb);
+}
+fn sdRoundBox(p: vec3f, b: vec3f, r: f32) -> f32 {
+  let q = abs(p) - b + r;
+  return length(max(q, vec3f(0.0))) + min(max(q.x, max(q.y, q.z)), 0.0) - r;
+}
+@fragment fn fs(v: GV) -> FragOut {
+  let ro = C.eye.xyz; let rd = normalize(v.world - ro);
+  let q = gs[v.g * 2u + 1u]; let qi = vec4f(-q.xyz, q.w);
+  let he = extentOf(v.g);
+  let lo = qrot(qi, ro - gs[v.g * 2u].xyz); let ld = qrot(qi, rd);
+  var t = -1.0; var n = vec3f(0.0, 0.0, 1.0);
+  if (C.shape.x > 1.5) {
+    let o = lo / he; let d = ld / he;
+    let a = dot(d, d); let b = dot(o, d); let c = dot(o, o) - 1.0;
+    let h = b * b - a * c;
+    if (h <= 0.0) { discard; }
+    t = (-b - sqrt(h)) / a;
+    n = (lo + t * ld) / (he * he);
+  } else {
+    let rad = clamp(C.shape.y, 0.0, 1.0) * min(he.x, min(he.y, he.z));
+    let ls = ld + select(vec3f(0.0), vec3f(1e-7), abs(ld) < vec3f(1e-7));
+    let ta = (-he - lo) / ls; let tb = (he - lo) / ls;
+    let tn = max(max(min(ta.x, tb.x), min(ta.y, tb.y)), min(ta.z, tb.z));
+    let tf = min(min(max(ta.x, tb.x), max(ta.y, tb.y)), max(ta.z, tb.z));
+    if (tn > tf || tf <= 0.0) { discard; }
+    t = max(tn, 0.0);
+    var hit = false;
+    for (var i = 0; i < 48; i++) {
+      let d = sdRoundBox(lo + t * ld, he, rad);
+      if (d < 1e-4 * (1.0 + t)) { hit = true; break; }
+      t += d;
+      if (t > tf) { break; }
+    }
+    if (!hit) { discard; }
+    let p = lo + t * ld; let e = 1e-3;
+    n = vec3f(1.0, -1.0, -1.0) * sdRoundBox(p + vec3f(e, -e, -e), he, rad) + vec3f(-1.0, -1.0, 1.0) * sdRoundBox(p + vec3f(-e, -e, e), he, rad)
+      + vec3f(-1.0, 1.0, -1.0) * sdRoundBox(p + vec3f(-e, e, -e), he, rad) + vec3f(1.0, 1.0, 1.0) * sdRoundBox(p + vec3f(e, e, e), he, rad);
+  }
+  if (t <= 0.0) { discard; }
+  let wp = ro + rd * t;
+  return FragOut(vec4f(shade(normalize(qrot(q, n)), v.c, wp), 1.0), depthOf(wp));
+}
+`;
+
 export class Renderer {
   constructor(device, context, format, physics) {
     this.device = device; this.context = context; this.format = format;
@@ -272,21 +398,21 @@ export class Renderer {
     this.tokenData = new Float32Array(Math.max(1, g.itemCap + 1) * 4);
     this.nTokens = 0;
     this.r = {
-      cam: device.createBuffer({ size: 160, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST }),
+      cam: device.createBuffer({ size: 176, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST }),
       springs: buf(springs), chains: buf(chains),
       heat: buf(this.heat), colour: buf(this.colour), tokens: buf(this.tokenData),
-      thick: buf(this.thick = new Float32Array(Math.max(4, g.chains.length)).fill(1)),
+      chainx: buf(this.chainx = new Float32Array(Math.max(1, g.chains.length) * 4)),
     };
     const R = this.r;
     const depth = { format: "depth24plus", depthWriteEnabled: true, depthCompare: "less" };
     // Explicit layouts: a shader need not use every binding (the ports use
     // no beads), and "auto" would drop the unused ones from the layout.
     const VIS = GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT;
-    const pipe = (code, buffers) => {
+    const pipe = (code, buffers, vis = GPUShaderStage.VERTEX) => {
       const module = device.createShaderModule({ code });
       const layout = device.createBindGroupLayout({
         entries: [{ binding: 0, visibility: VIS, buffer: { type: "uniform" } },
-          ...buffers.map((_, i) => ({ binding: i + 1, visibility: GPUShaderStage.VERTEX, buffer: { type: "read-only-storage" } }))],
+          ...buffers.map((_, i) => ({ binding: i + 1, visibility: vis, buffer: { type: "read-only-storage" } }))],
       });
       const p = device.createRenderPipeline({
         layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
@@ -298,12 +424,19 @@ export class Renderer {
       const group = device.createBindGroup({ layout, entries: [R.cam, ...buffers].map((b, i) => ({ binding: i, resource: { buffer: b } })) });
       return { p, group };
     };
-    this.springs = pipe(SPRINGS, [B.pos0, B.gs0, B.stat, R.springs, R.heat, R.thick]);
-    this.tokens = pipe(TOKENS, [B.pos0, B.gs0, B.stat, R.chains, R.tokens, R.heat]);
-    this.snake = pipe(SNAKE, [B.pos0, B.gs0, B.stat, R.chains, R.tokens, R.heat]);
+    // Bindings 1..8: the CURVE code reads `info` at 7 in both.
+    this.springs = pipe(TUBES, [B.pos0, B.gs0, B.stat, R.springs, R.heat, R.chainx, B.info, R.tokens]);
+    this.tokens = pipe(TOKENS, [B.pos0, B.gs0, B.stat, R.chains, R.tokens, R.heat, B.info]);
+    this.gates = pipe(GATES, [B.gs0, B.stat, R.colour], VIS);   // the fragment reads the gate's frame
     this.ports = pipe(PORTS, [B.pos0, B.gs0, B.stat]);
     this.boxes = pipe(BOXES, [B.gs0, B.stat, R.colour]);
-    this.camData = new Float32Array(40);
+    this.camData = new Float32Array(44);
+    for (let i = 0; i < g.chains.length; i++) this.chainx[i * 4] = 1;
+    this.thickData = new Float32Array(Math.max(1, g.chains.length)).fill(1);
+    // The look (main.js sets it): tube pieces per spring, the bulge's half
+    // length in positions, the gate shape (0 box, 1 rounded, 2 oval) and
+    // its roundness.
+    this.look = { tubeDetail: 6, bulge: 0.8, gateShape: 0, roundness: 0.5 };
     // The sizes, set from main.js's slewed values each frame.
     this.sizes = { gateScale: 1, noodleR: 0.2, tokenR: 0.3, restScale: 1 };
     this.snakeMode = false;
@@ -340,7 +473,17 @@ export class Renderer {
   // (fillTokens()), `n` of them.
   upload(chains, gates, nTokens, thick = null) {
     const d = this.device.queue;
-    if (thick) d.writeBuffer(this.r.thick, 0, thick);
+    if (thick) this.thickData.set(thick.subarray(0, this.thickData.length));
+    // Per chain: its width factor, and where its tokens are (fillTokens()
+    // writes a chain's tokens together), for the bulges.
+    const cx = this.chainx, td = this.tokenData, C = this.graph.chains.length;
+    for (let i = 0; i < C; i++) { cx[i * 4] = this.thickData[i]; cx[i * 4 + 1] = 0; cx[i * 4 + 2] = 0; }
+    for (let k = 0; k < nTokens; k++) {
+      const ci = td[k * 4];
+      if (cx[ci * 4 + 2] === 0) cx[ci * 4 + 1] = k;
+      cx[ci * 4 + 2]++;
+    }
+    d.writeBuffer(this.r.chainx, 0, cx);
     d.writeBuffer(this.r.heat, 0, chains);
     d.writeBuffer(this.r.colour, 0, gates);
     this.nTokens = nTokens;
@@ -359,17 +502,20 @@ export class Renderer {
     c.set([...this.light, 0], 28);
     const z = this.sizes;
     c.set([this.phys.portBase, z.gateScale, z.noodleR, z.tokenR], 32);
-    c.set([z.restScale, 0, 0, 0], 36);
+    const L = this.look;
+    c.set([z.restScale, this.snakeMode ? 1 : 0, L.bulge, Math.max(1, Math.min(16, Math.round(L.tubeDetail)))], 36);
+    c.set([L.gateShape, L.roundness, 0, 0], 40);
     this.device.queue.writeBuffer(this.r.cam, 0, c);
     const pass = enc.beginRenderPass({
       colorAttachments: [{ view, clearValue: { r: 0.075, g: 0.08, b: 0.095, a: 1 }, loadOp: "clear", storeOp: "store" }],
       depthStencilAttachment: { view: this.depthTex.createView(), depthClearValue: 1, depthLoadOp: "clear", depthStoreOp: "store" },
     });
     const go = ({ p, group }, verts, n) => { if (n > 0) { pass.setPipeline(p); pass.setBindGroup(0, group); pass.draw(verts, n); } };
-    go(this.boxes, 36, this.nGates);
-    go(this.springs, 6, this.nSprings);
+    if (this.look.gateShape > 0) go(this.gates, 6, this.nGates); else go(this.boxes, 36, this.nGates);
+    go(this.springs, 6, this.nSprings * Math.max(1, Math.min(16, Math.round(this.look.tubeDetail))));
     if (this.showPorts) go(this.ports, 6, this.nPorts);
-    go(this.snakeMode ? this.snake : this.tokens, 6, this.nTokens);
+    // Snake mode draws tokens as the tubes' bulges.
+    if (!this.snakeMode) go(this.tokens, 6, this.nTokens);
     pass.end();
   }
 

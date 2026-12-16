@@ -82,7 +82,10 @@ const rwOpts = pick(REWRITE_DEFAULTS, stored.rw);
 // smoothed over activityTau seconds, from activityCold (idle) to
 // activityHot (busy).
 const VIEW_DEFAULTS = { stats: true, ports: true, snake: false, editorColours: true, lightAz: 25, lightEl: 34,
-  activity: false, activityHot: 1.6, activityCold: 0.7, activityTau: 2 };
+  activity: false, activityHot: 1.6, activityCold: 0.7, activityTau: 2,
+  // The look (render.js): tube pieces per spring, a snake bulge's half
+  // length in positions, gate shape (0 box, 1 rounded, 2 oval), roundness.
+  tubeDetail: 6, bulge: 0.8, gateShape: 0, roundness: 0.5 };
 const view = pick(VIEW_DEFAULTS, stored.view);
 // Sound (audio3d.js): the switch is not kept (a browser starts audio only
 // inside a gesture), the volume is; `info` is the panel's readout.
@@ -100,6 +103,7 @@ function applyView() {
   $("stats").classList.toggle("hidden", !view.stats);
   if (state.ren) {
     state.ren.showPorts = view.ports; state.ren.snakeMode = view.snake;
+    Object.assign(state.ren.look, { tubeDetail: view.tubeDetail, bulge: view.bulge, gateShape: view.gateShape, roundness: view.roundness });
     const az = view.lightAz * Math.PI / 180, el = view.lightEl * Math.PI / 180;
     state.ren.light = [Math.cos(el) * Math.sin(az), Math.sin(el), Math.cos(el) * Math.cos(az)];
   }
