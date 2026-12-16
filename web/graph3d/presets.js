@@ -22,7 +22,9 @@ const cleanName = (n) => String(n ?? "").trim().slice(0, NAME_MAX);
 // takes (the view part leaves out the readout switch).
 export const PARTS = ["params", "target", "slew", "rw", "view"];
 export const VIEW_KEYS = ["ports", "snake", "editorColours", "lightAz", "lightEl", "activity", "activityHot", "activityCold", "activityTau",
-  "tubeDetail", "bulge", "gateShape", "roundness"];
+  "tubeDetail", "bulge", "gateShape", "roundness",
+  "background", "lightColour", "lightStrength", "sky", "ground", "ambient", "gloss", "highlight", "rim",
+  "fog", "fogStart", "fogEnd", "filmic", "crowding", "crowdRadius"];
 
 // Known keys only, of the type the default has, numbers finite.
 function clean(defaults, from) {

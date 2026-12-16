@@ -419,6 +419,58 @@ discussion (cheap analytic shapes, no blending) replaced both:
 Checked by eye in headless Chromium (each shape, balls and snake, detail
 1 and 6), and the browser check draws ovals with snake bulges and then
 rounded gates through its later phases.
+
+#### Lighting
+
+One model, `shade()` in render.js, used by every shape. The **Lighting**
+folder holds its settings (View keys, so they ride presets):
+
+- **Sky/ground ambient** in place of the flat 0.28: surfaces facing up (the
+  light's vertical, +y) take the sky colour, facing down the ground's, so
+  shadowed sides still show shape. Background, light, sky and ground are
+  colour pickers; the light and the ambient have strengths.
+- **Material**: gloss (the highlight's exponent), highlight and rim.
+- **Depth fog** toward the background, from **fog from** to **fog to**,
+  measured in multiples of the camera's distance to its orbit centre, so it
+  looks the same at every zoom (in world units, zooming out would bury the
+  board in fog).
+- **Filmic**: base colours to linear, ACES tone mapping, back to display
+  space; off by default since it shifts colours from the 2D view's. Fog is
+  mixed after it, in display space, so it still meets the background.
+- The defaults reproduce the old look but for fog (0.5) and crowding (1).
+- **Crowding**, the cheap occlusion. `Physics.occlusion()`, once a frame
+  after the step: a hash of every live bead (weight 1) and gate collision
+  sphere (weight 3), cells one reach wide (**crowding reach**, 2 tiles),
+  and for each bead and gate the sum of (1 − d/R)² over everything in
+  reach. A bead skips itself and its two chain neighbours (always about a
+  tile off, they only add a constant); a gate skips its own spheres. The
+  sum is per volume (times 8/R³), since raw it grew as R³ -- the median
+  bead on cpu5_3 read 0.65 at 2 tiles and 5.7 at 4 -- so the reach sets
+  how far it looks rather than how dark. The shader takes exp(−0.5 ×
+  crowding × sum), darkening the ambient fully and the light by half, so
+  a dense core reads dark while its lit side still shows form. Off, the
+  pass is not run. The tubes take it per piece, interpolated between their
+  ends (a port end reads its gate's); the tubes' pipeline had to merge its
+  colour and size buffers to make room, since it already bound the 8
+  storage buffers a stage may.
+
+### Tapping re-centres the camera
+
+A tap on the view (one finger or the left button, down and up within
+450 ms and 6 px; a drag, a second finger or a long hold is a camera
+gesture) picks what is under it and eases the orbit centre onto that
+entity's position over 0.35 s, keeping the angle and distance. Any camera
+gesture takes over from an easing in progress.
+
+[graph3d/pick.js](graph3d/pick.js) does the picking on the CPU, from one
+position readback: the ray (`rayAt()`, from the same camera maths as the
+renderer, now in [graph3d/camera.js](graph3d/camera.js) so Node can load
+it) against each gate's box in its own frame and each live bead as a
+sphere of the noodle's radius, never thinner than 10 px at its distance
+so a far-off noodle can still be hit; the nearest wins. A test casts rays
+down onto the board layout (every 7th gate hit through its centre, 200
+beads, nothing off the board) and checks that every ray passes through
+the world point the projection puts at that spot on screen.
 - Orbit camera: drag to orbit, the wheel or a pinch to zoom, and
   right-drag or a two-finger drag to pan.
 

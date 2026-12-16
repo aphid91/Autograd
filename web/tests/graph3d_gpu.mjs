@@ -205,6 +205,26 @@ const links = await page.evaluate(async () => {
   return { bad: bad.slice(0, 5), nBad: bad.length, lens, eased: ph.ease.size };
 });
 console.log("partial writes:", links);
+// Crowding (Physics.occlusion()): finite everywhere, a retired bead 0, and
+// some live bead actually crowded -- or the shading has nothing to show.
+// Paused and two frames on: a shrink can land on a frame that skips the GPU
+// work (one frame in flight), leaving a just-retired bead last frame's sum.
+const wasPlaying = await page.evaluate(() => { const s = window.graph3d; const w = s.playing; if (w) s.ui.play(); return w; });
+await frames(2);
+const crowd = await page.evaluate(async () => {
+  const s = window.graph3d, ph = s.phys, a = new Float32Array(await ph.readBuffer(ph.b.ao));
+  let finite = true, deadNonZero = 0, crowded = 0;
+  for (let i = 0; i < ph.nB + ph.nG; i++) {
+    if (!Number.isFinite(a[i])) finite = false;
+    if (i < ph.nB && !s.graph.beadLive[i] && a[i] !== 0) deadNonZero++;
+    if (a[i] > 0.5) crowded++;
+  }
+  return { finite, deadNonZero, crowded, on: s.ui.view.crowding };
+});
+console.log("crowding:", crowd);
+if (!crowd.finite || crowd.deadNonZero) await fail(`crowding: bad values ${JSON.stringify(crowd)}`);
+if (crowd.on > 0 && !(crowd.crowded > 0)) await fail("crowding: nothing is crowded");
+if (wasPlaying) await page.evaluate(() => window.graph3d.ui.play());
 if (links.nBad) await fail(`a per-chain write left the GPU disagreeing with the graph: ${links.bad.join(", ")}`);
 if (links.lens) await fail(`${links.lens} runs' lengths differ between the fast tick and the graph`);
 if (!(links.eased > 0)) await fail("no chain is easing after the shrinks");

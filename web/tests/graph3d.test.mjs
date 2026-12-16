@@ -191,6 +191,50 @@ test("setLength touches its own chain alone: many resizes end where a full relin
   }
 });
 
+test("pick: a ray down onto a gate hits the gate, onto a bead the bead, past everything nothing", async () => {
+  const { pick, rayAt } = await import("../graph3d/pick.js");
+  const sim = await load(SAVES[0]);
+  const g = buildGraph(sim);
+  // The board layout, as Physics.setLayout() lays it: gates unrotated.
+  const beads = new Float32Array(g.nBeads * 4), gates = new Float32Array(g.gates.length * 8);
+  for (let i = 0; i < g.nBeads; i++) beads.set([g.beadXYZ[i * 3], g.beadXYZ[i * 3 + 1], g.beadXYZ[i * 3 + 2], 1], i * 4);
+  g.gates.forEach((G, i) => gates.set([G.x, G.y, 0, 1, 0, 0, 0, 1], i * 8));
+  const down = (x, y) => ({ o: [x, y, 50], d: [0, 0, -1] });
+  let gHit = 0, bHit = 0, checked = 0;
+  for (let gi = 0; gi < g.gates.length; gi += 7) {
+    const G = g.gates[gi], h = pick(g, beads, gates, down(G.x, G.y));
+    checked++;
+    if (h && h.kind === "gate" && h.index === gi) gHit++;
+  }
+  assert.equal(gHit, checked, "every gate hit through its centre");
+  const live = [];
+  for (let i = 0; i < g.nBeads; i++) if (g.beadLive[i] && g.beadXYZ[i * 3 + 2] === 0) live.push(i);
+  for (const i of live.slice(0, 200)) {
+    const h = pick(g, beads, gates, down(g.beadXYZ[i * 3], g.beadXYZ[i * 3 + 1]));
+    if (h && h.kind === "bead" && h.index === i) bHit++;
+  }
+  assert.ok(bHit > 190, `beads hit through their centres: ${bHit}`);
+  assert.equal(pick(g, beads, gates, down(1e4, 1e4)), null, "nothing far off the board");
+  // A retired slot is never picked, and the point is the entity's position.
+  const h = pick(g, beads, gates, down(g.gates[0].x, g.gates[0].y));
+  assert.deepEqual(h.point, [g.gates[0].x, g.gates[0].y, 0]);
+  // rayAt: through the middle of the screen is straight at the target.
+  const r = rayAt({ target: [3, 4, 0], yaw: 0.3, pitch: 0.5, dist: 20 }, 0, 0, 1.5);
+  const to = [3 - r.o[0], 4 - r.o[1], 0 - r.o[2]], l = Math.hypot(...to);
+  assert.ok(to.every((v, i) => Math.abs(v / l - r.d[i]) < 1e-9), "the middle ray points at the target");
+  // ...and every ray passes through the world point the projection puts at
+  // that spot on screen.
+  const { orbit } = await import("../graph3d/camera.js");
+  const cam = { target: [1, -2, 0.5], yaw: -0.7, pitch: 0.9, dist: 30 }, aspect = 1.6, M = orbit(cam, aspect).viewProj;
+  for (const P of [[0, 0, 0], [5, 3, 1], [-8, 2, -1], [2, -9, 3]]) {
+    const c = [0, 1, 2, 3].map(r => M[r] * P[0] + M[4 + r] * P[1] + M[8 + r] * P[2] + M[12 + r]);
+    const ray = rayAt(cam, c[0] / c[3], c[1] / c[3], aspect);
+    const w = P.map((v, i) => v - ray.o[i]), along = w[0] * ray.d[0] + w[1] * ray.d[1] + w[2] * ray.d[2];
+    const off = Math.hypot(...w.map((v, i) => v - along * ray.d[i]));
+    assert.ok(off < 1e-6, `ray misses its projected point by ${off}`);
+  }
+});
+
 test("tensions: 0 in the board layout, and a stretched chain reads its stretch", async () => {
   const { tensions } = await import("../graph3d/tension.js");
   const sim = await load(SAVES[0]);

@@ -71,6 +71,7 @@ struct Params {
   relax: f32, cellSize: f32, nSpawn: u32, pad2: u32,
   repel: f32, repelCell: f32, gHashMask: u32, gSlots: u32,
   now: f32, easeTau: f32, pad3: u32, pad4: u32,
+  aoCell: f32, aoMask: u32, aoSlots: u32, pad5: u32,
 };
 @group(0) @binding(0) var<uniform> P: Params;
 
@@ -513,6 +514,92 @@ fn endPos(r: i32) -> vec3f {
 }
 `;
 
+// Crowding, for the renderer's shading (render.js shade()): for every live
+// bead and every gate, how much stuff is near it -- each bead (weight 1) and
+// gate collision sphere (weight 3) within aoCell, weighted (1 - d/R)^2 --
+// left as a sum the shader turns into darkening. A dense core reads dark,
+// outer strands bright: occlusion's look for one hash, once a frame. A bead
+// skips itself and its two chain neighbours (always about a tile away, so
+// they would only add a constant); a gate skips its own spheres. A bucket
+// past aoSlots drops occluders, which only lightens the most crowded spots.
+const AO_SLOTS = 32;
+const AO = COMMON + /* wgsl */ `
+@group(0) @binding(1) var<storage, read> pos: array<vec4f>;
+@group(0) @binding(2) var<storage, read> gs: array<vec4f>;
+@group(0) @binding(3) var<storage, read> stat: array<vec4f>;
+@group(0) @binding(4) var<storage, read> info: array<vec4i>;
+@group(0) @binding(5) var<storage, read_write> agrid: array<atomic<u32>>;
+@group(0) @binding(6) var<storage, read_write> ao: array<f32>;
+fn acell(x: vec3f) -> vec3i { return vec3i(floor(x / P.aoCell)); }
+fn abucket(c: vec3i) -> u32 {
+  return ((u32(c.x) * 73856093u) ^ (u32(c.y) * 19349663u) ^ (u32(c.z) * 83492791u)) & P.aoMask;
+}
+fn occluder(k: u32) -> vec4f {   // where, weight (0: none)
+  if (k < P.nBeads) {
+    if (info[k].z < 0) { return vec4f(0.0); }
+    return vec4f(pos[k].xyz, 1.0);
+  }
+  let e = stat[P.sphereBase + (k - P.nBeads)];
+  let g = bitcast<u32>(e.w);
+  return vec4f(gs[g * 2u].xyz + qrot(gs[g * 2u + 1u], e.xyz * (P.gateScale * stat[g * 2u].z)), 3.0);
+}
+@compute @workgroup_size(${WG}) fn clear(@builtin(global_invocation_id) id: vec3u) {
+  if (id.x <= P.aoMask) { atomicStore(&agrid[id.x], 0u); }
+}
+@compute @workgroup_size(${WG}) fn insert(@builtin(global_invocation_id) id: vec3u) {
+  let k = id.x;
+  if (k >= P.nBeads + P.nSpheres) { return; }
+  let o = occluder(k);
+  if (o.w == 0.0) { return; }
+  let b = abucket(acell(o.xyz));
+  let s = atomicAdd(&agrid[b], 1u);
+  if (s < P.aoSlots) { atomicStore(&agrid[P.aoMask + 1u + b * P.aoSlots + s], k); }
+}
+@compute @workgroup_size(${WG}) fn gather(@builtin(global_invocation_id) id: vec3u) {
+  let q = id.x;
+  if (q >= P.nBeads + P.nGates) { return; }
+  var x: vec3f;
+  var ex0 = 0xffffffffu; var ex1 = 0xffffffffu; var ex2 = 0xffffffffu; var exG = 0xffffffffu;
+  if (q < P.nBeads) {
+    let inf = info[q];
+    if (inf.z < 0) { ao[q] = 0.0; return; }
+    x = pos[q].xyz;
+    ex0 = q;
+    if (inf.x >= 0) { ex1 = u32(inf.x); }
+    if (inf.y >= 0) { ex2 = u32(inf.y); }
+  } else {
+    exG = q - P.nBeads;
+    x = gs[exG * 2u].xyz;
+  }
+  let R = P.aoCell; let c0 = acell(x);
+  var sum = 0.0;
+  var seen: array<u32, 27>;
+  var ns = 0u;
+  for (var dz = -1; dz <= 1; dz++) { for (var dy = -1; dy <= 1; dy++) { for (var dx = -1; dx <= 1; dx++) {
+    let b = abucket(c0 + vec3i(dx, dy, dz));
+    var dup = false;
+    for (var k = 0u; k < ns; k++) { if (seen[k] == b) { dup = true; } }
+    if (dup) { continue; }
+    seen[ns] = b; ns++;
+    let cnt = min(atomicLoad(&agrid[b]), P.aoSlots);
+    for (var k = 0u; k < cnt; k++) {
+      let o = atomicLoad(&agrid[P.aoMask + 1u + b * P.aoSlots + k]);
+      if (o == ex0 || o == ex1 || o == ex2) { continue; }
+      if (o >= P.nBeads && bitcast<u32>(stat[P.sphereBase + (o - P.nBeads)].w) == exG) { continue; }
+      let it = occluder(o);
+      let d = length(it.xyz - x);
+      if (d >= R) { continue; }
+      let w = 1.0 - d / R;
+      sum += it.w * w * w;
+    }
+  }}}
+  // Per volume, scaled to 1 at a reach of 2 tiles: the reach then sets how
+  // far it looks, not how dark it gets (raw, the sum grew as R^3: the
+  // median bead on cpu5_3 read 0.65 at 2 tiles and 5.7 at 4).
+  ao[q] = sum * 8.0 / (R * R * R);
+}
+`;
+
 const STORAGE = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC;
 
 export class Physics {
@@ -544,7 +631,7 @@ export class Physics {
 
     const buf = (bytes, usage = STORAGE) => device.createBuffer({ size: Math.max(16, bytes), usage });
     const B = this.b = {
-      params: buf(128, GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST),
+      params: buf(144, GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST),
       pos0: buf(nB * 16), pos1: buf(nB * 16), prev: buf(nB * 16), vel: buf(nB * 16),
       info: buf(info.byteLength),
       born: buf(16 * 256),
@@ -553,6 +640,8 @@ export class Physics {
       stat: buf(stat.byteLength),
       grid: buf((H + H * SLOTS) * 4),
       ggrid: buf((this.GH + this.GH * G_SLOTS) * 4),
+      agrid: buf((Math.min(H, 1 << 16) * (1 + AO_SLOTS)) * 4),
+      ao: buf((nB + nG) * 4),
     };
     device.queue.writeBuffer(B.info, 0, info);
     // Per bead: its two rests, then its chain's easing (factor at t0, t0).
@@ -592,10 +681,14 @@ export class Physics {
       solveBA: [so.pipes, so.group([B.pos1, B.pos0, B.info, B.gs1, B.gs0, B.stat, B.grid, B.rest])],
       velocity: [ve.pipes, ve.group([B.pos0, B.prev, B.vel, B.gs0, B.gprev, B.gvel])],
     };
+    this.AH = Math.min(H, 1 << 16);
+    const aoK = mk(AO, ["r", "r", "r", "r", "w", "w"], ["clear", "insert", "gather"]);
+    this.k.ao = [aoK.pipes, aoK.group([B.pos0, B.gs0, B.stat, B.info, B.agrid, B.ao])];
+    this.aoRadius = 2;   // tiles (main.js sets it)
     this.mkSpacing = () => [spc.pipes, spc.group([B.gs0, B.gvel, B.ggrid])];
     this.k.spacing = this.mkSpacing();
     this.gSlots = G_SLOTS;
-    this.paramsData = new ArrayBuffer(128);
+    this.paramsData = new ArrayBuffer(144);
     this.layoutBoard();
   }
 
@@ -800,6 +893,7 @@ export class Physics {
     u[22] = born.length;
     this.time += seconds;
     f[28] = this.time; f[29] = p.restEase > 0 ? p.restEase : 0;
+    f[32] = Math.max(0.25, this.aoRadius); u[33] = this.AH - 1; u[34] = AO_SLOTS;
     this.device.queue.writeBuffer(this.b.params, 0, this.paramsData);
     const K = Math.max(1, p.iterations | 0);
     if (born.length) run(this.k.spawn, "main", born.length);
@@ -832,6 +926,20 @@ export class Physics {
       return out;
     };
     return { beads: await copy(B.pos0, this.nB * 16), gates: await copy(B.gs0, this.nG * 32) };
+  }
+
+  // Crowding for the renderer (AO above), from the positions step() just
+  // left: one hash and one gather, encoded after step() into `enc` (it
+  // reads the params step() wrote). Skipped when the shading does not use it.
+  occlusion(enc) {
+    const pass = enc.beginComputePass();
+    const run = (entry, n) => {
+      if (n <= 0) return;
+      pass.setPipeline(this.k.ao[0][entry]); pass.setBindGroup(0, this.k.ao[1]);
+      pass.dispatchWorkgroups(Math.ceil(n / WG));
+    };
+    run("clear", this.AH); run("insert", this.nB + this.nS); run("gather", this.nB + this.nG);
+    pass.end();
   }
 
   // A whole buffer's bytes, for checks (web/tests/graph3d_gpu.mjs: the

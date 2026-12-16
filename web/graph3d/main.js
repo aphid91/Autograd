@@ -15,6 +15,7 @@ import { Panel } from "./panel.js";
 import { mountEditorPanel } from "./editorpanel.js";
 import { StatusColours, readEditorPrefs, EDITOR_PREFS_KEY } from "./status.js";
 import { tensions } from "./tension.js";
+import { pick as pickAt, rayAt } from "./pick.js";
 import { presetNames, getPreset, putPreset, deletePreset, presetFile, parsePresetFile, recordOf, builtinNames, VIEW_KEYS } from "./presets.js";
 
 const $ = (id) => document.getElementById(id);
@@ -85,7 +86,12 @@ const VIEW_DEFAULTS = { stats: true, ports: true, snake: false, editorColours: t
   activity: false, activityHot: 1.6, activityCold: 0.7, activityTau: 2,
   // The look (render.js): tube pieces per spring, a snake bulge's half
   // length in positions, gate shape (0 box, 1 rounded, 2 oval), roundness.
-  tubeDetail: 6, bulge: 0.8, gateShape: 0, roundness: 0.5 };
+  tubeDetail: 6, bulge: 0.8, gateShape: 0, roundness: 0.5,
+  // Lighting (render.js shade()): colours, the light's and the ambient's
+  // strength, the material, depth fog (start and end in orbit distances),
+  // filmic tone mapping, and crowding (Physics.occlusion()) with its reach.
+  background: "#131418", lightColour: "#ffffff", lightStrength: 0.72, sky: "#4a4f5c", ground: "#2e2b29", ambient: 1,
+  gloss: 40, highlight: 0.25, rim: 0.15, fog: 0.5, fogStart: 0.8, fogEnd: 3, filmic: false, crowding: 1, crowdRadius: 2 };
 const view = pick(VIEW_DEFAULTS, stored.view);
 // Sound (audio3d.js): the switch is not kept (a browser starts audio only
 // inside a gesture), the volume is; `info` is the panel's readout.
@@ -104,6 +110,13 @@ function applyView() {
   if (state.ren) {
     state.ren.showPorts = view.ports; state.ren.snakeMode = view.snake;
     Object.assign(state.ren.look, { tubeDetail: view.tubeDetail, bulge: view.bulge, gateShape: view.gateShape, roundness: view.roundness });
+    Object.assign(state.ren.lighting, {
+      background: view.background, light: view.lightColour, lightStrength: view.lightStrength, sky: view.sky, ground: view.ground,
+      ambient: view.ambient, gloss: view.gloss, highlight: view.highlight, rim: view.rim, fog: view.fog, fogStart: view.fogStart,
+      fogEnd: view.fogEnd, filmic: view.filmic, crowding: view.crowding,
+    });
+    state.phys.aoRadius = view.crowdRadius;
+    document.body.style.background = view.background;
     const az = view.lightAz * Math.PI / 180, el = view.lightEl * Math.PI / 180;
     state.ren.light = [Math.cos(el) * Math.sin(az), Math.sin(el), Math.cos(el) * Math.cos(az)];
   }
@@ -278,15 +291,50 @@ addEventListener("keydown", (e) => {
 const pointers = new Map();
 let gesture = null;
 canvas.addEventListener("contextmenu", (e) => e.preventDefault());
+// A tap -- one finger or the left button, down and up within TAP_MS and
+// TAP_PX -- picks what is under it and makes its position the orbit
+// centre (pick.js), eased there over CENTRE_S. A second finger, a drag or
+// a long hold is a camera gesture and picks nothing.
+const TAP_PX = 6, TAP_MS = 450, CENTRE_S = 0.35;
+let tap = null;
 canvas.addEventListener("pointerdown", (e) => {
   canvas.setPointerCapture(e.pointerId);
   pointers.set(e.pointerId, { x: e.clientX, y: e.clientY, button: e.button, shift: e.shiftKey });
   gesture = null;
+  tap = pointers.size === 1 && e.button === 0 && !e.shiftKey ? { id: e.pointerId, x: e.clientX, y: e.clientY, t: performance.now() } : null;
 });
+async function centreOn(cx, cy) {
+  if (!state.phys) return;
+  const rect = canvas.getBoundingClientRect();
+  const x = ((cx - rect.left) / rect.width) * 2 - 1, y = 1 - ((cy - rect.top) / rect.height) * 2;
+  const ray = rayAt(state.cam, x, y, rect.width / Math.max(1, rect.height));
+  const phys = state.phys, graph = state.graph;
+  const { beads, gates } = await phys.read();
+  if (phys !== state.phys) return;
+  const px = 2 * Math.tan(0.4) / Math.max(1, rect.height);
+  const hit = pickAt(graph, beads, gates, ray, {
+    noodleR: sizes.noodleR, gateScale: sizes.gateScale, scale: (g) => state.gScale?.[g] ?? 1, slop: 10, pxAt: (t) => t * px,
+  });
+  if (!hit) return;
+  // The angle and distance are kept: the view slides until the entity is
+  // in the middle, and orbiting then turns round it.
+  state.camGo = { from: [...state.cam.target], to: hit.point, t: 0 };
+  state.lastPick = hit;
+}
+function stepCamGo(dt) {
+  const g = state.camGo;
+  if (!g) return;
+  g.t = Math.min(1, g.t + dt / CENTRE_S);
+  const k = g.t * g.t * (3 - 2 * g.t);
+  state.cam.target = g.from.map((v, i) => v + (g.to[i] - v) * k);
+  if (g.t >= 1) state.camGo = null;
+}
 canvas.addEventListener("pointermove", (e) => {
   const p = pointers.get(e.pointerId);
   if (!p) return;
+  if (tap && (pointers.size > 1 || Math.hypot(e.clientX - tap.x, e.clientY - tap.y) >= TAP_PX)) tap = null;
   const cam = state.cam;
+  state.camGo = null;   // a camera gesture takes over from an easing centre
   if (pointers.size === 1) {
     const dx = e.clientX - p.x, dy = e.clientY - p.y;
     if (p.button === 2 || p.shift) pan(dx, dy);
@@ -305,7 +353,12 @@ canvas.addEventListener("pointermove", (e) => {
   }
   p.x = e.clientX; p.y = e.clientY;
 });
-const lift = (e) => { pointers.delete(e.pointerId); };
+const lift = (e) => {
+  pointers.delete(e.pointerId);
+  if (e.type === "pointerup" && tap && tap.id === e.pointerId && performance.now() - tap.t < TAP_MS
+    && Math.hypot(e.clientX - tap.x, e.clientY - tap.y) < TAP_PX) centreOn(e.clientX, e.clientY).catch(() => {});
+  tap = null;
+};
 canvas.addEventListener("pointerup", lift);
 canvas.addEventListener("pointercancel", lift);
 canvas.addEventListener("wheel", (e) => {
@@ -620,6 +673,7 @@ function loop(now) {
   if (params.repel > 0 && state.phys && now - (state.spacingAt || 0) > 1000) { state.spacingAt = now; state.phys.checkSpacing().catch(() => {}); }
   if (state.flash) { const k = Math.exp(-1.2 * dt); for (let i = 0; i < state.flash.length; i++) state.flash[i] *= k; }
   slewSizes(dt);
+  stepCamGo(dt);
   // One frame in flight at most. Nothing else waits for the GPU, so on a
   // slow one (a phone, or SwiftShader in tests) frames would queue faster
   // than they ran, and anything reading back -- or the next input -- would
@@ -629,6 +683,8 @@ function loop(now) {
   const nTok = heatAndTokens();
   const enc = state.device.createCommandEncoder();
   state.phys.step(enc, Math.min(state.gpuDt + dt, 1 / 30));
+  if (view.crowding > 0) state.phys.occlusion(enc);
+  state.ren.orbitDist = state.cam.dist;
   state.gpuDt = 0;
   state.ren.draw(enc, drawTarget(w, hgt), w, hgt, orbit(state.cam, w / hgt));
   state.device.queue.submit([enc.finish()]);

@@ -158,11 +158,34 @@ export class Panel {
     // (shared, read from its preferences); off, gates wear their type's
     // colour and noodles warm with activity.
     help(view.addBinding(s.view, "editorColours", { label: "editor colours" }).on("change", changed(cb.onView)), "The editor's status colours, afterglow, truthiness and layer tints. Off: gates wear their type's colour and noodles warm with activity.");
+    help(view.addButton({ title: "Frame" }).on("click", () => cb.onFrame()), "Fit everything in view. A tap on a gate or noodle makes it the centre the camera orbits.");
+
+    // --- lighting (render.js shade()) ---------------------------------------------------
+    const li = pane.addFolder({ title: "Lighting", expanded: false });
+    const V = s.view, onV = changed(cb.onView);
+    const colour = (key, label, text) => help(li.addBinding(V, key, { label, view: "color" }).on("change", onV), text);
+    colour("background", "background", "The colour behind everything; fog fades toward it.");
+    colour("lightColour", "light colour", "The colour of the one directional light and its highlights.");
+    slider(li, V, "lightStrength", "light strength", lin, { max: 2, step: 0.01, on: cb.onView, help: "How bright the directional light is." });
     // The light: its bearing round the vertical, and its height above the
     // horizon, in degrees.
-    slider(view, s.view, "lightAz", "light angle", lin, { min: 0, max: 360, step: 1, fmt: (v) => `${Math.round(v)}°`, on: cb.onView });
-    slider(view, s.view, "lightEl", "light height", lin, { min: -90, max: 90, step: 1, fmt: (v) => `${Math.round(v)}°`, on: cb.onView });
-    view.addButton({ title: "Frame" }).on("click", () => cb.onFrame());
+    slider(li, V, "lightAz", "light angle", lin, { min: 0, max: 360, step: 1, fmt: (v) => `${Math.round(v)}°`, on: cb.onView, help: "Where the light comes from, round the vertical." });
+    slider(li, V, "lightEl", "light height", lin, { min: -90, max: 90, step: 1, fmt: (v) => `${Math.round(v)}°`, on: cb.onView, help: "How high the light is above the horizon." });
+    colour("sky", "sky", "Ambient light on surfaces facing up (the light's vertical): what shadowed sides show instead of black.");
+    colour("ground", "ground", "Ambient light on surfaces facing down.");
+    slider(li, V, "ambient", "ambient", lin, { max: 3, step: 0.01, on: cb.onView, help: "How strong the sky and ground light is." });
+    slider(li, V, "gloss", "gloss", logMap(2, 400), { fmt: (v) => String(Math.round(v)), on: cb.onView, help: "How tight the highlight is: low is a broad sheen, high a small sharp spot." });
+    slider(li, V, "highlight", "highlight", lin, { max: 1.5, step: 0.01, on: cb.onView, help: "How bright the highlight is." });
+    slider(li, V, "rim", "rim", lin, { max: 1, step: 0.01, on: cb.onView, help: "A glow at silhouette edges, which separates shapes from the background." });
+    slider(li, V, "fog", "fog", lin, { max: 1, step: 0.01, fmt: (v) => (v > 0 ? v.toFixed(2) : "off"), on: cb.onView,
+      help: "Fade distant things toward the background, which shows depth in a tangle." });
+    slider(li, V, "fogStart", "fog from", lin, { max: 4, step: 0.05, fmt: (v) => `${v.toFixed(2)}×`, on: cb.onView,
+      help: "Where the fog starts, in multiples of the camera's distance to its orbit centre, so it looks the same at any zoom." });
+    slider(li, V, "fogEnd", "fog to", lin, { min: 0.2, max: 10, step: 0.05, fmt: (v) => `${v.toFixed(2)}×`, on: cb.onView, help: "Where the fog is full, in the same multiples." });
+    help(li.addBinding(V, "filmic", { label: "filmic" }).on("change", onV), "Light in linear colour and tone-map (ACES): richer highlights and softer falloff. Shifts colours a little from the 2D view's.");
+    slider(li, V, "crowding", "crowding", lin, { max: 4, step: 0.05, fmt: (v) => (v > 0 ? v.toFixed(2) : "off"), on: cb.onView,
+      help: "Cheap occlusion: things with much around them are darker, so a dense core reads dark and outer strands bright. One GPU pass a frame; off costs nothing." });
+    slider(li, V, "crowdRadius", "crowding reach", logMap(0.5, 8), { fmt: (v) => v.toFixed(1), on: cb.onView, help: "How far, in tiles, crowding looks for neighbours." });
 
     // --- physics ---------------------------------------------------------------------
     const ph = pane.addFolder({ title: "Physics", expanded: false });
