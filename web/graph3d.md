@@ -534,8 +534,25 @@ deadlock.
 - **Shrink**: a run joining two gates whose peak occupancy stays at most
   `slackFrac` (default half) of its capacity for `shrinkWindows`
   (default 4) consecutive windows loses one bead. Never below its floor,
-  `minL`, or the window's peak plus one; and with a cooldown after any
-  change.
+  `minL`, or the window's peak plus `spare` places (1 by default); and with
+  a cooldown after any change.
+  - **`slackFrac` barely matters on a computer, and `spare` is the dial
+    that does.** Measured over 60,000 ticks with 200-tick windows: about
+    89% of cpu5_3's joining runs (1,213 of 1,366) and 70% of `cpu.npz`'s
+    hold nothing in a whole window, and a run holding nothing is slack at
+    any fraction. Converged, slack below 0.05 left 3,157 tiles of
+    cpu5_3's rewritable runs and 0.95 left 2,990 (from 8,950); on
+    `cpu.npz` 1,153 and 942. The idle runs shrink until the peak-plus-one
+    rule stops them, at one tile. So the old fixed "+1" became
+    **keep spare** (Rewriting, 0..32): it is what sets how short an idle
+    run gets. A test pins that every shrink leaves at least that much room
+    and that spare 6 leaves the board longer than spare 1; mutation-tested
+    (the fixed +1 fails it).
+- **Windows can be as short as 10 ticks** (panel, was 100). A gate that
+  has not fired within one counts as stuck, but a deadlock still needs a
+  closed cycle of real waits (a run with a token in flight is not a
+  wait), so a short window reacts fast without seeing false deadlocks.
+  `observe()` runs once a frame, so at most one window closes a frame.
 - A run grows only into its chain's reserved bead slots (`capOf`).
 
 ### Geometry: reserved slots, no readback
@@ -623,7 +640,7 @@ setLength), 5.0 µs on `cpu.npz`, against about 1.3 ms each plus the
 recompile before. The per-window cost that remains is the deadlock search
 (1.7 ms on cpu5_3), once a window.
 
-**Shrinks are a stream.** A run that qualifies (slack for
+**Shrinks are a stream.** (The panel's dial goes to 5,000 a second.) A run that qualifies (slack for
 `shrinkWindows` windows, out of cooldown, above its floor, minL and the
 window's peak plus one, not taut, no item past the new end) joins a
 **queue**; it leaves the queue if it stops being slack or grows.
@@ -714,6 +731,17 @@ Fruchterman and Reingold's layout.
   in 20 frames at 100, 0.034 at 400. Now there are 64 slots and a visited
   bucket is skipped, and it is 0.0024 and 0.0006, under the 0.003 baseline
   with spacing off.
+- **The bucket room is adaptive.** 64 slots were not enough once the
+  range went up: at a range of 16, cpu5_3's board layout already puts 80
+  gates in one cell, and at 32 it is 300. So about once a second while
+  spacing is on, main.js has `Physics.checkSpacing()` read the buckets'
+  counts back (one word a bucket) and resize the slots to the busiest
+  cell and half again (powers of two), or down when it is under a quarter.
+  The buffer is capped at 32 MB; past that the readout says OVERFLOW, and
+  pairs are being missed. The readout always shows the busiest cell and
+  the room. At range 32 on cpu5_3 it settled at 256 slots, busiest cell
+  80-140. A long range costs GPU time in proportion: each gate reads
+  every gate in 27 cells.
 - **The browser check's spacing phase** measures from a *settled* state, a
   baseline window with spacing off and then one with it on. Measured
   straight after the earlier phases, the speed clamp (a safety valve that
@@ -722,6 +750,9 @@ Fruchterman and Reingold's layout.
   beads near the tip. Settled, it reads 0.0003 then 0.0025. Its
   sensitivity to the old 16-slot bug is shown by the cpu5_3 measurements
   above, not by re-running the phase against that build.
+
+The panel goes to a strength of 1,000 (was 100) and a range of 32 tiles
+(was 16).
 
 **What it does, measured on cpu5_3** with shrinking on (90 frames,
 temperature 0.3):
@@ -777,7 +808,16 @@ Kahn-determinate.
 ### Tweakpane for the controls: done
 
 Every control is in one Tweakpane, [graph3d/panel.js](graph3d/panel.js),
-with folders Board, Sim, View, Physics, Sizes and Rewriting. It binds the
+with folders Board, Sim, View, Physics, Sizes and Rewriting.
+
+**Explanations.** Tweakpane 4 has no tooltip option, so `help()` in
+panel.js adds one: the text is the label's `title` (a hover tooltip on a
+desktop) and a small line inside the control's row, shown only while
+**explain controls** (top of the pane) is ticked -- touch screens have no
+hover. Off by default, kept in localStorage apart from presets (it is
+about the reader, not the look). The line goes *inside* the row, not after
+it: Tweakpane inserts each new row by child index, which counted a
+sibling, and every explanation ended up at the folder's end, backwards. It binds the
 page's settings objects and reports actions through callbacks, so main.js
 stays the one writer, the editor's split. The page copies the editor's
 palette and `--tp-*` theme from `style.css` rather than loading all of it,

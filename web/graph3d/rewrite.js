@@ -158,6 +158,11 @@ export const REWRITE_DEFAULTS = {
   shrink: false,       // shrink runs that stay slack
   shrinkWindows: 4,    // windows a run must stay slack before it shrinks
   slackFrac: 0.5,      // slack: peak occupancy at most this share of capacity
+  // Spare places a shrink must leave beyond the window's peak (and the
+  // items held now). 1 was the old fixed rule. Most runs on a computer carry
+  // nothing in a window, so they are slack at any slackFrac and shrink
+  // until this stops them: it is what sets how short an idle run gets.
+  spare: 1,
   cooldown: 4,         // windows after any change before the run may shrink
   minL: 1,
   maxL: 512,
@@ -303,9 +308,9 @@ export class Rewriter {
   // when it is drained, since the run has moved on meanwhile.
   mayShrink(f, i) {
     const o = this.o, to = f.L[i] / f.sim.UNIT - 1;
-    // Never below the floor, the window's peak plus one, or minL.
+    // Never below the floor, minL, or the window's peak plus `spare`.
     if (to < Math.max(o.minL, this.floor[i])) return false;
-    if (Math.floor(to * f.sim.UNIT / f.d) + 1 < Math.max(this.peak[i], f.tail[i] - f.head[i]) + 1) return false;
+    if (Math.floor(to * f.sim.UNIT / f.d) + 1 < Math.max(this.peak[i], f.tail[i] - f.head[i]) + Math.max(0, o.spare)) return false;
     // A stretched noodle is not shrunk (it would only pull tighter), so
     // tension growing and slack shrinking cannot chase each other.
     if (o.tension && this.tense && this.tense[i] > o.tensionAbove / 2) return false;

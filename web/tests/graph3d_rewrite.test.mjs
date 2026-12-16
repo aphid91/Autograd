@@ -319,6 +319,34 @@ test("shrinks queue, and leave in random order, as many as asked", async () => {
   assert.equal(new Set(runs).size, runs.length, "each run shrinks once (its cooldown)");
 });
 
+// Most runs on a computer hold nothing for a whole window, so they are slack
+// at any slackFrac and shrink until the spare rule stops them: `spare` is
+// what sets how short an idle run gets.
+test("keep spare: a shrink leaves that many places beyond the peak, and sets idle runs' length", async () => {
+  const total = async (spare) => {
+    const sim = await load(SAVES[0]);
+    const graph = buildGraph(sim);
+    presizeRings(sim, (r) => graph.chains[graph.runChain[r]].cap);
+    const f = new FastSim(sim);
+    const rw = new Rewriter(graph, { windowTicks: 200, shrink: true, shrinkWindows: 1, cooldown: 0, spare, parks: false });
+    let n = 0;
+    for (let t = 0; t < 30000; t++) {
+      f.step();
+      if (t % 20) continue;
+      for (const c of [...rw.observe(f), ...rw.drain(f, 100)]) {
+        const room = Math.floor(c.L * f.sim.UNIT / f.d) + 1;
+        assert.ok(room >= rw.peak[c.run] + spare, `run ${c.run} to ${c.L}: room ${room}, peak ${rw.peak[c.run]}`);
+        assert.ok(resizeFast(f, c.run, c.L));
+        n++;
+      }
+    }
+    assert.ok(n > 100, `vacuous: ${n} shrinks`);
+    return sim.order.reduce((a, s) => a + s.length, 0);
+  };
+  const one = await total(1), six = await total(6);
+  assert.ok(six > one * 1.5, `spare 6 leaves runs longer: ${six} vs ${one} tiles`);
+});
+
 // The in-place resize (resizeFast(), on the FastSim's arrays) against the
 // way it used to be done -- the FastSim written back, resizeRun() on the
 // Sim, a new FastSim compiled -- tick for tick: every run's ring, counters

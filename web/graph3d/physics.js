@@ -584,7 +584,7 @@ export class Physics {
     const so = mk(SOLVE, ["r", "w", "r", "r", "w", "r", "w", "r"], ["beads", "gates"]);
     const ve = mk(VELOCITY, ["r", "r", "w", "r", "r", "w"], ["beads", "gates"]);
     this.k = {
-      spacing: [spc.pipes, spc.group([B.gs0, B.gvel, B.ggrid])],
+      spacing: null,
       predict: [pr.pipes, pr.group([B.pos0, B.prev, B.vel, B.gs0, B.gprev, B.gvel, B.stat, B.info])],
       hash: [ha.pipes, ha.group([B.pos0, B.gs0, B.stat, B.grid, B.info])],
       spawn: this.mkSpawn(),
@@ -592,8 +592,50 @@ export class Physics {
       solveBA: [so.pipes, so.group([B.pos1, B.pos0, B.info, B.gs1, B.gs0, B.stat, B.grid, B.rest])],
       velocity: [ve.pipes, ve.group([B.pos0, B.prev, B.vel, B.gs0, B.gprev, B.gvel])],
     };
+    this.mkSpacing = () => [spc.pipes, spc.group([B.gs0, B.gvel, B.ggrid])];
+    this.k.spacing = this.mkSpacing();
+    this.gSlots = G_SLOTS;
     this.paramsData = new ArrayBuffer(128);
     this.layoutBoard();
+  }
+
+  // The spacing hash's bucket room follows the busiest cell. A long range
+  // makes cells wide (a range of 16 already put 80 gates in one cell of
+  // cpu5_3's board layout, against 64 slots), and a bucket that overflows
+  // drops pairs from one end only, which is not momentum-conserving. Read
+  // the buckets' counts back now and then (main.js, about once a second
+  // while spacing is on) and resize: up to the busiest cell and half again,
+  // down when it is under a quarter. Capped at 32 MB of buckets; past that
+  // the readout says so.
+  async checkSpacing() {
+    if (this.spacingBusy || !(this.p.repel > 0)) return;
+    this.spacingBusy = true;
+    try {
+      const buf = this.b.ggrid, bytes = this.GH * 4;
+      const dst = this.device.createBuffer({ size: bytes, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+      const enc = this.device.createCommandEncoder();
+      enc.copyBufferToBuffer(buf, 0, dst, 0, bytes);
+      this.device.queue.submit([enc.finish()]);
+      await dst.mapAsync(GPUMapMode.READ);
+      const counts = new Uint32Array(dst.getMappedRange());
+      let peak = 0;
+      for (let i = 0; i < counts.length; i++) if (counts[i] > peak) peak = counts[i];
+      dst.unmap(); dst.destroy();
+      if (buf !== this.b.ggrid) return;   // resized meanwhile
+      this.spacingPeak = peak;
+      const cap = Math.max(G_SLOTS, 2 ** Math.floor(Math.log2((32 << 20) / 4 / this.GH)));
+      let want = this.gSlots;
+      if (peak > this.gSlots) want = Math.min(cap, 2 ** Math.ceil(Math.log2(peak * 1.5)));
+      else if (peak * 4 < this.gSlots) want = Math.max(G_SLOTS, 2 ** Math.ceil(Math.log2(Math.max(1, peak) * 1.5)));
+      this.spacingCap = cap;
+      if (want === this.gSlots) return;
+      const old = this.b.ggrid;
+      this.b.ggrid = this.device.createBuffer({ size: (this.GH + this.GH * want) * 4, usage: STORAGE });
+      this.gSlots = want;
+      this.k.spacing = this.mkSpacing();
+      // A frame already submitted may still use the old one.
+      this.device.queue.onSubmittedWorkDone().then(() => old.destroy());
+    } finally { this.spacingBusy = false; }
   }
 
   // The packed static gate data: headers, ports (their links change with
@@ -734,7 +776,7 @@ export class Physics {
     u[16] = p.collide ? 1 : 0; f[17] = 60; f[18] = p.gateScale; f[19] = p.restScale;
     // A hash cell must span the widest contact, or a 27-cell search misses it.
     f[20] = p.relax; f[21] = Math.max(1, 2 * beadR, beadR + sphR, 2 * sphR);
-    f[24] = p.repel || 0; f[25] = Math.max(0.5, (p.repelRange || 4) * p.gateScale); u[26] = this.GH - 1; u[27] = G_SLOTS;
+    f[24] = p.repel || 0; f[25] = Math.max(0.5, (p.repelRange || 4) * p.gateScale); u[26] = this.GH - 1; u[27] = this.gSlots;
     const pass = enc.beginComputePass();
     const run = ([pipes, group], entry, n) => {
       if (n <= 0) return;

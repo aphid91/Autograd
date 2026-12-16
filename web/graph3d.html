@@ -31,6 +31,10 @@
     --tp-groove-foreground-color: var(--edge);
   }
   #pane-host { display: flex; flex-direction: column; gap: 6px; }
+  /* A control's explanation (panel.js help()): hidden until "explain controls". */
+  .g3-help { display: none; flex-basis: 100%; padding: 2px 6px 4px 6px; color: var(--ink-dim); font-size: 10.5px; line-height: 1.35; white-space: normal; }
+  .g3-explain .g3-help { display: block; }
+  .g3-explain .tp-lblv { flex-wrap: wrap; }
   #stats { position: fixed; left: 8px; top: 8px; color: var(--ink-dim); font-variant-numeric: tabular-nums; white-space: pre; pointer-events: none; font-size: 12px; text-shadow: 0 0 3px #000; }
   #stats.hidden { display: none; }
   #msg { position: fixed; inset: 0; display: none; align-items: center; justify-content: center; text-align: center; padding: 24px; color: var(--ink); pointer-events: none; }

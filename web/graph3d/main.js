@@ -612,6 +612,8 @@ function loop(now) {
     if (now - (state.meterAt || 0) > 250) { state.meterAt = now; editorPanel.setMeter(m ? `voices ${m.voices}/${m.limit} · sounding ${m.active}\npeak ${m.peak.toFixed(2)} · lag ${Math.round(m.lagMs)} ms\n${sound.info}` : sound.info); }
   }
   readTension(now);
+  // The spacing search's bucket room follows the busiest cell (Physics.checkSpacing()).
+  if (params.repel > 0 && state.phys && now - (state.spacingAt || 0) > 1000) { state.spacingAt = now; state.phys.checkSpacing().catch(() => {}); }
   if (state.flash) { const k = Math.exp(-1.2 * dt); for (let i = 0; i < state.flash.length; i++) state.flash[i] *= k; }
   slewSizes(dt);
   // One frame in flight at most. Nothing else waits for the GPU, so on a
@@ -642,6 +644,7 @@ function loop(now) {
       `tick ${tick}  ${Math.round(state.tps)} tps  ${nTok} tokens  ${state.fps.toFixed(0)} fps${state.fast ? "" : "  (Sim: no rewriting)"}\n` +
       `rewrites +${log.grown} -${log.shrunk}${log.refused ? ` (${log.refused} refused)` : ""}  (Parks ${rw.stats.grown - rw.stats.busyGrown - rw.stats.tenseGrown}, busy ${rw.stats.busyGrown}, tension ${rw.stats.tenseGrown}${rw.queue.length ? `, ${rw.queue.length} shrinks queued` : ""})\n` +
       `window ${rw.stats.windows}: ${dl.filter(d => d.full.length).length} artificial / ${dl.length} deadlocks` +
+      (params.repel > 0 && state.phys.spacingPeak !== undefined ? `\nspacing: busiest cell ${state.phys.spacingPeak} gates, room ${state.phys.gSlots}${state.phys.spacingPeak > state.phys.gSlots ? " (OVERFLOW: pairs missed; shorten the range)" : ""}` : "") +
       (log.last ? `\nlast: ${log.last}` : "");
   }
 }

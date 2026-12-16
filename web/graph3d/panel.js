@@ -32,6 +32,29 @@ export class Panel {
     pane.on("fold", () => cb.onSave?.());
     const changed = (fn) => () => { fn?.(); cb.onSave?.(); };
 
+    // Explanations: a control's text is its label's hover tooltip, and a
+    // line under it while "explain controls" (top of the pane) is ticked --
+    // hidden by default; touch screens have no hover. The switch is kept
+    // in localStorage, apart from presets: it is about the reader.
+    const HELP_KEY = "gates.graph3d.explain.v1";
+    this.ui = { explain: localStorage.getItem(HELP_KEY) === "1" };
+    const showHelp = () => pane.element.classList.toggle("g3-explain", this.ui.explain);
+    pane.addBinding(this.ui, "explain", { label: "explain controls" }).on("change", () => { localStorage.setItem(HELP_KEY, this.ui.explain ? "1" : "0"); showHelp(); });
+    showHelp();
+    const help = (b, text) => {
+      if (!text) return b;
+      const lab = b.element.querySelector(".tp-lblv_l");
+      (lab || b.element).title = text;
+      const d = document.createElement("div");
+      d.className = "g3-help"; d.textContent = text;
+      // Inside the control's own row, not after it: Tweakpane inserts each
+      // new row by child index, which counted a sibling and put every
+      // explanation at the folder's end, backwards.
+      b.element.appendChild(d);
+      return b;
+    };
+    this.help = help;
+
     // A slider over `obj[key]` through mapping `m` (logMap or lin).
     const slider = (folder, obj, key, label, m, opts = {}) => {
       const fmt = opts.fmt || fmt2;
@@ -75,7 +98,7 @@ export class Panel {
         }, true);
       }
       this.refreshers.push(() => { proxy.v = m.from(obj[key]); b.refresh(); });
-      return b;
+      return help(b, opts.help);
     };
     this.refreshers = [];
 
@@ -106,10 +129,11 @@ export class Panel {
     const sim = pane.addFolder({ title: "Sim", expanded: true });
     this.playBtn = sim.addButton({ title: "Play" });
     this.playBtn.on("click", () => cb.onPlay());
-    slider(sim, s.sim, "rate", "ticks/s", logMap(1, 100000), { fmt: (v) => String(Math.round(v)), round: true });
-    sim.addButton({ title: "Reset" }).on("click", () => cb.onReset());
-    sim.addButton({ title: "Board layout" }).on("click", () => cb.onLayout());
-    sim.addButton({ title: "Scatter" }).on("click", () => cb.onScatter());
+    slider(sim, s.sim, "rate", "ticks/s", logMap(1, 100000), { fmt: (v) => String(Math.round(v)), round: true,
+      help: "Simulation ticks a second: how fast tokens move. The physics runs in real time whatever this is." });
+    help(sim.addButton({ title: "Reset" }).on("click", () => cb.onReset()), "Tick 0, every token gone, seeds back on. Also puts every run back to its length on the board.");
+    help(sim.addButton({ title: "Board layout" }).on("click", () => cb.onLayout()), "Put every gate and bead back where it sits on the 2D board.");
+    help(sim.addButton({ title: "Scatter" }).on("click", () => cb.onScatter()), "Throw everything to random places and let the springs pull it back together.");
 
     // --- sound (audio3d.js): the editor's synth, hearing this tick ----------------------
     // The dials are the editor's own Audio folder, below (editorpanel.js).
@@ -120,13 +144,13 @@ export class Panel {
 
     // --- view ------------------------------------------------------------------------
     const view = pane.addFolder({ title: "View", expanded: false });
-    view.addBinding(s.view, "stats", { label: "readout" }).on("change", changed(cb.onView));
-    view.addBinding(s.view, "ports").on("change", changed(cb.onView));
-    view.addBinding(s.view, "snake", { label: "snake tokens" }).on("change", changed(cb.onView));
+    help(view.addBinding(s.view, "stats", { label: "readout" }).on("change", changed(cb.onView)), "The text in the top left: counts, rates and what the rewriter last did.");
+    help(view.addBinding(s.view, "ports").on("change", changed(cb.onView)), "Draw each gate's ports: blue in, red out.");
+    help(view.addBinding(s.view, "snake", { label: "snake tokens" }).on("change", changed(cb.onView)), "Draw tokens as a swelling of the noodle rather than as balls on it.");
     // The editor's status colours, afterglow, truthiness and layer tints
     // (shared, read from its preferences); off, gates wear their type's
     // colour and noodles warm with activity.
-    view.addBinding(s.view, "editorColours", { label: "editor colours" }).on("change", changed(cb.onView));
+    help(view.addBinding(s.view, "editorColours", { label: "editor colours" }).on("change", changed(cb.onView)), "The editor's status colours, afterglow, truthiness and layer tints. Off: gates wear their type's colour and noodles warm with activity.");
     // The light: its bearing round the vertical, and its height above the
     // horizon, in degrees.
     slider(view, s.view, "lightAz", "light angle", lin, { min: 0, max: 360, step: 1, fmt: (v) => `${Math.round(v)}°`, on: cb.onView });
@@ -136,52 +160,67 @@ export class Panel {
     // --- physics ---------------------------------------------------------------------
     const ph = pane.addFolder({ title: "Physics", expanded: false });
     const P = s.params, onP = () => cb.onParams();
-    slider(ph, P, "temperature", "temperature", { to: (x) => 20 * x ** 3, from: (v) => Math.cbrt(v / 20) }, { fmt: (v) => v.toFixed(v < 1 ? 3 : 2), on: onP });
-    slider(ph, P, "damping", "damping", logMap(0.1, 30), { fmt: (v) => v.toFixed(v < 1 ? 2 : 1), on: onP });
-    slider(ph, P, "bend", "bending", lin, { max: 0.6, step: 0.01, on: onP });
-    slider(ph, P, "align", "port align", lin, { step: 0.01, on: onP });
-    slider(ph, P, "speed", "time scale", lin, { max: 4, step: 0.05, on: onP });
-    slider(ph, P, "substeps", "substeps", lin, { min: 1, max: 32, step: 1, fmt: String, on: onP });
-    slider(ph, P, "iterations", "iterations", lin, { min: 1, max: 6, step: 1, fmt: String, on: onP });
+    slider(ph, P, "temperature", "temperature", { to: (x) => 20 * x ** 3, from: (v) => Math.cbrt(v / 20) }, { fmt: (v) => v.toFixed(v < 1 ? 3 : 2), on: onP,
+      help: "Random thermal kicks. Some keeps the tangle loose and exploring; a lot makes it boil." });
+    slider(ph, P, "damping", "damping", logMap(0.1, 30), { fmt: (v) => v.toFixed(v < 1 ? 2 : 1), on: onP,
+      help: "How fast motion dies away. High is syrupy and settles fast; low swings and overshoots." });
+    slider(ph, P, "bend", "bending", lin, { max: 0.6, step: 0.01, on: onP, help: "How hard a noodle tries to be straight. 0 is a limp chain." });
+    slider(ph, P, "align", "port align", lin, { step: 0.01, on: onP, help: "How hard a noodle leaves a port square to its face, rather than at any angle." });
+    slider(ph, P, "speed", "time scale", lin, { max: 4, step: 0.05, on: onP, help: "Physics seconds per real second. Faster settles sooner, at some cost in stability." });
+    slider(ph, P, "substeps", "substeps", lin, { min: 1, max: 32, step: 1, fmt: String, on: onP,
+      help: "Solver steps a frame. More is stiffer and steadier, and costs GPU time in proportion." });
+    slider(ph, P, "iterations", "iterations", lin, { min: 1, max: 6, step: 1, fmt: String, on: onP,
+      help: "Constraint passes per substep. More holds lengths more exactly; substeps usually buy more for the same cost." });
     // 0 is "avg": each body averages its corrections (see graph3d.md, "Bending, and momentum").
-    slider(ph, P, "relax", "relaxation", lin, { step: 0.01, fmt: (v) => (v > 0 ? v.toFixed(2) : "avg"), on: onP });
+    slider(ph, P, "relax", "relaxation", lin, { step: 0.01, fmt: (v) => (v > 0 ? v.toFixed(2) : "avg"), on: onP,
+      help: "How much of each correction is applied per pass. Above 0 momentum is kept exactly; \"avg\" (0) is steadier in dense tangles but lets them drift." });
     // Spacing between gates (physics.js SPACING): the push at contact, and
     // how far it reaches, in tiles.
-    slider(ph, P, "repel", "spacing", { to: (x) => (x <= 0 ? 0 : 0.1 * 1000 ** x), from: (v) => (v <= 0 ? 0 : Math.log(v / 0.1) / Math.log(1000)) }, { fmt: (v) => (v > 0 ? v.toFixed(v < 10 ? 2 : 0) : "off"), on: onP });
-    slider(ph, P, "repelRange", "spacing range", lin, { min: 1, max: 16, step: 0.5, on: onP });
-    slider(ph, P, "restEase", "rest easing (s)", lin, { max: 10, step: 0.1, fmt: (v) => (v > 0 ? v.toFixed(1) : "off"), on: onP });
-    ph.addBinding(P, "collide").on("change", changed(onP));
+    slider(ph, P, "repel", "spacing", { to: (x) => (x <= 0 ? 0 : 0.1 * 1e4 ** x), from: (v) => (v <= 0 ? 0 : Math.log(v / 0.1) / Math.log(1e4)) }, { fmt: (v) => (v > 0 ? v.toFixed(v < 10 ? 2 : 0) : "off"), on: onP,
+      help: "A soft push between gates, strongest when they touch, gone at the range. Gives the tangle volume as runs shrink and pull it together." });
+    slider(ph, P, "repelRange", "spacing range", lin, { min: 1, max: 32, step: 0.5, on: onP,
+      help: "How far the spacing push reaches, in tiles (times gate scale). Long ranges cost more: the readout shows the busiest cell of the search." });
+    slider(ph, P, "restEase", "rest easing (s)", lin, { max: 10, step: 0.1, fmt: (v) => (v > 0 ? v.toFixed(1) : "off"), on: onP,
+      help: "A resized noodle keeps its old length at first and eases to the new one over this long, so a shrink never snaps tight." });
+    help(ph.addBinding(P, "collide").on("change", changed(onP)), "Beads and gates bump into each other instead of passing through.");
 
     // --- sizes: a slider sets a target; the view eases there --------------------------
     const sz = pane.addFolder({ title: "Sizes", expanded: false });
     const T = s.target;
-    slider(sz, T, "gateScale", "gate scale", logMap(0.25, 4));
-    slider(sz, T, "restScale", "segment length", logMap(0.25, 4));
-    slider(sz, T, "tokenR", "token size", logMap(0.05, 2));
-    slider(sz, T, "noodleR", "noodle width", logMap(0.03, 1));
+    slider(sz, T, "gateScale", "gate scale", logMap(0.25, 4), { help: "The gates' size, with their ports and collision spheres." });
+    slider(sz, T, "restScale", "segment length", logMap(0.25, 4), { help: "The rest length between beads: one tile at 1. Longer noodles, a bigger tangle." });
+    slider(sz, T, "tokenR", "token size", logMap(0.05, 2), { help: "How big a token is drawn." });
+    slider(sz, T, "noodleR", "noodle width", logMap(0.03, 1), { help: "How thick a noodle is drawn; beads collide at a little more than this." });
     // Doublings a second.
-    slider(sz, s.slew, "v", "resize speed", logMap(0.1, 8));
+    slider(sz, s.slew, "v", "resize speed", logMap(0.1, 8), { help: "How fast the sizes above ease to a new setting, in doublings a second." });
     // Activity sizes: busy gates and noodles swell, idle ones shrink.
-    sz.addBinding(s.view, "activity", { label: "activity sizes" }).on("change", changed(cb.onView));
-    slider(sz, s.view, "activityHot", "hot size", lin, { min: 1, max: 3, step: 0.05 });
-    slider(sz, s.view, "activityCold", "cold size", lin, { min: 0.2, max: 1, step: 0.05 });
-    slider(sz, s.view, "activityTau", "activity memory (s)", logMap(0.2, 20), { fmt: (v) => v.toFixed(1) });
+    help(sz.addBinding(s.view, "activity", { label: "activity sizes" }).on("change", changed(cb.onView)), "Busy gates and noodles swell, idle ones shrink. A gate's size is physical (it pushes neighbours); a noodle's is drawn only.");
+    slider(sz, s.view, "activityHot", "hot size", lin, { min: 1, max: 3, step: 0.05, help: "Size factor of something acting right now." });
+    slider(sz, s.view, "activityCold", "cold size", lin, { min: 0.2, max: 1, step: 0.05, help: "Size factor of something long idle." });
+    slider(sz, s.view, "activityTau", "activity memory (s)", logMap(0.2, 20), { fmt: (v) => v.toFixed(1), help: "How long after acting something stays hot, in seconds at the current tick rate." });
 
     // --- rewriting (slice 2) -----------------------------------------------------------
     const rw = pane.addFolder({ title: "Rewriting", expanded: false });
     const R = s.rw, onR = () => cb.onRewrite();
-    rw.addBinding(R, "parks", { label: "Parks (grow)" }).on("change", changed(onR));
-    rw.addBinding(R, "shrink", { label: "shrink slack" }).on("change", changed(onR));
-    slider(rw, R, "windowTicks", "window (ticks)", logMap(100, 50000), { fmt: (v) => String(Math.round(v)), round: true, on: onR });
-    slider(rw, R, "shrinkWindows", "shrink after", lin, { min: 1, max: 20, step: 1, fmt: String, on: onR });
-    slider(rw, R, "slackFrac", "slack below", lin, { min: 0.05, max: 0.95, step: 0.05, on: onR });
+    help(rw.addBinding(R, "parks", { label: "Parks (grow)" }).on("change", changed(onR)), "When a loop of gates is stuck only because a run is full, grow the smallest full run (Parks' algorithm). Every full run of it is then never shrunk below its length.");
+    help(rw.addBinding(R, "shrink", { label: "shrink slack" }).on("change", changed(onR)), "Shorten runs that stay under-used, a tile at a time.");
+    slider(rw, R, "windowTicks", "window (ticks)", logMap(10, 50000), { fmt: (v) => String(Math.round(v)), round: true, on: onR,
+      help: "Ticks the rewriter watches before deciding. Short windows react fast; a gate that has not fired within one counts as stuck. At most one window closes a frame." });
+    slider(rw, R, "shrinkWindows", "shrink after", lin, { min: 1, max: 20, step: 1, fmt: String, on: onR,
+      help: "Windows in a row a run must be slack before it may shrink." });
+    slider(rw, R, "slackFrac", "slack below", lin, { min: 0.05, max: 0.95, step: 0.05, on: onR,
+      help: "A run is slack if at its fullest this window it held at most this share of what it can. Most runs carry nothing in a window and are slack at any setting: this only matters for runs that carry tokens. Keep spare sets how short idle runs get." });
+    slider(rw, R, "spare", "keep spare", lin, { min: 0, max: 32, step: 1, fmt: String, on: onR,
+      help: "Places a shrink must leave free beyond the most tokens the run held this window. 1: idle runs shrink to a single tile. Higher leaves them longer." });
     // Runs that qualify queue up; this many a second leave the queue, in
     // random order -- a gradual tightening, never a wave.
-    slider(rw, R, "shrinkRate", "shrinks / s", logMap(0.2, 500), { fmt: (v) => (v < 10 ? v.toFixed(1) : String(Math.round(v))), on: onR });
-    rw.addBinding(R, "busy", { label: "grow when busy" }).on("change", changed(onR));
-    slider(rw, R, "busyFrac", "busy above", lin, { min: 0.3, max: 1, step: 0.05, on: onR });
-    rw.addBinding(R, "tension", { label: "grow when taut" }).on("change", changed(onR));
-    slider(rw, R, "tensionAbove", "taut above", logMap(0.02, 2), { fmt: (v) => `${Math.round(v * 100)}%`, on: onR });
+    slider(rw, R, "shrinkRate", "shrinks / s", logMap(0.2, 5000), { fmt: (v) => (v < 10 ? v.toFixed(1) : String(Math.round(v))), on: onR,
+      help: "Runs that qualify queue up and leave the queue this many a second, in random order. The readout shows how many are queued." });
+    help(rw.addBinding(R, "busy", { label: "grow when busy" }).on("change", changed(onR)), "Grow a run that stays mostly full (smoothed over windows). Not Parks: a heuristic, and a run behind a slow gate grows to its limit.");
+    slider(rw, R, "busyFrac", "busy above", lin, { min: 0.3, max: 1, step: 0.05, on: onR, help: "How full, on average, counts as busy." });
+    help(rw.addBinding(R, "tension", { label: "grow when taut" }).on("change", changed(onR)), "Grow a run whose noodle stays stretched past its rest length. While this is on, a run stretched past half the threshold is never shrunk.");
+    slider(rw, R, "tensionAbove", "taut above", logMap(0.02, 2), { fmt: (v) => `${Math.round(v * 100)}%`, on: onR,
+      help: "How stretched counts as taut: 30% is a noodle 1.3 times its rest length." });
   }
 
   // The boards on offer: [{ text, value }], and the one chosen. Rebuilt
