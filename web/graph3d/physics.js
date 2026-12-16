@@ -34,6 +34,14 @@ export const DEFAULTS = {
   // (main.js): a resize first scales them so the chain's total rest length
   // is what it was, then relaxes -- no sudden tug on a shrink. 0 off.
   restEase: 2,
+  // Spacing: a soft repulsion between gates within `repelRange` tiles (times
+  // the gate scale), strongest at contact and nothing at the cutoff -- the
+  // grid variant of Fruchterman and Reingold's layout. It gives the tangle
+  // volume against belts that shrink and pull it together; collisions alone
+  // only stop gates at contact, so it clumped. `repel` is the push at
+  // contact, in cells/s^2 for a one-mass body. 0 off.
+  repel: 0,
+  repelRange: 4,
   // The sizes, all slewed by main.js (a slider sets a target):
   gateScale: 1,       // gates' size, ports and collision spheres with them
   restScale: 1,       // bead-to-bead rest length (one tile at 1); a port's rest follows
@@ -46,6 +54,11 @@ export const NOODLE_TO_BEAD = 1.75;
 export const SPHERE_R = 0.45;   // a gate's collision sphere per cell, at gate scale 1
 const BEAD_MASS = 1, GATE_MASS_PER_CELL = 4;
 const SLOTS = 8;                 // hash-bucket capacity
+// The gate spacing hash's bucket capacity. A cutoff-wide cell in a dense
+// clump holds many gates, and a pair seen from one end only breaks the
+// symmetry the force relies on: at 16 the centre of mass drifted with the
+// strength (0.012 cells in 20 frames at 100, 0.034 at 400).
+const G_SLOTS = 64;
 const WG = 64;
 
 const COMMON = /* wgsl */ `
@@ -56,6 +69,7 @@ struct Params {
   portBase: u32, sphereBase: u32, slots: u32, seed: u32,
   collide: u32, maxSpeed: f32, gateScale: f32, restScale: f32,
   relax: f32, cellSize: f32, nSpawn: u32, pad2: u32,
+  repel: f32, repelCell: f32, gHashMask: u32, gSlots: u32,
 };
 @group(0) @binding(0) var<uniform> P: Params;
 
@@ -395,6 +409,65 @@ const VELOCITY = COMMON + /* wgsl */ `
 }
 `;
 
+// --- spacing: a soft repulsion between gates, through a coarse gate-only hash ----
+// Cells one cutoff wide (repelCell), so the 27 around a gate hold every gate
+// in range. The push is applied as a velocity change before the predict
+// pass, in a pass of its own: each gate reads only positions (gs) and
+// writes only its own velocity, so there is no race. Every pair sees the
+// same force from both ends, divided by each gate's own mass: momentum is
+// conserved, as the solver's corrections now are.
+const SPACING = COMMON + /* wgsl */ `
+@group(0) @binding(1) var<storage, read> gs: array<vec4f>;
+@group(0) @binding(2) var<storage, read_write> gvel: array<vec4f>;
+@group(0) @binding(3) var<storage, read_write> ggrid: array<atomic<u32>>;
+fn gcell(x: vec3f) -> vec3i { return vec3i(floor(x / P.repelCell)); }
+fn gbucket(c: vec3i) -> u32 {
+  return ((u32(c.x) * 73856093u) ^ (u32(c.y) * 19349663u) ^ (u32(c.z) * 83492791u)) & P.gHashMask;
+}
+@compute @workgroup_size(${WG}) fn clear(@builtin(global_invocation_id) id: vec3u) {
+  if (id.x <= P.gHashMask) { atomicStore(&ggrid[id.x], 0u); }
+}
+@compute @workgroup_size(${WG}) fn insert(@builtin(global_invocation_id) id: vec3u) {
+  let g = id.x;
+  if (g >= P.nGates) { return; }
+  let b = gbucket(gcell(gs[g * 2u].xyz));
+  let k = atomicAdd(&ggrid[b], 1u);
+  if (k < P.gSlots) { atomicStore(&ggrid[P.gHashMask + 1u + b * P.gSlots + k], g); }
+}
+@compute @workgroup_size(${WG}) fn push(@builtin(global_invocation_id) id: vec3u) {
+  let g = id.x;
+  if (g >= P.nGates) { return; }
+  let p4 = gs[g * 2u];
+  if (p4.w == 0.0) { return; }
+  let x = p4.xyz; let R = P.repelCell;
+  var f = vec3f(0.0);
+  let c0 = gcell(x);
+  // Two of the 27 cells can hash to one bucket: visiting it twice would
+  // count its gates twice, from this end only -- another asymmetry.
+  var seen: array<u32, 27>;
+  var ns = 0u;
+  for (var dz = -1; dz <= 1; dz++) { for (var dy = -1; dy <= 1; dy++) { for (var dx = -1; dx <= 1; dx++) {
+    let b = gbucket(c0 + vec3i(dx, dy, dz));
+    var dup = false;
+    for (var q = 0u; q < ns; q++) { if (seen[q] == b) { dup = true; } }
+    if (dup) { continue; }
+    seen[ns] = b; ns++;
+    let cnt = min(atomicLoad(&ggrid[b]), P.gSlots);
+    for (var k = 0u; k < cnt; k++) {
+      let o = atomicLoad(&ggrid[P.gHashMask + 1u + b * P.gSlots + k]);
+      if (o == g) { continue; }
+      let d = x - gs[o * 2u].xyz; let len = length(d);
+      if (len >= R || len < 1e-6) { continue; }
+      let s = 1.0 - len / R;
+      f += (d / len) * (s * s);
+    }
+  }}}
+  // A force, so the velocity change is f / M: heavy gates move less.
+  let v = gvel[g * 2u];
+  gvel[g * 2u] = vec4f(v.xyz + f * (P.repel * P.dt * p4.w), v.w);
+}
+`;
+
 // --- spawn: place beads a rewrite brought to life ------------------------------------
 // One record per born bead: (bead, from, to, j | n << 16) -- the chain's old
 // last bead (a bead or a port), what it now leads to (the destination port),
@@ -449,6 +522,9 @@ export class Physics {
     let H = 4096;
     while (H < 2 * (nB + this.nS) && H < (1 << 20)) H *= 2;
     this.H = H;
+    let GH = 1024;
+    while (GH < 4 * nG && GH < (1 << 18)) GH *= 2;
+    this.GH = GH;
 
     this.portBase = nG * 2;
     this.sphereBase = this.portBase + this.nP * 3;
@@ -459,7 +535,7 @@ export class Physics {
 
     const buf = (bytes, usage = STORAGE) => device.createBuffer({ size: Math.max(16, bytes), usage });
     const B = this.b = {
-      params: buf(96, GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST),
+      params: buf(112, GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST),
       pos0: buf(nB * 16), pos1: buf(nB * 16), prev: buf(nB * 16), vel: buf(nB * 16),
       info: buf(info.byteLength),
       born: buf(16 * 256),
@@ -467,6 +543,7 @@ export class Physics {
       gs0: buf(nG * 32), gs1: buf(nG * 32), gprev: buf(nG * 32), gvel: buf(nG * 32),
       stat: buf(stat.byteLength),
       grid: buf((H + H * SLOTS) * 4),
+      ggrid: buf((this.GH + this.GH * G_SLOTS) * 4),
     };
     device.queue.writeBuffer(B.info, 0, info);
     if (nB) device.queue.writeBuffer(B.rest, 0, graph.beadRest);
@@ -486,12 +563,14 @@ export class Physics {
       return { layout, pipes, group: (bufs) => device.createBindGroup({ layout, entries: [B.params, ...bufs].map((b, i) => ({ binding: i, resource: { buffer: b } })) }) };
     };
     const pr = mk(PREDICT, ["w", "w", "w", "w", "w", "w", "r", "r"], ["beads", "gates"]);
+    const spc = mk(SPACING, ["r", "w", "w"], ["clear", "insert", "push"]);
     const ha = mk(HASH, ["r", "r", "r", "w", "r"], ["clear", "insert"]);
     const sp = mk(SPAWN, ["w", "w", "w", "w", "r", "r", "r"], ["main"]);
     this.mkSpawn = () => [sp.pipes, sp.group([B.pos0, B.pos1, B.prev, B.vel, B.gs0, B.stat, B.born])];
     const so = mk(SOLVE, ["r", "w", "r", "r", "w", "r", "w", "r"], ["beads", "gates"]);
     const ve = mk(VELOCITY, ["r", "r", "w", "r", "r", "w"], ["beads", "gates"]);
     this.k = {
+      spacing: [spc.pipes, spc.group([B.gs0, B.gvel, B.ggrid])],
       predict: [pr.pipes, pr.group([B.pos0, B.prev, B.vel, B.gs0, B.gprev, B.gvel, B.stat, B.info])],
       hash: [ha.pipes, ha.group([B.pos0, B.gs0, B.stat, B.grid, B.info])],
       spawn: this.mkSpawn(),
@@ -499,7 +578,7 @@ export class Physics {
       solveBA: [so.pipes, so.group([B.pos1, B.pos0, B.info, B.gs1, B.gs0, B.stat, B.grid, B.rest])],
       velocity: [ve.pipes, ve.group([B.pos0, B.prev, B.vel, B.gs0, B.gprev, B.gvel])],
     };
-    this.paramsData = new ArrayBuffer(96);
+    this.paramsData = new ArrayBuffer(112);
     this.layoutBoard();
   }
 
@@ -617,6 +696,7 @@ export class Physics {
     u[16] = p.collide ? 1 : 0; f[17] = 60; f[18] = p.gateScale; f[19] = p.restScale;
     // A hash cell must span the widest contact, or a 27-cell search misses it.
     f[20] = p.relax; f[21] = Math.max(1, 2 * beadR, beadR + sphR, 2 * sphR);
+    f[24] = p.repel || 0; f[25] = Math.max(0.5, (p.repelRange || 4) * p.gateScale); u[26] = this.GH - 1; u[27] = G_SLOTS;
     const pass = enc.beginComputePass();
     const run = ([pipes, group], entry, n) => {
       if (n <= 0) return;
@@ -642,6 +722,9 @@ export class Physics {
     const K = Math.max(1, p.iterations | 0);
     if (born.length) run(this.k.spawn, "main", born.length);
     for (let s = 0; s < S; s++) {
+      if (p.repel > 0) {
+        run(this.k.spacing, "clear", this.GH); run(this.k.spacing, "insert", this.nG); run(this.k.spacing, "push", this.nG);
+      }
       run(this.k.predict, "beads", this.nB); run(this.k.predict, "gates", this.nG);
       if (p.collide) { run(this.k.hash, "clear", this.H); run(this.k.hash, "insert", this.nB + this.nS); }
       for (let k = 0; k < K; k++) {

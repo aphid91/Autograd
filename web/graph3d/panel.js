@@ -145,6 +145,10 @@ export class Panel {
     slider(ph, P, "iterations", "iterations", lin, { min: 1, max: 6, step: 1, fmt: String, on: onP });
     // 0 is "avg": each body averages its corrections (see graph3d.md, "Bending, and momentum").
     slider(ph, P, "relax", "relaxation", lin, { step: 0.01, fmt: (v) => (v > 0 ? v.toFixed(2) : "avg"), on: onP });
+    // Spacing between gates (physics.js SPACING): the push at contact, and
+    // how far it reaches, in tiles.
+    slider(ph, P, "repel", "spacing", { to: (x) => (x <= 0 ? 0 : 0.1 * 1000 ** x), from: (v) => (v <= 0 ? 0 : Math.log(v / 0.1) / Math.log(1000)) }, { fmt: (v) => (v > 0 ? v.toFixed(v < 10 ? 2 : 0) : "off"), on: onP });
+    slider(ph, P, "repelRange", "spacing range", lin, { min: 1, max: 16, step: 0.5, on: onP });
     slider(ph, P, "restEase", "rest easing (s)", lin, { max: 10, step: 0.1, fmt: (v) => (v > 0 ? v.toFixed(1) : "off"), on: onP });
     ph.addBinding(P, "collide").on("change", changed(onP));
 

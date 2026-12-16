@@ -201,6 +201,31 @@ console.log("forced grow:", { chainL: grow.L, born: placed.map(d => d.toFixed(2)
 if (placed.length !== 3) await fail(`expected 3 born beads, got ${placed.length}`);
 if (!placed.every(d => Number.isFinite(d) && d < 4)) await fail(`born beads not near the chain's end: ${placed}`);
 
+// 6. Spacing (the gate repulsion) conserves momentum. Measured from a
+// SETTLED state: by now chains have grown (their extra beads stack near the
+// tip when laid out again) and sizes are still slewing back, and the speed
+// clamp -- a safety valve that does not conserve momentum, and should not
+// -- would swamp the measurement (0.41 cells, with or without spacing).
+// So: settle with spacing off, take a baseline drift, then switch spacing
+// on and take the same window again. With 16 slots a gate bucket overflowed
+// in a clump and pairs were seen from one end only: 0.034 cells in 20
+// frames at this strength, from rest.
+await page.evaluate(() => { const s = window.graph3d; s.ui.play(); Object.assign(s.phys.p, { temperature: 0, repel: 0, repelRange: 4, speed: 3 }); s.phys.layoutBoard(); });
+const com = () => page.evaluate(async () => {
+  const s = window.graph3d, r = await s.phys.read(), g = s.graph;
+  let x = 0, y = 0, z = 0, m = 0;
+  g.gates.forEach((G, i) => { const M = 1 / G.invMass; x += M * r.gates[i * 8]; y += M * r.gates[i * 8 + 1]; z += M * r.gates[i * 8 + 2]; m += M; });
+  for (let i = 0; i < g.nBeads; i++) if (g.beadLive[i]) { x += r.beads[i * 4]; y += r.beads[i * 4 + 1]; z += r.beads[i * 4 + 2]; m += 1; }
+  return [x / m, y / m, z / m];
+});
+const comMove = async (n) => { const a = await com(); await frames(n); const b = await com(); return Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]); };
+await frames(40);                       // settle
+const base = await comMove(20);
+await page.evaluate(() => { window.graph3d.phys.p.repel = 400; });
+const withSpacing = await comMove(20);
+console.log("spacing:", { baseline: base.toFixed(4), withSpacing: withSpacing.toFixed(4) });
+if (!(withSpacing < base + 0.01)) await fail(`spacing: the centre of mass drifted ${withSpacing} (baseline ${base})`);
+
 const bad = errors.filter(e => !/GPU stall due to ReadPixels|powerPreference|Unrecognized feature/.test(e));
 if (bad.length) await fail(`browser errors:\n${bad.join("\n")}`);
 console.log("ok");

@@ -624,6 +624,62 @@ Each noodle is sized the same way by its run's last push or pop.
   per-bead radius would want the rest buffer widened and re-uploaded
   every frame.
 
+### Spacing: a soft repulsion between gates
+
+Shrinking belts pull the machine together, and nothing pushed back but
+contact collisions, so it settled into the densest packing they allow: a
+clump. **Physics > spacing** (strength, off at 0) and **spacing range**
+(tiles, 4 by default) add a soft repulsion between gates: strongest at
+contact, (1 − d/R)², nothing at the cutoff R. This is the grid variant of
+Fruchterman and Reingold's layout.
+
+- **How:** a second, coarse hash over gates only, with cells one cutoff
+  wide, so the 27 around a gate hold every gate in range. The push is
+  applied as a velocity change, in a pass of its own before each
+  substep's predict: each gate reads positions and writes only its own
+  velocity, so there is no race. It costs three small dispatches over
+  about 2,000 gates, only while it is on.
+- **Momentum is conserved**: each pair feels one force, divided by each
+  gate's own mass. That holds only if every pair is seen from both ends:
+  - With 16 slots a bucket, a clump overflowed a cutoff-wide cell.
+  - Two of the 27 cells can hash to one bucket, which was then counted
+    twice.
+
+  The centre of mass of everything drifted with the strength: 0.012 cells
+  in 20 frames at 100, 0.034 at 400. Now there are 64 slots and a visited
+  bucket is skipped, and it is 0.0024 and 0.0006, under the 0.003 baseline
+  with spacing off.
+- **The browser check's spacing phase** measures from a *settled* state, a
+  baseline window with spacing off and then one with it on. Measured
+  straight after the earlier phases, the speed clamp (a safety valve that
+  does not conserve momentum, and should not) swamped it at 0.41 cells,
+  with or without spacing: grown chains re-laid out stack their extra
+  beads near the tip. Settled, it reads 0.0003 then 0.0025. Its
+  sensitivity to the old 16-slot bug is shown by the cpu5_3 measurements
+  above, not by re-running the phase against that build.
+
+**What it does, measured on cpu5_3** with shrinking on (90 frames,
+temperature 0.3):
+
+| spacing | grow when taut | nearest gate, median | 10th percentile | radius (RMS) |
+|---|---|---|---|---|
+| off | off | 1.18 | 0.87 | 61.6 |
+| 100 | off | 1.41 | 1.11 | 61.8 |
+| 400 | off | 1.51 | 1.27 | 61.8 |
+| off | on | 1.35 | 0.97 | 67.5 |
+| 100 | on | 1.48 | 1.14 | 67.5 |
+
+**It spaces gates locally and does not inflate the machine.** Belts are
+hard constraints, so a soft force cannot open a gap a taut belt forbids:
+the overall scale is set by belt lengths. Repulsion can only spread gates
+where belts have slack, or stretch the belts against the solver. The one
+thing that changes the scale is the rewriter. With **grow when taut** on,
+the stretch the repulsion causes becomes beads, and the radius grows
+about 10%. A **particle-mesh pressure** field (spreading density onto a
+coarse grid, blurring it, pushing down its gradient) would act at every
+scale. It would still be bounded by the belts in the same way, so it is
+only worth building if local spacing proves not enough.
+
 ### What slice 2 left out
 
 - Netlist input (above).
