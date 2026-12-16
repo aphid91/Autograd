@@ -21,7 +21,7 @@ import { FastSim } from "../fastsim.js";
 import { installWebTypes } from "../webtypes.js";
 import { blankBoard } from "../compiler/onboard.js";
 import { buildGraph } from "../graph3d/graph.js";
-import { resizeRun, canResize, itemPositions, findDeadlocks, Rewriter } from "../graph3d/rewrite.js";
+import { resizeRun, canResize, itemPositions, findDeadlocks, Rewriter, resizeFast, canResizeFast, presizeRings } from "../graph3d/rewrite.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const T = installWebTypes(JSON.parse(readFileSync(join(here, "..", "types.json"), "utf8")));
@@ -303,3 +303,50 @@ test("the shrink budget spreads a wave over windows", async () => {
   assert.equal(most, budget, "a full window's worth, never more");
   assert.ok(rw.stats.deferred > 0, "vacuous: nothing was ever over budget");
 });
+
+// The in-place resize (resizeFast(), on the FastSim's arrays) against the
+// way it used to be done -- the FastSim written back, resizeRun() on the
+// Sim, a new FastSim compiled -- tick for tick: every run's ring, counters
+// and anchor, every gate's channels. Resizes of every kind, many times.
+for (const path of SAVES.slice(0, 2)) {
+  const name = path.split("/").pop();
+  test(`${name}: resizing in place is the recompiled resize, tick for tick`, async () => {
+    const a = await load(path), b = await load(path);
+    const caps = (sim) => (i) => sim.order[i].length * 2 + 8;
+    presizeRings(a, caps(a)); presizeRings(b, caps(b));
+    let fa = new FastSim(a), fb = new FastSim(b);
+    let s = 7, done = 0, grew = 0, shrank = 0;
+    const rnd = () => ((s = (s * 1664525 + 1013904223) >>> 0) / 2 ** 32);
+    const state = (f) => {
+      const out = [];
+      for (let i = 0; i < f.N; i++) {
+        const items = [];
+        for (let k = f.head[i]; k < f.tail[i]; k++) items.push(f.pos(i, k, f.tick, f.head[i], f.anchor[i]), f.payload[f.base[i] + (k & f.mask[i])]);
+        out.push(`${f.L[i]}|${f.head[i]}|${f.tail[i]}|${Math.min(f.anchor[i], f.L[i])}|${items.join(",")}`);
+      }
+      // Each gate's channels as the Sim would hold them (rowState()): a
+      // folded Source's zones are reconstructed, not kept in outH, so the
+      // raw arrays of a fresh compile and a running tick differ there.
+      const blk = new Float32Array(16);
+      for (let g = 0; g < f.G; g++) { f.rowState(g, blk, 0); out.push(Array.from(blk).join(",")); }
+      return out;
+    };
+    for (let t = 0; t < 400; t++) {
+      if (t % 11 === 5) {
+        for (let r = 0; r < 25; r++) {
+          const i = Math.floor(rnd() * fa.N), L = fa.L[i] / fa.sim.UNIT;
+          const to = Math.max(1, L + (rnd() < 0.5 ? -1 : 1 + Math.floor(rnd() * 3)));
+          if (!canResizeFast(fa, i, to)) continue;
+          assert.ok(resizeFast(fa, i, to));
+          fb.writeTo(b);
+          assert.ok(resizeRun(b, b.order[i], to));
+          fb = new FastSim(b);
+          done++; if (to > L) grew++; else shrank++;
+        }
+      }
+      fa.step(); fb.step();
+      assert.deepEqual(state(fa), state(fb), `tick ${t}`);
+    }
+    assert.ok(done > 200 && grew > 50 && shrank > 50, `vacuous: ${done} resizes (${grew} up, ${shrank} down)`);
+  });
+}

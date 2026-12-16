@@ -77,6 +77,68 @@ export function resizeRun(sim, seg, L) {
   return true;
 }
 
+// --- resizing in place, on the fast tick -------------------------------------------
+//
+// resizeRun() changes a Sim's run, and the FastSim then has to be written
+// back and recompiled: 7 ms a rewrite on cpu5_3, whatever its size. This is
+// the same change made to the FastSim's own arrays -- the length, the two
+// numbers derived from it (the age cap `lim` and `ceilL`, a timed wake's
+// horizon), the anchor pulled in -- and a wake, so the run is ticked and
+// re-schedules itself from the new length. O(1). A stale timed wake from
+// the old length only wakes it early, which is always safe.
+//
+// It needs the run's ring to hold the new length's items already, as
+// presizeRings() arranges for every rewritable run before the FastSim is
+// compiled: the ring's size is the FastSim's modulus, and growing it in
+// place would move every item. The Sim's own length follows, so a later
+// writeTo() and recompile (a Reset, audio's eligibility) agree.
+// tests/graph3d_rewrite.test.mjs holds it to resizeRun() plus a recompile,
+// tick for tick.
+
+export function canResizeFast(f, i, L) {
+  if (!(L >= 1) || L !== Math.floor(L) || f.mask[i] + 1 < L + 1) return false;
+  if (f.head[i] === f.tail[i]) return true;
+  return f.pos(i, f.head[i], f.tick, f.head[i], f.anchor[i]) <= L * f.sim.UNIT;
+}
+
+export function resizeFast(f, i, L) {
+  if (!canResizeFast(f, i, L)) return false;
+  const Lu = L * f.sim.UNIT;
+  f.L[i] = Lu;
+  f.lim[i] = Lu / f.v + 1;
+  f.ceilL[i] = Math.ceil(Lu / f.v);
+  f.anchor[i] = Math.min(f.anchor[i], Lu);
+  // The timed-wake wheel must reach the longest run's horizon.
+  if (f.ceilL[i] + 2 > f.WM + 1) {
+    let W = f.WM + 1;
+    while (W < f.ceilL[i] + 2) W *= 2;
+    f.wheel = Array.from({ length: W }, () => []);
+    f.WM = W - 1;
+    f.wakeAll();
+  }
+  f.wake(i);
+  f.sim.order[i].length = L;
+  return true;
+}
+
+// Every rewritable run's ring sized for its reservation (`capOf(run)`
+// beads), before a FastSim is compiled from the Sim -- so resizeFast()
+// never needs a bigger one. A ring's size is only a modulus to the closed
+// form; the items keep their k % cap places.
+export function presizeRings(sim, capOf) {
+  sim.order.forEach((seg, i) => {
+    const want = capOf(i);
+    if (!(want > 0)) return;
+    const need = Math.max(sim.T.sim.MIN_RING_CAP, want + 1);
+    if (seg.cap >= need) return;
+    let cap = seg.cap;
+    while (cap < need) cap *= 2;
+    const enter = new Float64Array(cap), payload = new Float32Array(cap);
+    for (let k = seg.head; k < seg.tail; k++) { enter[k % cap] = seg.enter[k % seg.cap]; payload[k % cap] = seg.payload[k % seg.cap]; }
+    seg.cap = cap; seg.enter = enter; seg.payload = payload;
+  });
+}
+
 // Whether a run has room for another item now (Sim.hasRoom over a FastSim).
 function roomIn(f, i) {
   if (f.head[i] === f.tail[i]) return true;
