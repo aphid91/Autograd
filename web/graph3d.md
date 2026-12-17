@@ -632,11 +632,13 @@ artificial with both runs full. One Parks grow (5 to 6 beads) restarts it,
 with every token kept. Without a full ring (a bubble), there is no
 deadlock.
 
-**The rules**, each with hysteresis:
+**The rules.** On the tick, Parks alone; everything else now follows the
+physics' tension and works with the tick paused ("Tension, splices, and
+mass by size" below replaced the window-based shrink described here):
 - **Parks**: grow the smallest full run of each artificial deadlock by
   `max(growStep, growFrac x L)` (default 1 bead, or a quarter), and set that
   run's floor there, so a shrink can never take it back.
-- **Shrink**: a run joining two gates whose peak occupancy stays at most
+- **Shrink** (replaced): a run joining two gates whose peak occupancy stays at most
   `slackFrac` (default half) of its capacity for `shrinkWindows`
   (default 4) consecutive windows loses one bead. Never below its floor,
   `minL`, or the window's peak plus `spare` places (1 by default); and with
@@ -745,59 +747,16 @@ setLength), 5.0 µs on `cpu.npz`, against about 1.3 ms each plus the
 recompile before. The per-window cost that remains is the deadlock search
 (1.7 ms on cpu5_3), once a window.
 
-**Shrinks are a stream.** (The panel's dial goes to 5,000 a second.) A run that qualifies (slack for
-`shrinkWindows` windows, out of cooldown, above its floor, minL and the
-window's peak plus one, not taut, no item past the new end) joins a
-**queue**; it leaves the queue if it stops being slack or grows.
-`Rewriter.drain(f, n)` takes up to n runs from it **at random**,
-re-asking the same questions of each (`mayShrink()`): one that may no
-longer shrink is dropped (it rejoins when it qualifies again), one whose
-head is only passing the new end stays for a later drain. main.js drains
-at **shrinks / s** (Rewriting; 20 by default, real time, so the same at any
-tick rate or board size), a few a frame, only while playing. Grows (Parks,
-busy, taut) stay immediate: they unblock the machine. `observe()` itself
-never shrinks. A test pins the queue: nothing shrinks from `observe()`,
-`drain()` returns as many as asked, every one resizes, each run once, and
-the order is random (it fails with the queue taken last-in first-out).
+**Shrinks were a stream**, and the tension rules still are: runs that
+qualify join a queue, and `Rewriter.drain(f, n)` takes up to n of them **at
+random**, re-asking each (one that may no longer change leaves the queue;
+one whose head is only passing the new end stays). main.js drains at
+**rewrites / s** (20 by default, real time), a few a frame. Grows by Parks
+stay immediate: they unblock the machine.
 
-Changing a Rewriting option now applies it to the live rewriter instead
-of making a new one, which forgot every slack count and the queue on each
-slider move.
-
-**Rest easing** (Physics > rest easing, 2 s by default). A resize first
-scales the chain's bead-to-bead rests so its total rest length is what it
-was (old total ÷ new total, tunnels included), then eases the factor back
-to 1. A shrink no longer snaps a noodle a tile tighter, and a grow no
-longer leaves new beads crushed. **The easing runs on the GPU**: each
-bead's rest entry carries its chain's factor at the resize and the time
-of it, `(rest to prev, rest to next, m0, t0)`, and the solver evaluates
-`1 + (m0 - 1) exp(-(now - t0) / tau)` against a `now` in its params
-(`easeMul()` in physics.js). A resize is one write of its chain's slots
-(`Physics.setEase()`); nothing is written per frame, where the CPU used to
-rewrite every easing chain every frame -- hundreds of them with a stream
-of shrinks. `Physics.easeMul()` is the same formula on the CPU, for the
-next resize and for tension.js.
-
-**Two more ways to grow**, both off by default (Rewriting folder), with
-Parks kept as the safety net:
-- **When busy**: a run whose occupancy (items over capacity, averaged over
-  the window, then smoothed across windows with weight 0.5) stays above
-  `busyFrac` (70%) for `busyWindows` (2) windows grows. This is the
-  "backed-up runs get room" heuristic. Its known cost is that a run behind
-  a slow consumer stays busy however long it is, so it grows to its
-  reservation.
-- **When taut**: a run whose noodle stays more than `tensionAbove` (30%)
-  longer than its rest for `tensionWindows` (2) windows grows.
-  [graph3d/tension.js](graph3d/tension.js) measures it from a readback
-  every 0.4 s (length over rest length, ports included, rest easing
-  honoured; exact against a scaled layout in tests). **A run stretched
-  past half the threshold is never shrunk**, so the two cannot chase each
-  other.
-  - It is a strong rule on a warm board. At a 15% threshold on cpu5_3, at
-    temperature 0.3, it grew 7,788 runs against 6,750 shrinks in 251
-    windows.
-  - It is the one rule that makes *geometry* decide capacity: slice 3's
-    "tension-driven length".
+The window-based shrink (slack for `shrinkWindows` windows below
+`slackFrac`), the busy grow, the taut grow and rest easing are gone; what
+replaced them is "Tension, splices, and mass by size" below.
 
 **Activity sizes** (Sizes > activity sizes). Each gate is sized by how
 recently it fired, exp(−age / memory), smoothed over the same memory in
@@ -805,11 +764,133 @@ real time so a burst does not flicker, between a cold size and a hot size.
 Each noodle is sized the same way by its run's last push or pop.
 - A gate's size is physical: a per-gate factor in its static header
   (`Physics.setGateScales()`) that scales its ports and collision spheres
-  as well as its box. So busy parts of the machine push their neighbours
-  apart.
-- A noodle's is drawn only. Its collision radius stays the global one; a
-  per-bead radius would want the rest buffer widened and re-uploaded
-  every frame.
+  as well as its box -- and, with a size exponent above 0, its mass and
+  its spacing push (below).
+- A noodle's is drawn only: thicker, never longer. Its rest lengths do
+  not depend on activity at all, and its collision radius stays the
+  global one.
+
+### Tension, splices, and mass by size
+
+Three changes made together, because they are one loop: busy gates grow,
+push harder and strain their noodles, which lengthen; when the activity
+passes, the noodles slacken and cinch back in.
+
+**The rules, split by what drives them.**
+- **On the tick: Parks only** (windows, deadlock search, floors), as
+  above.
+- **On the physics, ticking or paused: tension.** A run's tension is its
+  noodle's stretch, (length / rest length) - 1 over all its links, ports
+  included ([graph3d/tension.js](graph3d/tension.js), read back every
+  0.4 s). Above **taut above** it grows a tile; below **slack below** it
+  shrinks one; between, it holds. The two sliders keep their order:
+  raising slack below past taut above carries taut above up, and the
+  other way round, so a hold window is opened by dragging both up and
+  then slack below down.
+  - **Stretch measures pull, not slack.** A slack noodle reads about 0
+    however much spare length it has, so "slack below 5%" means "shrink
+    until the noodle pulls at least that hard". With spacing off (and
+    collisions off) nothing pushes gates apart, every noodle reads slack,
+    and every run shrinks to its floor: the rule needs spacing on. How far
+    a noodle stretches under a given pull also depends on the solver
+    (substeps, iterations, relaxation), so changing those moves the
+    equilibrium.
+  - **A shrink is refused** below the Parks floor or minL; when the run
+    would have no room for the items it holds now plus **keep spare** --
+    so a run full of seeds never shrinks, ticked or never ticked; and,
+    **only while the tick runs**, when it would leave the run fuller than
+    **max fill** (70%; 1 is off), counting the most it held over this
+    window and the last, so it is not shrunk into a deadlock Parks then
+    undoes.
+  - **A run being spliced is left alone**, and judged again only on a
+    reading taken after its splice ended (`Rewriter.busy()`,
+    `settled()`): a reading mid-splice is about a noodle in transit.
+  - The readout shows the spread of tensions (10th percentile, median,
+    90th) and how many runs are below and above the set points, so the
+    sliders can be set against what the board actually reads.
+
+  Tests (`tests/graph3d_rewrite.test.mjs`): taut grows, slack shrinks,
+  the window holds; a run being spliced, and a reading from before it
+  settled, are ignored; a full run never shrinks, paused or ticking, at
+  spare 0; max fill refuses only while ticking, and 1 turns it off; Parks'
+  floors hold against a board that reads slack everywhere; the queue is
+  random; keep spare leaves the room it says.
+
+**Splices: a rewrite without a jolt.** Rest easing kept a noodle's *total*
+rest length through a resize and eased it, but a resize is a local change,
+and the solver corrects a local mismatch within a substep or two, at up to
+its speed limit:
+- a shrink dropped the last bead, leaving the bead before it on a
+  half-tile port link about 1.5 tiles long: yanked a tile toward the port;
+- a grow placed the new beads in the last half-tile gap, against rests of
+  about a tile: pushed apart;
+- new beads started at rest, and the drawn curve lost or gained a control
+  point at once.
+
+Now a rewrite is spliced over **splice time** (Physics, 0.4 s; 0 is
+instant). Every link's rest is ramped: each bead holds, per link end,
+`(target, from, t0, t1)`, eased with a smoothstep by the solver
+(`restOf()`). Both ends of a link hold the same ramp, a port's link
+included, so a bead and its gate agree mid-splice.
+- **Grow**: the new beads split the link from the last bead to the
+  destination port, on the GPU (the SPLICE kernel, since positions live
+  there), moving with the bead they grew from. Each new link's starting
+  rest keeps the *stretch the split link carries now* -- a link's pull is
+  its stretch, so the pull on every bead and gate is unchanged at the
+  moment of the splice -- and then eases to its own rest.
+- **Shrink**: one tile at a time. The tick's length drops at once (the
+  tokens are drawn by it), but the last bead stays live (`beginFuse()`:
+  the chain's `n` is one more than its `L`) while the link into it eases
+  shut, to 0.05 tiles -- never 0, since a zero-length link has no
+  direction and the solver skips it. Then it merges into the bead before
+  it (`endFuse()`, a SPLICE merge record): that bead takes its link to the
+  port, with a rest that again keeps the link's stretch, and the average
+  of the two velocities. Tokens near the head are drawn on the curve that
+  skips the closing link, which is what the noodle becomes.
+- **A grow arriving while a shrink is closing** reopens that link instead
+  (`cancelFuse()`), and adds beads only for the rest.
+- **Bending had to change for it.** The bend term pulled each bead to its
+  neighbours' midpoint, which on a straight noodle with a half-closed link
+  beside a whole one is a push *along* it. It now pulls to the point the
+  rests divide the line at (with equal rests, the midpoint, as before).
+
+Tests: `beginFuse` / `endFuse` / `cancelFuse` in `tests/graph3d.test.mjs`.
+In the browser check, every live link's rest target on the GPU is
+compared with the host's copy and the link's own rest, and the splices
+are measured: the fastest bead on a quiet, cold noodle, through a spliced
+shrink and grow against instant ones (splice time 0, the old snap), on
+`CPU experiments` -- shrink 0.83 tiles/s against 8.26, grow 1.99 against
+9.03 (from a resting 0.05-0.12). The check requires at least 3x.
+
+**Mass and charge by size** (Physics > **size exponent**, 0 by default).
+A gate's size is its activity factor times the square root of its
+footprint's cells (the side of its box). Its mass is 4 per cell times
+factor^p, its moment of inertia likewise, and its spacing charge size^p.
+The push between two gates is the product of their charges, the same
+from both ends, so momentum is still kept. At p = 0 that is exactly the
+old physics (mass by footprint, every charge 1), which is why 0 is the
+default: at 3, activity alone spans a charge of 12x per gate and about
+140x per pair of hot gates, and spacing strength would want re-tuning.
+- A gate's acceleration from a push is then the *other* gate's charge
+  over a mass that scales with its own: at p > 0 big hot gates shove
+  everything around them and are hard for their noodles to pull.
+- The mass stays per footprint cell at any exponent (only the activity
+  factor is raised to p), so the footprint law never changes; the charge
+  sees the footprint through the exponent.
+- Worked out in the shaders from the size factor already in each gate's
+  header and one exponent in the params (`massK()`, `chargeOf()`): no new
+  buffer, nothing extra written per frame.
+- Checked in the browser: with every gate given its own size and the
+  exponent at 3, spacing moves the centre of mass no more than the
+  baseline does (0.0005 cells in 20 frames, against a baseline of
+  0.0004).
+
+**What it reads like, on `CPU experiments`** at spacing 20 (browser
+check, paused): tensions spread from -1.4% (10th percentile) through 2.5%
+(median) to 9.4% (90th), so the default set points of 5% and 30% shrink
+about two thirds of the runs and grow almost none. With the tick paused,
+30 frames of rewriting made 632 shrinks and 10 grows, 374 of the shrinks
+already merged.
 
 ### Spacing: a soft repulsion between gates
 

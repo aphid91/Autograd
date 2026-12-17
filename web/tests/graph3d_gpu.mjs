@@ -163,26 +163,42 @@ await page.evaluate(async () => {
 await frames(2);
 await shot(join(outDir, "graph3d_snake.png"));
 
-// 5. Rewriting (slice 2), back at ordinary sizes. Shrink on, a short
-// window: slack runs shrink, the GPU retires their last beads, and the
-// physics stays sound.
+// 5. Rewriting, back at ordinary sizes. Tension rewrites on, spacing on to
+// give noodles a pull to read: first with the tick PAUSED (the tension
+// rules follow the physics, not the tick), then playing.
 await page.evaluate(() => {
   const s = window.graph3d;
   Object.assign(s.target, { gateScale: 1, restScale: 1, tokenR: 0.3, noodleR: 0.2 });
   s.ui.view.gateShape = 1; s.ui.applyView();   // rounded boxes, sphere-traced
-  Object.assign(s.rwOpts, { shrink: true, windowTicks: 300, shrinkWindows: 2, shrinkRate: 200 });
+  if (s.playing) s.ui.play();
+  Object.assign(s.phys.p, { repel: 20, restEase: 0.4 });
+});
+await frames(40);   // the sizes slew back and the board settles: no rewriting on a transient
+await page.evaluate(() => {
+  const s = window.graph3d;
+  Object.assign(s.rwOpts, { tension: true, tensionLow: 0.05, tensionHigh: 0.3, rate: 200, windowTicks: 300 });
   s.newRewriter();
   s.rate = 3000;
 });
-await frames(60);
-const rw = await page.evaluate(() => { const s = window.graph3d; return { ...s.rwLog, live: s.graph.beadLive.reduce((n, v) => n + v, 0), windows: s.rw.stats.windows }; });
+await frames(30);
+const paused = await page.evaluate(() => { const s = window.graph3d; return { ...s.rwLog, tick: s.fast.tick, stats: s.rw.tenseStats }; });
+console.log("rewriting, paused:", paused);
+if (!(paused.shrunk > 0)) await fail("no noodle shrank with the tick paused");
+await page.evaluate(() => window.graph3d.ui.play());
+await frames(40);
+const rw = await page.evaluate(() => { const s = window.graph3d; return { ...s.rwLog, live: s.graph.beadLive.reduce((n, v) => n + v, 0), windows: s.rw.stats.windows, splicing: s.splices.size }; });
 const shrunk = await readBack();
 console.log("rewriting:", { ...rw, finite: shrunk.finite, meanStretch: shrunk.meanStretch.toFixed(3) });
-if (!(rw.shrunk > 0)) await fail(`no run shrank over ${rw.windows} windows`);
+if (!(rw.merged > 0)) await fail("no shrink finished (no bead merged)");
+// Quiet first: the rules off (tension rewrites carry on with the tick
+// paused) and every splice ended, or the graph changes under the readbacks.
+await page.evaluate(() => { const s = window.graph3d; if (s.playing) s.ui.play(); s.rwOpts.tension = false; s.rwOpts.parks = false; });
+for (let k = 0; k < 40 && await page.evaluate(() => window.graph3d.splices.size); k++) await frames(1);
 // The rewrites wrote only the chains they touched (bead links, port links,
-// spring slots, chain records, easing): every byte of those buffers must be
-// what a full rebuild from the graph writes now, and the fast tick's length
-// for every run the graph's.
+// spring slots, chain records, link rests): every byte of those buffers
+// must be what a full rebuild from the graph writes now -- for the rests,
+// every link's target -- and the fast tick's length for every run the
+// graph's.
 const links = await page.evaluate(async () => {
   const s = window.graph3d, g = s.graph, ph = s.phys, rn = s.ren;
   // Paused first: a frame drawn while the readback is awaited may rewrite.
@@ -199,10 +215,24 @@ const links = await page.evaluate(async () => {
   g.ports.forEach((P, pi) => { if (stat[(ph.portBase + pi * 3) * 4 + 7] !== P.link) bad.push(`port ${pi} link`); });
   for (let i = 0; i < g.springCap * 4; i++) if (springs[i] !== g.springSlot[i]) { bad.push(`spring slot ${i >> 2}`); break; }
   g.chains.forEach((c, i) => { if (chains[i * 4] !== c.beadStart || chains[i * 4 + 1] !== c.L || chains[i * 4 + 2] !== c.src || chains[i * 4 + 3] !== c.dst) bad.push(`chain ${i}`); });
-  for (let i = 0; i < ph.restData.length; i++) if (rest[i] !== ph.restData[i]) { bad.push(`rest ${i}`); break; }
+  // Live links: the GPU's target is the host's, and a settled one is the
+  // link's own rest (a port's, a bead's) -- or the closing link of a
+  // shrink still under way.
+  let ramping = 0;
+  for (let i = 0; i < g.nBeads; i++) {
+    if (!g.beadLive[i]) continue;
+    for (const side of [0, 1]) {
+      const o = (i * 2 + side) * 4;
+      if (rest[o] !== ph.restData[o]) { bad.push(`rest target ${i}/${side}`); break; }
+      if (ph.ramping(i, side)) { ramping++; continue; }
+      const own = ph.baseRest(i, side), closing = Math.abs(rest[o] - 0.05) < 1e-6;
+      if (Math.abs(rest[o] - own) > 1e-6 && !closing) bad.push(`rest ${i}/${side}: ${rest[o]} not ${own}`);
+    }
+  }
   let lens = 0; g.runChain.forEach((ci, run) => { if (s.fast.L[run] / s.fast.sim.UNIT !== g.chains[ci].L) lens++; });
+  let fusing = 0; g.chains.forEach(c => { if (c.n === c.L + 1) fusing++; else if (c.n !== c.L) bad.push(`chain n ${c.n} L ${c.L}`); });
   if (was) s.ui.play();
-  return { bad: bad.slice(0, 5), nBad: bad.length, lens, eased: ph.ease.size };
+  return { bad: bad.slice(0, 5), nBad: bad.length, lens, ramping, fusing };
 });
 console.log("partial writes:", links);
 // Crowding (Physics.occlusion()): finite everywhere, a retired bead 0, and
@@ -227,14 +257,44 @@ if (crowd.on > 0 && !(crowd.crowded > 0)) await fail("crowding: nothing is crowd
 if (wasPlaying) await page.evaluate(() => window.graph3d.ui.play());
 if (links.nBad) await fail(`a per-chain write left the GPU disagreeing with the graph: ${links.bad.join(", ")}`);
 if (links.lens) await fail(`${links.lens} runs' lengths differ between the fast tick and the graph`);
-if (!(links.eased > 0)) await fail("no chain is easing after the shrinks");
 if (!shrunk.finite) await fail("rewriting: a non-finite position");
 if (shrunk.meanStretch > 0.5) await fail(`rewriting: chains do not hold their length (${shrunk.meanStretch})`);
+// Splices are smooth: a shrink and a grow on one quiet chain, at the splice
+// time and at 0 (instant, the old snap), watching the fastest bead on the
+// chain each frame. Cold and paused, so only the splice moves anything.
+const splicePeak = async (tau, grow) => {
+  const ci = await page.evaluate(({ tau }) => {
+    const s = window.graph3d, g = s.graph;
+    if (s.playing) s.ui.play();
+    Object.assign(s.phys.p, { temperature: 0, repel: 0, restEase: tau });
+    s.rwOpts.tension = false; s.rwOpts.parks = false;
+    const f = s.fast;
+    return g.chains.findIndex(c => c.rewritable && c.n === c.L && c.L >= 6 && c.cap - c.L >= 2 && !s.splices.has(g.chains.indexOf(c)) && f.head[c.run] === f.tail[c.run]);
+  }, { tau });
+  await frames(30);   // settle
+  const speed = () => page.evaluate(async (ci) => {
+    const s = window.graph3d, c = s.graph.chains[ci], v = new Float32Array(await s.phys.readBuffer(s.phys.b.vel));
+    let m = 0;
+    for (let k = 0; k < c.n; k++) { const b = (c.beadStart + k) * 4; m = Math.max(m, Math.hypot(v[b], v[b + 1], v[b + 2])); }
+    return m;
+  }, ci);
+  const base = await speed();
+  await page.evaluate(({ ci, grow }) => { const s = window.graph3d, c = s.graph.chains[ci]; s.applyRewrites([{ run: c.run, L: c.L + (grow ? 1 : -1), why: "test" }]); }, { ci, grow });
+  let peak = 0;
+  for (let k = 0; k < 14; k++) { await frames(1); peak = Math.max(peak, await speed()); }
+  return { base, peak };
+};
+const smooth = { shrink: await splicePeak(0.4, false), shrinkSnap: await splicePeak(0, false), grow: await splicePeak(0.4, true), growSnap: await splicePeak(0, true) };
+console.log("splice peak bead speed:", Object.fromEntries(Object.entries(smooth).map(([k, v]) => [k, `${v.base.toFixed(2)} -> ${v.peak.toFixed(2)}`])));
+if (!(smooth.shrink.peak < smooth.shrinkSnap.peak / 3)) await fail("a spliced shrink is not much smoother than a snap");
+if (!(smooth.grow.peak < smooth.growSnap.peak / 3)) await fail("a spliced grow is not much smoother than a snap");
+await page.evaluate(() => { const s = window.graph3d; s.phys.p.restEase = 0.4; s.phys.p.temperature = 1.5; });
+
 // A forced grow: born beads must land between the old last bead and the
 // destination port (the spawn kernel), not at the origin or on each other.
 const grow = await page.evaluate(async () => {
   const s = window.graph3d, g = s.graph;
-  const ci = g.chains.findIndex(c => c.rewritable && c.cap - c.L >= 3 && c.L >= 2);
+  const ci = g.chains.findIndex(c => c.rewritable && c.cap - c.L >= 3 && c.L >= 2 && c.n === c.L);
   const c = g.chains[ci], last = c.beadStart + c.L - 1;
   const r0 = await s.phys.read();
   const before = [r0.beads[last * 4], r0.beads[last * 4 + 1], r0.beads[last * 4 + 2]];
@@ -265,7 +325,9 @@ await page.evaluate(() => { const s = window.graph3d; s.ui.play(); Object.assign
 const com = () => page.evaluate(async () => {
   const s = window.graph3d, r = await s.phys.read(), g = s.graph;
   let x = 0, y = 0, z = 0, m = 0;
-  g.gates.forEach((G, i) => { const M = 1 / G.invMass; x += M * r.gates[i * 8]; y += M * r.gates[i * 8 + 1]; z += M * r.gates[i * 8 + 2]; m += M; });
+  // A gate's mass: by footprint, times its size factor to the size exponent.
+  const k = (i) => (s.phys.gScale ? s.phys.gScale[i] : 1) ** (s.phys.p.sizeExp || 0);
+  g.gates.forEach((G, i) => { const M = k(i) / G.invMass; x += M * r.gates[i * 8]; y += M * r.gates[i * 8 + 1]; z += M * r.gates[i * 8 + 2]; m += M; });
   for (let i = 0; i < g.nBeads; i++) if (g.beadLive[i]) { x += r.beads[i * 4]; y += r.beads[i * 4 + 1]; z += r.beads[i * 4 + 2]; m += 1; }
   return [x / m, y / m, z / m];
 });
@@ -276,6 +338,22 @@ await page.evaluate(() => { window.graph3d.phys.p.repel = 400; });
 const withSpacing = await comMove(20);
 console.log("spacing:", { baseline: base.toFixed(4), withSpacing: withSpacing.toFixed(4) });
 if (!(withSpacing < base + 0.01)) await fail(`spacing: the centre of mass drifted ${withSpacing} (baseline ${base})`);
+// ...and with mass and charge by size (size exponent 3, every gate its own
+// size factor): the push between two gates is the product of their charges,
+// the same from both ends, so momentum is still kept.
+await page.evaluate(() => {
+  const s = window.graph3d, ph = s.phys;
+  ph.p.repel = 0;
+  let q = 9;
+  ph.setGateScales(Float32Array.from({ length: ph.nG }, () => 0.7 + 0.9 * ((q = (q * 1664525 + 1013904223) >>> 0) / 2 ** 32)));
+  ph.p.sizeExp = 3;
+});
+await frames(40);                       // settle at the new sizes
+const baseSized = await comMove(20);
+await page.evaluate(() => { window.graph3d.phys.p.repel = 40; });
+const sized = await comMove(20);
+console.log("spacing, sized:", { baseline: baseSized.toFixed(4), withSpacing: sized.toFixed(4) });
+if (!(sized < baseSized + 0.01)) await fail(`spacing with size exponent 3: the centre of mass drifted ${sized} (baseline ${baseSized})`);
 
 const bad = errors.filter(e => !/GPU stall due to ReadPixels|powerPreference|Unrecognized feature/.test(e));
 if (bad.length) await fail(`browser errors:\n${bad.join("\n")}`);

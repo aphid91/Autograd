@@ -5236,18 +5236,27 @@ algorithm), not an editor: nothing in 3D edits the board.
   `saves.js`. Nothing in the editor, the sim or the renderer knows it exists
   beyond that one button.
 - **Slice 2 is built**: runs grow and shrink between windows of ticks
-  ([graph3d/rewrite.js](graph3d/rewrite.js)). Parks' algorithm grows the
-  smallest full run of an artificial deadlock (found locally, as a cycle of
-  gates that made no progress in the window), and an optional rule shrinks
-  runs that stay slack. The tick is still the game's own: a rewrite resizes
+  ([graph3d/rewrite.js](graph3d/rewrite.js)). On the tick, Parks' algorithm
+  grows the smallest full run of an artificial deadlock (found locally, as
+  a cycle of gates that made no progress in the window). Everything else
+  follows the physics, ticking or paused: a noodle stretched past **taut
+  above** grows a tile and one under **slack below** shrinks one (two
+  sliders that keep their order, opening a hold window), never past what
+  the run holds plus **keep spare**, and while ticking never fuller than
+  **max fill**. The tick is still the game's own: a rewrite resizes
   the run on the FastSim's own arrays (`resizeFast()`, exact: it keeps every
   entry tick, and is held tick for tick to the old write-back, resize and
   recompile). Each rewritable chain reserves bead slots and a block of
   spring slots, so a resize relinks that chain alone and writes only its
   slots to the GPU, which never reads anything back: about 4 µs a resize
-  on a 1,366-run board. Shrinks queue and leave at a **shrinks / s** dial
-  in random order, never as a wave, and rest easing is evaluated in the
-  solver. See graph3d.md, "Rewrites in place, and a stream of shrinks".
+  on a 1,366-run board. Rewrites queue and leave at a **rewrites / s** dial
+  in random order, never as a wave. Each is **spliced** over a splice time
+  on the GPU: new links start at rests that keep the pull they had and
+  ease to their own, and a shrink closes the last link before merging its
+  bead, so nothing jerks. A **size exponent** (0 by default, the old
+  physics) scales gates' mass and spacing push with their size. See
+  graph3d.md, "Rewrites in place, and a stream of shrinks" and "Tension,
+  splices, and mass by size".
 - `tests/graph3d.test.mjs` holds the graph to the sim,
   `tests/graph3d_rewrite.test.mjs` the resizing and the rules, and
   `tests/graph3d_status.test.mjs` the colours against the editor's rules,

@@ -59,7 +59,7 @@ export const BUILTIN_PRESETS = {
   "Stiff noodles": { params: { bend: 0.5, substeps: 16 }, target: { noodleR: 0.3 } },
   "Big gates": { target: { gateScale: 2.5, restScale: 1.5 } },
   "Snakes": { view: { snake: true }, target: { tokenR: 0.45, noodleR: 0.25 } },
-  "Tighten (shrink)": { rw: { shrink: true, windowTicks: 1000, shrinkWindows: 2 }, params: { temperature: 0.1 } },
+  "Follow tension": { rw: { tension: true }, params: { temperature: 0.1, repel: 20 } },
 };
 export const builtinNames = () => Object.keys(BUILTIN_PRESETS);
 export const isBuiltin = (name) => builtinNames().some(b => b.toLowerCase() === cleanName(name).toLowerCase());

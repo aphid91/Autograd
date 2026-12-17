@@ -7,7 +7,7 @@ import { Sim } from "../sim.js";
 import { FastSim } from "../fastsim.js";
 import { installWebTypes } from "../webtypes.js";
 import { openSaves, listSaves, getSave } from "../saves.js";
-import { buildGraph, scatterPositions, fillTokens, setLength } from "./graph.js";
+import { buildGraph, scatterPositions, fillTokens, setLength, beginFuse, cancelFuse, endFuse } from "./graph.js";
 import { Rewriter, REWRITE_DEFAULTS, resizeFast, presizeRings } from "./rewrite.js";
 import { Physics, DEFAULTS } from "./physics.js";
 import { Renderer, orbit } from "./render.js";
@@ -22,10 +22,14 @@ const $ = (id) => document.getElementById(id);
 const canvas = $("c");
 const msg = (text) => { $("msg").textContent = text; $("msg").classList.toggle("show", !!text); };
 
+// A stretch as a percentage, for the readout.
+const pct = (x) => `${(x * 100).toFixed(1)}%`;
+
 const state = {
   T: null, device: null, context: null, format: null,
   sim: null, fast: null, graph: null, phys: null, ren: null,
   playing: false, acc: 0,
+  splices: new Map(),   // chain -> a splice under way (applyRewrites())
   inflight: false, gpuDt: 0, gpuFrames: 0,
   cam: { target: [0, 0, 0], yaw: 0, pitch: 0, dist: 50 },
   heat: null,
@@ -444,6 +448,7 @@ async function loadBytes(bytes, name) {
 
 function rebuildView() {
   state.ren?.destroy(); state.phys?.destroy();
+  state.splices = new Map();
   state.graph = buildGraph(state.sim);
   // Every run's ring big enough for its chain's reservation, so a resize
   // never needs a bigger one (resizeFast() refuses then): a FastSim takes
@@ -467,22 +472,6 @@ function rebuildView() {
   newRewriter();
 }
 
-// --- rest easing: a resize keeps the chain's length, then relaxes ------------------------
-// A chain going from `from` to `to` beads first has its bead-to-bead rests
-// scaled so their total is what it was (old total / new total -- tunnel
-// rests included), and the factor then eases back to 1 over
-// params.restEase seconds -- on the GPU (Physics.setEase(): one write per
-// resize, nothing per frame). Without it a shrink pulled the noodle a tile
-// tighter at once; with a wave of shrinks the whole board jumped.
-const restTotal = (c, L) => { let r = 0; for (let k = 0; k + 1 < L; k++) r += state.graph.beadRest[(c.beadStart + k) * 2 + 1]; return r; };
-function easeRest(ci, from, to) {
-  if (!(params.restEase > 0)) return;
-  const c = state.graph.chains[ci];
-  const before = restTotal(c, from) * state.phys.easeMul(ci), after = restTotal(c, to);
-  if (!(after > 0) || !(before > 0)) return;
-  state.phys.setEase(ci, before / after);
-}
-
 // --- tension, read back for the rewriter's tension rule --------------------------------
 let tensionAt = 0, tensionBusy = false;
 function readTension(now) {
@@ -492,8 +481,8 @@ function readTension(now) {
   phys.read().then((r) => {
     if (phys !== state.phys || rw !== state.rw) return;   // replaced meanwhile
     rw.setTension(tensions(graph, r.beads, r.gates, {
-      restScale: sizes.restScale, scale: (g) => sizes.gateScale * (state.gScale?.[g] ?? 1), mul: (ci) => phys.easeMul(ci),
-    }));
+      restScale: sizes.restScale, scale: (g) => sizes.gateScale * (state.gScale?.[g] ?? 1), restAt: (i, side) => phys.restAt(i, side),
+    }), now);
   }).catch(() => {}).finally(() => { tensionBusy = false; });
 }
 
@@ -530,32 +519,96 @@ function newRewriter() {
   const g = state.graph;
   // A run may grow only into its chain's reserved bead slots.
   state.rw = new Rewriter(g, { ...rwOpts, capOf: (run) => g.chains[g.runChain[run]].cap });
+  // Splices already under way stay off limits until they end.
+  for (const sp of state.splices.values()) state.rw.busy(sp.run);
   state.rwLog = { grown: 0, shrunk: 0, refused: 0, last: "" };
 }
 
 // Rewrites, applied in place: each run resized on the fast tick's own
-// arrays (resizeFast(): exact, entry ticks kept, no recompile), its chain
-// relinked over its own slots (setLength()), and only those chains written
-// to the GPU. Costs the chains touched, not the board.
+// arrays (resizeFast(): exact, entry ticks kept, no recompile) at once, and
+// its noodle SPLICED to the new length over params.restEase seconds (see
+// web/graph3d.md, "Splices"):
+//
+//   grow    new beads split the link from the last bead to the destination
+//           port, on the GPU (Physics SPLICE), their links easing open from
+//           rests that keep the pull the link had;
+//   shrink  a tile at a time: the link into the last bead eases shut
+//           (beginFuse(): the tick's length is one less at once, the bead
+//           stays live), and when it has, the bead is merged into the one
+//           before it (finishSplices(), endFuse()).
+//
+// A grow arriving while a shrink is still closing reopens that link
+// instead (cancelFuse()). Only the chains touched are written to the GPU.
+const FUSE_REST = 0.05;   // what a closing link eases to: never 0 (no direction)
 function applyRewrites(changes) {
-  const f = state.fast, sim = state.sim, g = state.graph;
-  const born = [], touched = [], runs = [];
+  const f = state.fast, sim = state.sim, g = state.graph, phys = state.phys;
+  const recs = [], touched = [], runs = [];
+  const tau = Math.max(0, phys.p.restEase || 0);
   for (const ch of changes) {
     const ci = g.runChain[ch.run], c = g.chains[ci];
     const from = c.L;
-    if (ch.L > c.cap || !c.rewritable || !resizeFast(f, ch.run, ch.L)) { state.rwLog.refused++; continue; }
-    setLength(g, ci, ch.L);
-    // Born beads spread from the old last bead toward the destination port.
-    for (let k = from; k < ch.L; k++) born.push({ bead: c.beadStart + k, from: c.beadStart + from - 1, to: g.beadNext[c.beadStart + ch.L - 1], j: k - from, n: ch.L - from });
-    state.flash[ci] = ch.L > from ? 1 : -1;
-    easeRest(ci, from, ch.L);
+    const refuse = () => { state.rwLog.refused++; };
+    if (!c.rewritable || ch.L > c.cap || ch.L === from) { refuse(); continue; }
+    // A shrink is one tile, and never while one is still closing.
+    if (ch.L < from && (ch.L !== from - 1 || c.n !== c.L || from < 2)) { refuse(); continue; }
+    if (!resizeFast(f, ch.run, ch.L)) { refuse(); continue; }
+    if (ch.L > from) {
+      let gain = ch.L - from;
+      if (c.n === c.L + 1) {
+        // Reopen the closing link: the bead it was taking is the tile back.
+        cancelFuse(g, ci);
+        const y = c.beadStart + c.n - 2;
+        phys.setRamp(y, g.beadRest[y * 2 + 1]);
+        gain--;
+      }
+      if (gain > 0) {
+        const n0 = c.n;
+        setLength(g, ci, c.L + gain);
+        const to = g.beadNext[c.beadStart + c.n - 1];
+        for (let k = n0; k < c.n; k++) recs.push({ bead: c.beadStart + k, from: c.beadStart + n0 - 1, to, j: k - n0, n: c.n - n0 });
+      }
+      state.splices.set(ci, { run: ch.run, fuse: false, t1: phys.time + tau });
+      state.flash[ci] = 1;
+      state.rwLog.grown++;
+    } else {
+      beginFuse(g, ci);
+      phys.setRamp(c.beadStart + c.n - 2, FUSE_REST);
+      state.splices.set(ci, { run: ch.run, fuse: true, t1: phys.time + tau });
+      state.flash[ci] = -1;
+      state.rwLog.shrunk++;
+    }
+    state.rw.busy(ch.run);
     touched.push(ci); runs.push(ch.run);
-    if (ch.L > from) state.rwLog.grown++; else state.rwLog.shrunk++;
     state.rwLog.last = `${ch.why}: run ${ch.run} ${from} -> ${ch.L}`;
   }
   if (!touched.length) return;
   state.audio?.rewritten(sim, f, runs);
-  state.phys.relinked(born, touched);
+  phys.relinked(recs, touched);
+  state.ren.relinked(touched);
+}
+
+// Splices whose time is up: a shrink's last bead merged into the one
+// before it (on the GPU, keeping the pull of its link to the port), and
+// the run handed back to the rewriter, to be judged on later readings.
+// Before the frame's physics step, which runs the merges.
+function finishSplices(now) {
+  if (!state.splices?.size) return;
+  const g = state.graph, phys = state.phys, recs = [], touched = [];
+  for (const [ci, sp] of state.splices) {
+    if (phys.time < sp.t1) continue;
+    state.splices.delete(ci);
+    const c = g.chains[ci];
+    if (sp.fuse && c.n === c.L + 1) {
+      const z = c.beadStart + c.n - 1, y = z - 1;
+      endFuse(g, ci);
+      recs.push({ merge: true, z, y, to: g.beadNext[y] });
+      touched.push(ci);
+      state.rwLog.merged = (state.rwLog.merged || 0) + 1;
+    }
+    state.rw?.settled(sp.run, now);
+  }
+  if (!touched.length) return;
+  phys.relinked(recs, touched);
   state.ren.relinked(touched);
 }
 
@@ -649,18 +702,17 @@ function loop(now) {
   state.ticks += ticked;
   // Slice 2: the window closes on the fast tick (the rewrite needs its
   // arrays; a board the fast tick cannot run is never rewritten).
-  if (ticked && state.fast && (rwOpts.parks || rwOpts.shrink)) {
+  if (ticked && state.fast && (rwOpts.parks || rwOpts.tension)) {
     const changes = state.rw.observe(state.fast);
     if (changes.length) applyRewrites(changes);
   }
-  // Shrinks stream out of the queue at shrinkRate a second, in random
-  // order, a few a frame: a gradual tightening at any tick rate or board
-  // size, never a wave.
-  if (state.playing && state.fast && rwOpts.shrink && state.rw.queue.length) {
-    state.shrinkAcc = Math.min((state.shrinkAcc || 0) + dt * rwOpts.shrinkRate, Math.max(1, rwOpts.shrinkRate * 0.1));
-    const n = Math.floor(state.shrinkAcc);
-    if (n > 0) { state.shrinkAcc -= n; const ch = state.rw.drain(state.fast, n); if (ch.length) applyRewrites(ch); }
-  } else state.shrinkAcc = 0;
+  // Tension rewrites stream out of the queue at `rate` a second, in random
+  // order, a few a frame -- ticking or paused: they follow the physics.
+  if (state.fast && rwOpts.tension && state.rw.tense) {
+    state.rwAcc = Math.min((state.rwAcc || 0) + dt * rwOpts.rate, Math.max(1, rwOpts.rate * 0.1));
+    const n = Math.floor(state.rwAcc);
+    if (n > 0) { state.rwAcc -= n; const ch = state.rw.drain(state.fast, n, { playing: state.playing }); if (ch.length) applyRewrites(ch); }
+  } else state.rwAcc = 0;
   if (state.audio) {
     state.audio.frame(Math.max(1, state.rate), state.playing);
     const st = state.audio.stats;
@@ -680,6 +732,7 @@ function loop(now) {
   // wait behind the whole backlog. The tick goes on regardless.
   if (state.inflight) { state.gpuDt = Math.min(1 / 30, state.gpuDt + dt); return; }
   activitySizes(Math.min(state.gpuDt + dt, 0.1));
+  finishSplices(now);
   const nTok = heatAndTokens();
   const enc = state.device.createCommandEncoder();
   state.phys.step(enc, Math.min(state.gpuDt + dt, 1 / 30));
@@ -702,7 +755,8 @@ function loop(now) {
     $("stats").textContent =
       `${state.name}\n${g.gates.length} gates  ${g.chains.length} chains  ${live}/${g.nBeads} beads  ${g.nSprings} springs\n` +
       `tick ${tick}  ${Math.round(state.tps)} tps  ${nTok} tokens  ${state.fps.toFixed(0)} fps${state.fast ? "" : "  (Sim: no rewriting)"}\n` +
-      `rewrites +${log.grown} -${log.shrunk}${log.refused ? ` (${log.refused} refused)` : ""}  (Parks ${rw.stats.grown - rw.stats.busyGrown - rw.stats.tenseGrown}, busy ${rw.stats.busyGrown}, tension ${rw.stats.tenseGrown}${rw.queue.length ? `, ${rw.queue.length} shrinks queued` : ""})\n` +
+      `rewrites +${log.grown} -${log.shrunk}${log.refused ? ` (${log.refused} refused)` : ""}  (Parks ${rw.stats.grown}, taut ${rw.stats.tenseGrown}, slack ${rw.stats.shrunk}${rw.queue.length ? `, ${rw.queue.length} queued` : ""}${state.splices.size ? `, ${state.splices.size} splicing` : ""})\n` +
+      (rwOpts.tension && rw.tenseStats ? `tension p10 ${pct(rw.tenseStats.p10)}  median ${pct(rw.tenseStats.p50)}  p90 ${pct(rw.tenseStats.p90)}  (${rw.tenseStats.below} slack, ${rw.tenseStats.above} taut of ${rw.tenseStats.n})\n` : "") +
       `window ${rw.stats.windows}: ${dl.filter(d => d.full.length).length} artificial / ${dl.length} deadlocks` +
       (params.repel > 0 && state.phys.spacingPeak !== undefined ? `\nspacing: busiest cell ${state.phys.spacingPeak} gates, room ${state.phys.gSlots}${state.phys.spacingPeak > state.phys.gSlots ? " (OVERFLOW: pairs missed; shorten the range)" : ""}` : "") +
       (log.last ? `\nlast: ${log.last}` : "");
@@ -722,6 +776,7 @@ function drawTarget(w, h) {
 // The last offscreen frame as a PNG data URL (tests).
 state.frameLive = frameLive;
 state.applyRewrites = (ch) => applyRewrites(ch);
+state.finishSplices = (now) => finishSplices(now);
 state.rwOpts = rwOpts;
 state.newRewriter = () => newRewriter();
 state.scatter = (rnd) => scatterPositions(state.graph, rnd);

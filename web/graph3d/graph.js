@@ -123,7 +123,7 @@ export function buildGraph(sim) {
     for (let k = L; k < cap; k++) { beadXYZ.push(tip[0], tip[1], tip[2] + 0.02 * (k - L + 1)); beadChain.push(ci); beadIdx.push(k); }
     // `row`: the run's first cell's entity, whose layer the run is on (the
     // editor's rule: a run counts for its first cell's layer).
-    chains.push({ run: i, sid: seg.sid, row: sim.rowAt(...seg.cells[0]), L, L0: L, cap, beadStart: start, src, dst, ring, direct: false, rewritable });
+    chains.push({ run: i, sid: seg.sid, row: sim.rowAt(...seg.cells[0]), L, n: L, L0: L, cap, beadStart: start, src, dst, ring, direct: false, rewritable });
   });
 
   // --- direct hand-offs: a chain of no beads ----------------------------------------
@@ -146,7 +146,7 @@ export function buildGraph(sim) {
       break;
     }
     if (pa === NONE) continue;
-    chains.push({ run: -1, sid: 0, L: 0, L0: 0, cap: 0, beadStart: beadXYZ.length / 3, src: pa, dst: pb, ring: false, direct: true, rewritable: false });
+    chains.push({ run: -1, sid: 0, L: 0, n: 0, L0: 0, cap: 0, beadStart: beadXYZ.length / 3, src: pa, dst: pb, ring: false, direct: true, rewritable: false });
     ports[pa].rest = ports[pb].rest = DIRECT_REST;
   }
 
@@ -213,9 +213,10 @@ export function relink(graph) {
 // One chain's links, written over its own bead slots, its ports' links and
 // its own block of spring slots, and nothing else -- so a resize costs the
 // chain's reservation, not the board. A spring slot is (a, b, chain, live):
-// slot 0 the source port's spring, slot k (1..L-1) bead k-1 to bead k, slot
-// L the destination port's (or a ring's closing spring); dead slots have
-// live 0 and draw nothing.
+// slot 0 the source port's spring, slot k (1..n-1) bead k-1 to bead k, slot
+// n the destination port's (or a ring's closing spring); dead slots have
+// live 0 and draw nothing. It links the chain's `n` live beads, which is its
+// length `L` except while a shrink is being spliced out (beginFuse()).
 function linkChain(graph, ci) {
   const { chains, ports, beadPrev, beadNext, beadLive, springSlot: sp } = graph;
   const c = chains[ci], o = c.springStart * 4;
@@ -229,7 +230,7 @@ function linkChain(graph, ci) {
     put(0, portRef(c.src), portRef(c.dst));
     return;
   }
-  const s = c.beadStart, L = c.L;
+  const s = c.beadStart, L = c.n;
   for (let k = 0; k < c.cap; k++) {
     if (k >= L) { beadLive[s + k] = 0; beadPrev[s + k] = NONE; beadNext[s + k] = NONE; continue; }
     beadLive[s + k] = 1;
@@ -259,11 +260,39 @@ export function setLength(graph, ci, L) {
   const c = graph.chains[ci];
   if (!c.rewritable || L < 1 || L > c.cap) return null;
   const born = [];
-  for (let k = c.L; k < L; k++) born.push(c.beadStart + k);
-  c.L = L;
+  for (let k = c.n; k < L; k++) born.push(c.beadStart + k);
+  c.L = L; c.n = L;
   linkChain(graph, ci);
   graph.revision++;
   return born;
+}
+
+// --- a shrink, spliced out over time (see web/graph3d.md, "Splices") ------------------
+// The run is one tile shorter at once (the tick's length, `L`, which the
+// tokens are drawn by), but its last bead stays live (`n` = L + 1) while the
+// physics shrinks the link before it to nothing; endFuse() then retires it.
+// cancelFuse() takes the shrink back before it ends (a grow arriving).
+export function beginFuse(graph, ci) {
+  const c = graph.chains[ci];
+  if (!c.rewritable || c.n !== c.L || c.L < 2) return false;
+  c.L--;
+  graph.revision++;
+  return true;
+}
+export function cancelFuse(graph, ci) {
+  const c = graph.chains[ci];
+  if (c.n !== c.L + 1) return false;
+  c.L++;
+  graph.revision++;
+  return true;
+}
+export function endFuse(graph, ci) {
+  const c = graph.chains[ci];
+  if (c.n !== c.L + 1) return false;
+  c.n = c.L;
+  linkChain(graph, ci);
+  graph.revision++;
+  return true;
 }
 
 // Random initial conditions for a graph: gates anywhere in a cube sized to
@@ -281,18 +310,19 @@ export function scatterPositions(graph, rnd = Math.random) {
   };
   const beadXYZ = new Float32Array(graph.nBeads * 3);
   for (const c of graph.chains) {
-    if (c.direct || c.L === 0) continue;
+    const n = c.n;   // live beads: L, or one more while a shrink is spliced out
+    if (c.direct || n === 0) continue;
     const a = c.src !== NONE ? anchor(c.src) : [r(), r(), r()];
-    const b = c.dst !== NONE ? anchor(c.dst) : [a[0] + (rnd() - 0.5) * c.L, a[1] + (rnd() - 0.5) * c.L, a[2] + (rnd() - 0.5) * c.L];
-    for (let k = 0; k < c.L; k++) {
-      const t = (k + 1) / (c.L + 1), i = (c.beadStart + k) * 3;
+    const b = c.dst !== NONE ? anchor(c.dst) : [a[0] + (rnd() - 0.5) * n, a[1] + (rnd() - 0.5) * n, a[2] + (rnd() - 0.5) * n];
+    for (let k = 0; k < n; k++) {
+      const t = (k + 1) / (n + 1), i = (c.beadStart + k) * 3;
       for (let d = 0; d < 3; d++) beadXYZ[i + d] = a[d] + (b[d] - a[d]) * t + (rnd() - 0.5) * 0.5;
     }
     // Reserved slots: just past the last live bead, a hair apart.
-    const last = (c.beadStart + c.L - 1) * 3;
-    for (let k = c.L; k < c.cap; k++) {
+    const last = (c.beadStart + n - 1) * 3;
+    for (let k = n; k < c.cap; k++) {
       const i = (c.beadStart + k) * 3;
-      beadXYZ[i] = beadXYZ[last]; beadXYZ[i + 1] = beadXYZ[last + 1]; beadXYZ[i + 2] = beadXYZ[last + 2] + 0.02 * (k - c.L + 1);
+      beadXYZ[i] = beadXYZ[last]; beadXYZ[i + 1] = beadXYZ[last + 1]; beadXYZ[i + 2] = beadXYZ[last + 2] + 0.02 * (k - n + 1);
     }
   }
   return { beadXYZ, gateXYZ };

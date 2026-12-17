@@ -30,10 +30,15 @@ export const DEFAULTS = {
   // dividing its sum by its own count, which is more stable but leaks
   // momentum wherever the two sides' counts differ (dense tangles).
   relax: 0.4,
-  // Seconds a resized chain's rest lengths take to ease back to one tile
-  // (main.js): a resize first scales them so the chain's total rest length
-  // is what it was, then relaxes -- no sudden tug on a shrink. 0 off.
-  restEase: 2,
+  // Splice time: seconds a rewrite takes to grow or shrink a noodle by a
+  // tile. A splice gives the links it makes rest lengths that keep the
+  // stretch they carry now, then eases them to their own (see SPLICE). 0:
+  // at once, which snaps.
+  restEase: 0.4,
+  // Mass and charge (see "Mass and charge" below): a gate's mass, moment of
+  // inertia and spacing charge scale with its size to this power. 0 is the
+  // old behaviour: mass by footprint, every charge 1.
+  sizeExp: 0,
   // Spacing: a soft repulsion between gates within `repelRange` tiles (times
   // the gate scale), strongest at contact and nothing at the cutoff -- the
   // grid variant of Fruchterman and Reingold's layout. It gives the tangle
@@ -70,7 +75,7 @@ struct Params {
   collide: u32, maxSpeed: f32, gateScale: f32, restScale: f32,
   relax: f32, cellSize: f32, nSpawn: u32, pad2: u32,
   repel: f32, repelCell: f32, gHashMask: u32, gSlots: u32,
-  now: f32, easeTau: f32, pad3: u32, pad4: u32,
+  now: f32, easeTau: f32, sizeExp: f32, pad4: u32,
   aoCell: f32, aoMask: u32, aoSlots: u32, pad5: u32,
 };
 @group(0) @binding(0) var<uniform> P: Params;
@@ -117,6 +122,19 @@ const PREDICT = COMMON + /* wgsl */ `
 @group(0) @binding(7) var<storage, read> stat: array<vec4f>;
 @group(0) @binding(8) var<storage, read> info: array<vec4i>;     // chain < 0: a retired slot
 
+// Mass and charge. A gate's size is its activity factor (stat .z, 1 with
+// activity sizes off) times the square root of its footprint's cells: the
+// side of its box. Its mass is 4 per cell times factor^sizeExp, its moment of
+// inertia likewise, and its spacing charge size^sizeExp. At the exponent's
+// default of 0 that is exactly the old physics: mass by footprint, every
+// charge 1. The mass stays per cell at any exponent, so a footprint law
+// never changes; only the charge sees the footprint through the exponent.
+fn massK(g: u32) -> f32 { return pow(max(stat[g * 2u].z, 1e-3), P.sizeExp); }
+fn chargeOf(g: u32) -> f32 {
+  let h = stat[g * 2u];
+  return pow(max(h.z, 1e-3) * sqrt(max(4.0 * h.x * h.y, 1.0)), P.sizeExp);
+}
+
 @compute @workgroup_size(${WG}) fn beads(@builtin(global_invocation_id) id: vec3u) {
   let i = id.x;
   if (i >= P.nBeads) { return; }
@@ -137,11 +155,12 @@ const PREDICT = COMMON + /* wgsl */ `
   let p = gs[g * 2u]; let q = gs[g * 2u + 1u];
   gprev[g * 2u] = p; gprev[g * 2u + 1u] = q;
   if (p.w == 0.0) { return; }
-  let invI = stat[g * 2u].w;
+  let mk = massK(g);
+  let invI = stat[g * 2u].w / mk;
   var v = gvel[g * 2u]; var w = gvel[g * 2u + 1u];
   let n = bitcast<u32>(v.w) + 1u;
   let s = P.seed ^ 0x9e3779b9u;
-  var lin = v.xyz * P.decay + gauss3(g * 2246822519u + s, n) * (P.kick * sqrt(p.w)) - p.xyz * (P.centre * P.dt);
+  var lin = v.xyz * P.decay + gauss3(g * 2246822519u + s, n) * (P.kick * sqrt(p.w / mk)) - p.xyz * (P.centre * P.dt);
   lin = clampSpeed(lin);
   let ang = w.xyz * P.decay + gauss3(g * 3266489917u + s, n) * (P.kick * sqrt(invI));
   gvel[g * 2u] = vec4f(lin, bitcast<f32>(n));
@@ -190,20 +209,35 @@ const SOLVE = COMMON + /* wgsl */ `
 @group(0) @binding(5) var<storage, read_write> gOut: array<vec4f>;
 @group(0) @binding(6) var<storage, read> stat: array<vec4f>;
 @group(0) @binding(7) var<storage, read_write> grid: array<atomic<u32>>;
-@group(0) @binding(8) var<storage, read> rest: array<vec4f>;      // rest to prev, to next; easing factor at t0, t0
+@group(0) @binding(8) var<storage, read> rest: array<vec4f>;      // per bead: the link to prev, then to next (RAMP)
 
-// Rest easing: a resized chain's rests start at factor m0 (so its total rest
-// is what it was) and relax to 1 as exp(-(now - t0) / tau). Evaluated here,
-// so easing a chain costs one write when it is resized and nothing after.
-fn easeMul(r: vec4f) -> f32 {
-  if (r.z == 1.0 || P.easeTau <= 0.0) { return 1.0; }
-  return 1.0 + (r.z - 1.0) * exp(-max(0.0, P.now - r.w) / P.easeTau);
+// Mass and charge. A gate's size is its activity factor (stat .z, 1 with
+// activity sizes off) times the square root of its footprint's cells: the
+// side of its box. Its mass is 4 per cell times factor^sizeExp, its moment of
+// inertia likewise, and its spacing charge size^sizeExp. At the exponent's
+// default of 0 that is exactly the old physics: mass by footprint, every
+// charge 1. The mass stays per cell at any exponent, so a footprint law
+// never changes; only the charge sees the footprint through the exponent.
+fn massK(g: u32) -> f32 { return pow(max(stat[g * 2u].z, 1e-3), P.sizeExp); }
+fn chargeOf(g: u32) -> f32 {
+  let h = stat[g * 2u];
+  return pow(max(h.z, 1e-3) * sqrt(max(4.0 * h.x * h.y, 1.0)), P.sizeExp);
+}
+
+// Every link's rest length, ramped (Physics.setRamp(), SPLICE): a vec4 per
+// link end -- (target, from, t0, t1) -- easing from "from" at t0 to the
+// target at t1. Both ends of a link hold the same one. A port's link is
+// its bead's: a splice changes those too. Unscaled; restScale here.
+fn restOf(i: u32, side: u32) -> f32 {
+  let r = rest[i * 2u + side];
+  if (P.now >= r.w) { return r.x * P.restScale; }
+  return mix(r.y, r.x, smoothstep(r.z, r.w, P.now)) * P.restScale;
 }
 
 // A gate's inverse mass at a point r from its centre, along direction n.
 fn gateW(g: u32, r: vec3f, n: vec3f) -> f32 {
   let c = cross(r, n);
-  return gIn[g * 2u].w + dot(c, c) * stat[g * 2u].w;
+  return (gIn[g * 2u].w + dot(c, c) * stat[g * 2u].w) / massK(g);
 }
 struct Anchor { a: vec3f, n: vec3f, rest: f32, g: u32, gp: vec3f };
 fn anchorOf(p: u32) -> Anchor {
@@ -233,10 +267,10 @@ fn sphereAt(s: u32) -> vec4f {   // centre, gate (bitcast)
     if (r == ${NONE}) { continue; }
     var q: vec3f; var wo: f32; var rl: f32;
     if (r >= 0) {
-      let o = posIn[u32(r)]; q = o.xyz; wo = o.w; rl = rest[i][side] * P.restScale * easeMul(rest[i]);
+      let o = posIn[u32(r)]; q = o.xyz; wo = o.w; rl = restOf(i, side);
     } else {
       let an = anchorOf(u32(-2 - r));
-      q = an.a; rl = an.rest;
+      q = an.a; rl = restOf(i, side);
       let d0 = x - q; let l0 = length(d0);
       wo = gateW(an.g, q - an.gp, select(an.n, d0 / l0, l0 > 1e-6));
       // Alignment: toward the point out along the port's normal.
@@ -261,11 +295,20 @@ fn sphereAt(s: u32) -> vec4f {   // centre, gate (bitcast)
   // This bead takes its share of three such constraints: its own, and the
   // ones centred on its prev and next. The first version applied only the
   // own term, a net force from nothing that made every curved chain crawl.
+  //
+  // The point a bead is pulled to is on the line between its neighbours at
+  // the share its rests give, not the midpoint: C = x_j - (al x_prev + be
+  // x_next), al = r_next / (r_prev + r_next), be = 1 - al, gradient 1, -al,
+  // -be. With equal rests that is the midpoint, as it always was; while a
+  // splice ramps one link (a half-tile link beside a whole one), the
+  // midpoint would push the bead ALONG a straight chain.
   if (P.bend > 0.0) {
     if (inf.x >= 0 && inf.y >= 0) {
       let a = posIn[u32(inf.x)]; let b = posIn[u32(inf.y)];
-      let c = x - (a.xyz + b.xyz) * 0.5;
-      let sc = 1.0 / (w + 0.25 * (a.w + b.w));
+      let rp = restOf(i, 0u); let rn = restOf(i, 1u);
+      let al = rn / max(rp + rn, 1e-6); let be = 1.0 - al;
+      let c = x - (a.xyz * al + b.xyz * be);
+      let sc = 1.0 / (w + al * al * a.w + be * be * b.w);
       acc += -w * sc * c * P.bend; n += 1.0;
     }
     for (var side = 0u; side < 2u; side++) {
@@ -277,9 +320,15 @@ fn sphereAt(s: u32) -> vec4f {   // centre, gate (bitcast)
       let k = select(ji.x, ji.y, side == 1u);
       if (k < 0) { continue; }
       let bj = posIn[u32(j)]; let bk = posIn[u32(k)];
-      let c = bj.xyz - (bk.xyz + x) * 0.5;
-      let sc = 1.0 / (bj.w + 0.25 * (bk.w + w));
-      acc += 0.5 * w * sc * c * P.bend; n += 1.0;
+      let rpj = restOf(u32(j), 0u); let rnj = restOf(u32(j), 1u);
+      let alj = rnj / max(rpj + rnj, 1e-6); let bej = 1.0 - alj;
+      // Side 0: j is our prev, so we are its next (weight bej); side 1 the
+      // other way round.
+      var xp = x; var wp = w; var xn = bk.xyz; var wn = bk.w; var coef = alj;
+      if (side == 0u) { xp = bk.xyz; wp = bk.w; xn = x; wn = w; coef = bej; }
+      let c = bj.xyz - (xp * alj + xn * bej);
+      let sc = 1.0 / (bj.w + alj * alj * wp + bej * bej * wn);
+      acc += coef * w * sc * c * P.bend; n += 1.0;
     }
   }
   if (P.collide != 0u) {
@@ -314,10 +363,12 @@ fn sphereAt(s: u32) -> vec4f {   // centre, gate (bitcast)
   let g = id.x;
   if (g >= P.nGates) { return; }
   let p4 = gIn[g * 2u]; let q = gIn[g * 2u + 1u];
-  let invM = p4.w; let p = p4.xyz;
-  if (invM == 0.0) { gOut[g * 2u] = p4; gOut[g * 2u + 1u] = q; return; }
+  let p = p4.xyz;
+  if (p4.w == 0.0) { gOut[g * 2u] = p4; gOut[g * 2u + 1u] = q; return; }
+  let mk = massK(g);
+  let invM = p4.w / mk;
   let h1 = stat[g * 2u + 1u];
-  let invI = stat[g * 2u].w;
+  let invI = stat[g * 2u].w / mk;
   let pStart = bitcast<u32>(h1.x); let pCount = bitcast<u32>(h1.y);
   let sStart = bitcast<u32>(h1.z); let sCount = bitcast<u32>(h1.w);
   var dp = vec3f(0.0); var dth = vec3f(0.0); var n = 0.0;
@@ -329,10 +380,14 @@ fn sphereAt(s: u32) -> vec4f {   // centre, gate (bitcast)
     if (link == ${NONE}) { continue; }
     let me = anchorOf(pi);
     var b: vec3f; var wb: f32;
+    // A bead's link: its rest is the bead's (restOf(): an output port is
+    // its bead's prev, an input its next), so both sides agree mid-splice.
+    var rl = me.rest;
     if (link >= 0) {
+      rl = restOf(u32(link), select(1u, 0u, stat[P.portBase + pi * 3u + 2u].y > 0.5));
       let o = posIn[u32(link)]; b = o.xyz; wb = o.w;
       // Alignment, from this side: the point out along the normal, to the bead.
-      let t = me.a + me.n * me.rest;
+      let t = me.a + me.n * rl;
       let dt = t - b; let lt = length(dt);
       if (lt > 1e-6 && P.align > 0.0) {
         let nn = dt / lt; let r = t - p;
@@ -350,7 +405,7 @@ fn sphereAt(s: u32) -> vec4f {   // centre, gate (bitcast)
     if (len > 1e-6) {
       let nn = d / len; let r = me.a - p;
       let wa = gateW(g, r, nn);
-      let lam = -(len - me.rest) / (wa + wb);
+      let lam = -(len - rl) / (wa + wb);
       dp += lam * nn * invM; dth += cross(r, lam * nn) * invI; n += 1.0;
     }
   }
@@ -388,7 +443,7 @@ fn sphereAt(s: u32) -> vec4f {   // centre, gate (bitcast)
     }
   }
   let k = select(1.0 / max(n, 1.0), P.relax, P.relax > 0.0);
-  gOut[g * 2u] = vec4f(p + dp * k, invM);
+  gOut[g * 2u] = vec4f(p + dp * k, p4.w);
   gOut[g * 2u + 1u] = normalize(q + 0.5 * qmul(vec4f(dth * k, 0.0), q));
 }
 `;
@@ -425,11 +480,19 @@ const VELOCITY = COMMON + /* wgsl */ `
 // pass, in a pass of its own: each gate reads only positions (gs) and
 // writes only its own velocity, so there is no race. Every pair sees the
 // same force from both ends, divided by each gate's own mass: momentum is
-// conserved, as the solver's corrections now are.
+// conserved, as the solver's corrections now are. The force is the product
+// of the two gates' charges (chargeOf(): 1 at the default size exponent),
+// still the same from both ends.
 const SPACING = COMMON + /* wgsl */ `
 @group(0) @binding(1) var<storage, read> gs: array<vec4f>;
 @group(0) @binding(2) var<storage, read_write> gvel: array<vec4f>;
 @group(0) @binding(3) var<storage, read_write> ggrid: array<atomic<u32>>;
+@group(0) @binding(4) var<storage, read> stat: array<vec4f>;
+fn massK(g: u32) -> f32 { return pow(max(stat[g * 2u].z, 1e-3), P.sizeExp); }
+fn chargeOf(g: u32) -> f32 {
+  let h = stat[g * 2u];
+  return pow(max(h.z, 1e-3) * sqrt(max(4.0 * h.x * h.y, 1.0)), P.sizeExp);
+}
 fn gcell(x: vec3f) -> vec3i { return vec3i(floor(x / P.repelCell)); }
 fn gbucket(c: vec3i) -> u32 {
   return ((u32(c.x) * 73856093u) ^ (u32(c.y) * 19349663u) ^ (u32(c.z) * 83492791u)) & P.gHashMask;
@@ -469,48 +532,97 @@ fn gbucket(c: vec3i) -> u32 {
       let d = x - gs[o * 2u].xyz; let len = length(d);
       if (len >= R || len < 1e-6) { continue; }
       let s = 1.0 - len / R;
-      f += (d / len) * (s * s);
+      f += (d / len) * (s * s * chargeOf(o));
     }
   }}}
   // A force, so the velocity change is f / M: heavy gates move less.
   let v = gvel[g * 2u];
-  gvel[g * 2u] = vec4f(v.xyz + f * (P.repel * P.dt * p4.w), v.w);
+  gvel[g * 2u] = vec4f(v.xyz + f * (P.repel * P.dt * chargeOf(g) * p4.w / massK(g)), v.w);
 }
 `;
 
-// --- spawn: place beads a rewrite brought to life ------------------------------------
-// One record per born bead: (bead, from, to, j | n << 16) -- the chain's old
-// last bead (a bead or a port), what it now leads to (the destination port),
-// and this bead's place among the n born, so they spread evenly along the
-// gap rather than all landing on one point. Positions live on the GPU, so
-// they are placed here; nothing is read back.
-const SPAWN = COMMON + /* wgsl */ `
+// --- splice: grow or shrink a noodle without a jolt --------------------------------
+// One record per change (Physics.relinked()), placed and linked here
+// because positions live on the GPU. Two kinds:
+//
+//   born   (bead, from, to, j | n << 16): bead j of n splitting the link
+//          from `from` (the chain's old last bead) to `to` (its destination
+//          port). They are spread evenly along it, moving as `from` moves.
+//   merge  (z, y, to, -1): the shrink's end. Bead z, the chain's last, is
+//          retired (by the host's links); y, before it, takes its link to
+//          the port.
+//
+// A distance constraint's pull is its stretch (length - rest), so each link
+// a splice makes gets a rest that keeps the stretch the link it replaces
+// carries NOW -- the pull on every bead and gate is what it was -- and then
+// eases to its own rest over the splice time (RAMP: restOf() in SOLVE). The
+// old way set the new rests at once: a shrink's last bead was yanked a tile
+// to its port at the solver's speed limit, a grow's new beads were pushed
+// apart from a half-tile gap. A link's rest is never below 0.05 tiles: a
+// zero-length link has no direction, and the solver skips it.
+const SPLICE = COMMON + /* wgsl */ `
 @group(0) @binding(1) var<storage, read_write> pos0: array<vec4f>;
 @group(0) @binding(2) var<storage, read_write> pos1: array<vec4f>;
 @group(0) @binding(3) var<storage, read_write> prev: array<vec4f>;
 @group(0) @binding(4) var<storage, read_write> vel: array<vec4f>;
 @group(0) @binding(5) var<storage, read> gs: array<vec4f>;
 @group(0) @binding(6) var<storage, read> stat: array<vec4f>;
-@group(0) @binding(7) var<storage, read> born: array<vec4i>;
+@group(0) @binding(7) var<storage, read> rec: array<vec4i>;
+@group(0) @binding(8) var<storage, read_write> rest: array<vec4f>;
 fn endPos(r: i32) -> vec3f {
   if (r >= 0) { return pos0[u32(r)].xyz; }
   let e = stat[P.portBase + u32(-2 - r) * 3u];
   let g = bitcast<u32>(e.w);
   return gs[g * 2u].xyz + qrot(gs[g * 2u + 1u], e.xyz * (P.gateScale * stat[g * 2u].z));
 }
+// A link end's rest now, unscaled (restOf() in SOLVE, without restScale).
+fn restNow(e: vec4f) -> f32 {
+  if (P.now >= e.w) { return e.x; }
+  return mix(e.y, e.x, smoothstep(e.z, e.w, P.now));
+}
+fn ramp(goal: f32, start: f32) -> vec4f { return vec4f(goal, start, P.now, P.now + max(P.easeTau, 0.0)); }
 @compute @workgroup_size(${WG}) fn main(@builtin(global_invocation_id) id: vec3u) {
   if (id.x >= P.nSpawn) { return; }
-  let r = born[id.x];
-  let a = endPos(r.y);
-  let b = select(a + vec3f(0.0, 0.0, 0.5), endPos(r.z), r.z != ${NONE});
+  let r = rec[id.x];
+  let rs = max(P.restScale, 1e-6);
+  if (r.w < 0) {
+    let z = u32(r.x); let y = u32(r.y);
+    let pz = pos0[z].xyz; let py = pos0[y].xyz;
+    let pb = select(pz, endPos(r.z), r.z != ${NONE});
+    let ez = rest[z * 2u + 1u];
+    // The stretch z's link to the port carries, now kept by y's.
+    let e = length(pb - pz) - restNow(ez) * rs;
+    rest[y * 2u + 1u] = ramp(ez.x, max(length(pb - py) - e, 0.05 * rs) / rs);
+    let vy = vel[y]; let vz = vel[z];
+    vel[y] = vec4f((vy.xyz + vz.xyz) * 0.5, vy.w);
+    return;
+  }
+  let i = u32(r.x); let a = u32(max(r.y, 0));
+  let pa = endPos(r.y);
+  let pb = select(pa + vec3f(0.0, 0.0, 0.5), endPos(r.z), r.z != ${NONE});
   let j = f32(r.w & 0xffff); let n = f32(r.w >> 16u);
+  // The link being split: its rest now and the stretch it carries. Read
+  // here, rewritten by link() after: every born bead of it reads it first.
+  let old = rest[a * 2u + 1u];
+  let x = length(pb - pa);
+  let e = x - restNow(old) * rs;
+  let f = max(x / (n + 1.0) - e, 0.05 * rs) / rs;
   let t = (j + 1.0) / (n + 1.0);
   // A hair of sideways jitter so no two land exactly in line.
-  let jit = (gauss3(u32(r.x) * 2654435761u, P.seed) * 0.02);
-  let p = vec4f(mix(a, b, t) + jit, 1.0);
-  let i = u32(r.x);
+  let jit = (gauss3(i * 2654435761u, P.seed) * 0.02);
+  let p = vec4f(mix(pa, pb, t) + jit, 1.0);
   pos0[i] = p; pos1[i] = p; prev[i] = p;
-  vel[i] = vec4f(0.0, 0.0, 0.0, vel[i].w);
+  // Moving with the bead it grew from, not from rest.
+  vel[i] = vec4f(vel[a].xyz, vel[i].w);
+  rest[i * 2u] = ramp(1.0, f);
+  rest[i * 2u + 1u] = ramp(select(1.0, old.x, j == n - 1.0), f);
+}
+// The old last bead's link to the first born: the same ramp, from its side.
+@compute @workgroup_size(${WG}) fn link(@builtin(global_invocation_id) id: vec3u) {
+  if (id.x >= P.nSpawn) { return; }
+  let r = rec[id.x];
+  if (r.w < 0 || (r.w & 0xffff) != 0 || r.y < 0) { return; }
+  rest[u32(r.y) * 2u + 1u] = rest[u32(r.x) * 2u];
 }
 `;
 
@@ -635,7 +747,7 @@ export class Physics {
       pos0: buf(nB * 16), pos1: buf(nB * 16), prev: buf(nB * 16), vel: buf(nB * 16),
       info: buf(info.byteLength),
       born: buf(16 * 256),
-      rest: buf(nB * 16),
+      rest: buf(nB * 32),
       gs0: buf(nG * 32), gs1: buf(nG * 32), gprev: buf(nG * 32), gvel: buf(nG * 32),
       stat: buf(stat.byteLength),
       grid: buf((H + H * SLOTS) * 4),
@@ -644,11 +756,17 @@ export class Physics {
       ao: buf((nB + nG) * 4),
     };
     device.queue.writeBuffer(B.info, 0, info);
-    // Per bead: its two rests, then its chain's easing (factor at t0, t0).
-    this.restData = new Float32Array(Math.max(1, nB) * 4);
-    for (let i = 0; i < nB; i++) { this.restData[i * 4] = graph.beadRest[i * 2]; this.restData[i * 4 + 1] = graph.beadRest[i * 2 + 1]; this.restData[i * 4 + 2] = 1; }
-    this.ease = new Map();   // chain -> { m0, t0 }, for easeMul() on the CPU
+    // Per bead, per link end (prev, then next): (target, from, t0, t1), the
+    // shader's RAMP. Every link starts at its own rest: a bead's to a bead
+    // from the graph (one tile, or a tunnel's), a port's the port's. This
+    // copy is the host's view of it; a ramp the GPU started (a splice) has
+    // a "from" only the GPU knows, kept here as NaN (restAt()).
+    this.restData = new Float32Array(Math.max(1, nB) * 8);
     this.time = 0;           // seconds of step(), the shader's now
+    for (let i = 0; i < nB; i++) for (let side = 0; side < 2; side++) {
+      const o = (i * 2 + side) * 4, t = this.baseRest(i, side);
+      this.restData[o] = t; this.restData[o + 1] = t;
+    }
     if (nB) device.queue.writeBuffer(B.rest, 0, this.restData);
     device.queue.writeBuffer(B.stat, 0, stat);
 
@@ -666,10 +784,10 @@ export class Physics {
       return { layout, pipes, group: (bufs) => device.createBindGroup({ layout, entries: [B.params, ...bufs].map((b, i) => ({ binding: i, resource: { buffer: b } })) }) };
     };
     const pr = mk(PREDICT, ["w", "w", "w", "w", "w", "w", "r", "r"], ["beads", "gates"]);
-    const spc = mk(SPACING, ["r", "w", "w"], ["clear", "insert", "push"]);
+    const spc = mk(SPACING, ["r", "w", "w", "r"], ["clear", "insert", "push"]);
     const ha = mk(HASH, ["r", "r", "r", "w", "r"], ["clear", "insert"]);
-    const sp = mk(SPAWN, ["w", "w", "w", "w", "r", "r", "r"], ["main"]);
-    this.mkSpawn = () => [sp.pipes, sp.group([B.pos0, B.pos1, B.prev, B.vel, B.gs0, B.stat, B.born])];
+    const sp = mk(SPLICE, ["w", "w", "w", "w", "r", "r", "r", "w"], ["main", "link"]);
+    this.mkSpawn = () => [sp.pipes, sp.group([B.pos0, B.pos1, B.prev, B.vel, B.gs0, B.stat, B.born, B.rest])];
     const so = mk(SOLVE, ["r", "w", "r", "r", "w", "r", "w", "r"], ["beads", "gates"]);
     const ve = mk(VELOCITY, ["r", "r", "w", "r", "r", "w"], ["beads", "gates"]);
     this.k = {
@@ -685,7 +803,7 @@ export class Physics {
     const aoK = mk(AO, ["r", "r", "r", "r", "w", "w"], ["clear", "insert", "gather"]);
     this.k.ao = [aoK.pipes, aoK.group([B.pos0, B.gs0, B.stat, B.info, B.agrid, B.ao])];
     this.aoRadius = 2;   // tiles (main.js sets it)
-    this.mkSpacing = () => [spc.pipes, spc.group([B.gs0, B.gvel, B.ggrid])];
+    this.mkSpacing = () => [spc.pipes, spc.group([B.gs0, B.gvel, B.ggrid, B.stat])];
     this.k.spacing = this.mkSpacing();
     this.gSlots = G_SLOTS;
     this.paramsData = new ArrayBuffer(144);
@@ -770,24 +888,38 @@ export class Physics {
     this.device.queue.writeBuffer(this.b.stat, 0, this.statData, 0, this.nG * 8);
   }
 
-  // Rest easing (main.js): chain ci's rests start at factor m0 now and
-  // relax back to 1 on the GPU (easeMul() in the shader). One write, of the
-  // chain's own slots.
-  setEase(ci, m0) {
-    const c = this.graph.chains[ci];
-    if (!c || !c.cap) return;
-    if (m0 === 1) this.ease.delete(ci); else this.ease.set(ci, { m0, t0: this.time });
-    const d = this.restData, a = c.beadStart, n = c.cap;
-    for (let k = a; k < a + n; k++) { d[k * 4 + 2] = m0; d[k * 4 + 3] = this.time; }
-    this.device.queue.writeBuffer(this.b.rest, a * 16, d, a * 4, n * 4);
+  // A link end's own rest, unscaled: to a port, the port's; to a bead,
+  // the graph's (one tile, or a tunnel's measured length).
+  baseRest(i, side) {
+    const g = this.graph, j = side ? g.beadNext[i] : g.beadPrev[i];
+    if (j <= -2) return g.ports[-2 - j].rest;
+    return g.beadRest[i * 2 + side];
   }
-  // Chain ci's easing factor now: the shader's formula.
-  easeMul(ci) {
-    const e = this.ease.get(ci), tau = this.p.restEase;
-    if (!e || !(tau > 0)) return 1;
-    const m = 1 + (e.m0 - 1) * Math.exp(-Math.max(0, this.time - e.t0) / tau);
-    if (Math.abs(m - 1) < 1e-4) { this.ease.delete(ci); return 1; }
-    return m;
+  // Link end (i, side)'s rest now, unscaled: the shader's restOf() on the
+  // host's copy. A ramp the GPU started reads as its target.
+  restAt(i, side) {
+    const d = this.restData, o = (i * 2 + side) * 4;
+    if (!(this.time < d[o + 3]) || !Number.isFinite(d[o + 1])) return d[o];
+    const x = Math.min(1, Math.max(0, (this.time - d[o + 2]) / (d[o + 3] - d[o + 2])));
+    return d[o + 1] + (d[o] - d[o + 1]) * x * x * (3 - 2 * x);
+  }
+  // Whether link end (i, side) is still easing.
+  ramping(i, side) { return this.time < this.restData[(i * 2 + side) * 4 + 3]; }
+  // Ease the link from bead i to its next (and the same link from the other
+  // end) from its rest now to `target` over the splice time. Two 16-byte
+  // writes. For the host's own ramps: a shrink's link closing, or opening
+  // again when a grow cancels it.
+  setRamp(i, target) {
+    const d = this.restData, tau = Math.max(0, this.p.restEase || 0);
+    const rec = [target, this.restAt(i, 1), this.time, this.time + tau];
+    const j = this.graph.beadNext[i];
+    const ends = [[i, 1]];
+    if (j >= 0) ends.push([j, 0]);
+    for (const [b, side] of ends) {
+      const o = (b * 2 + side) * 4;
+      d.set(rec, o);
+      this.device.queue.writeBuffer(this.b.rest, o * 4, d, o, 4);
+    }
   }
 
   // Per bead: prev, next, chain (-1: a retired slot), index.
@@ -801,10 +933,11 @@ export class Physics {
     return info;
   }
 
-  // After a rewrite (graph.js setLength()): new links and live flags, and
-  // the born beads to place -- [{ bead, from, to, j, n }]. With `chains`,
-  // only those chains' bead slots and their two ports' links are written;
-  // without, everything.
+  // After a rewrite (graph.js setLength(), endFuse()): new links and live
+  // flags, and the splices to make on the GPU (SPLICE) -- born beads
+  // { bead, from, to, j, n } and shrinks' ends { merge: true, z, y, to }.
+  // With `chains`, only those chains' bead slots and their two ports' links
+  // are written; without, everything.
   relinked(born = [], chains = null) {
     const q = this.device.queue;
     if (!chains) {
@@ -824,6 +957,17 @@ export class Physics {
       }
     }
     if (!born.length) return;
+    // The host's copy of the ramps SPLICE starts (their "from" is the GPU's).
+    const d = this.restData, tau = Math.max(0, this.p.restEase || 0);
+    const set = (b, side, target) => d.set([target, NaN, this.time, this.time + tau], (b * 2 + side) * 4);
+    const old = new Map();
+    for (const r of born) if (!r.merge && r.from >= 0 && !old.has(r.from)) old.set(r.from, d[(r.from * 2 + 1) * 4]);
+    for (const r of born) {
+      if (r.merge) { set(r.y, 1, d[(r.z * 2 + 1) * 4]); continue; }
+      set(r.bead, 0, 1);
+      set(r.bead, 1, r.j === r.n - 1 ? (old.get(r.from) ?? 1) : 1);
+      if (r.j === 0 && r.from >= 0) set(r.from, 1, 1);
+    }
     this.pendingBorn = (this.pendingBorn || []).concat(born);
   }
 
@@ -887,16 +1031,22 @@ export class Physics {
         this.k.spawn = this.mkSpawn();
       }
       const rec = new Int32Array(born.length * 4);
-      born.forEach((r, i) => { rec[i * 4] = r.bead; rec[i * 4 + 1] = r.from; rec[i * 4 + 2] = r.to; rec[i * 4 + 3] = r.j | (r.n << 16); });
+      born.forEach((r, i) => {
+        if (r.merge) { rec[i * 4] = r.z; rec[i * 4 + 1] = r.y; rec[i * 4 + 2] = r.to; rec[i * 4 + 3] = -1; return; }
+        rec[i * 4] = r.bead; rec[i * 4 + 1] = r.from; rec[i * 4 + 2] = r.to; rec[i * 4 + 3] = r.j | (r.n << 16);
+      });
       this.device.queue.writeBuffer(this.b.born, 0, rec);
     }
     u[22] = born.length;
     this.time += seconds;
-    f[28] = this.time; f[29] = p.restEase > 0 ? p.restEase : 0;
+    f[28] = this.time; f[29] = p.restEase > 0 ? p.restEase : 0; f[30] = p.sizeExp || 0;
     f[32] = Math.max(0.25, this.aoRadius); u[33] = this.AH - 1; u[34] = AO_SLOTS;
     this.device.queue.writeBuffer(this.b.params, 0, this.paramsData);
     const K = Math.max(1, p.iterations | 0);
-    if (born.length) run(this.k.spawn, "main", born.length);
+    // Splices first, against the positions as they stand: placed and
+    // linked (main), then the old last beads' links rewritten (link) once
+    // every born bead has read them.
+    if (born.length) { run(this.k.spawn, "main", born.length); run(this.k.spawn, "link", born.length); }
     for (let s = 0; s < S; s++) {
       if (p.repel > 0) {
         run(this.k.spacing, "clear", this.GH); run(this.k.spacing, "insert", this.nG); run(this.k.spacing, "push", this.nG);

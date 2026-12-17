@@ -12,7 +12,7 @@ import { Board } from "../board.js";
 import { Sim } from "../sim.js";
 import { FastSim } from "../fastsim.js";
 import { installWebTypes } from "../webtypes.js";
-import { buildGraph, scatterPositions, fillTokens, setLength, relink, NONE, portRef, refPort, PORT_REST, DIRECT_REST } from "../graph3d/graph.js";
+import { buildGraph, scatterPositions, fillTokens, setLength, beginFuse, cancelFuse, endFuse, relink, NONE, portRef, refPort, PORT_REST, DIRECT_REST } from "../graph3d/graph.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const T = installWebTypes(JSON.parse(readFileSync(join(here, "..", "types.json"), "utf8")));
@@ -169,6 +169,33 @@ test("setLength: a grown chain's beads, springs and port links follow, and shrin
   assert.equal(snap(), before, "back exactly where it started");
   const fixed = g.chains.findIndex(c => !c.rewritable && !c.direct);
   if (fixed >= 0) assert.equal(setLength(g, fixed, g.chains[fixed].L + 1), null, "a dangling run or ring is not rewritten");
+});
+
+// A shrink spliced out: the tick's length drops at once (tokens are drawn
+// by it), the last bead stays linked until endFuse() retires it, and
+// cancelFuse() takes the tile back with nothing relinked.
+test("beginFuse / endFuse / cancelFuse: the length and the live beads", async () => {
+  const sim = await load(SAVES[0]);
+  const g = buildGraph(sim);
+  const snap = () => JSON.stringify({ s: g.springs, p: Array.from(g.beadPrev), n: Array.from(g.beadNext), l: Array.from(g.beadLive), links: g.ports.map(p => p.link) });
+  const ci = g.chains.findIndex(c => c.rewritable && c.L >= 3);
+  const c = g.chains[ci], L = c.L, z = c.beadStart + L - 1;
+  const before = snap();
+  assert.ok(beginFuse(g, ci));
+  assert.equal(c.L, L - 1); assert.equal(c.n, L);
+  assert.equal(snap(), before, "nothing relinked while the link closes");
+  assert.ok(!beginFuse(g, ci), "one at a time");
+  assert.ok(cancelFuse(g, ci));
+  assert.equal(c.L, L); assert.equal(snap(), before);
+  assert.ok(!cancelFuse(g, ci) && !endFuse(g, ci), "nothing to cancel or end");
+  assert.ok(beginFuse(g, ci));
+  assert.ok(endFuse(g, ci));
+  assert.equal(c.n, L - 1);
+  assert.equal(g.beadLive[z], 0, "the last bead is retired");
+  assert.equal(g.ports[c.dst].link, z - 1, "the port holds the bead before it");
+  assert.equal(g.beadNext[z - 1], portRef(c.dst));
+  setLength(g, ci, L);
+  assert.equal(snap(), before, "grown back, exactly where it started");
 });
 
 test("setLength touches its own chain alone: many resizes end where a full relink does", async () => {

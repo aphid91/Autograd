@@ -215,34 +215,88 @@ test("with Parks off the deadlock is reported but nothing grows", () => {
   assert.ok(rw.stats.artificial >= 2);
 });
 
-test("slack runs shrink after hysteresis, never below the peak or Parks' floor", async () => {
+// The tension rules, on readings handed in (the physics is not needed):
+// taut grows a tile, slack shrinks one, between holds.
+const slackAll = (N, x = -0.5) => new Float32Array(N).fill(x);
+test("tension: taut grows, slack shrinks, the window between holds", async () => {
   const sim = await load(SAVES[0]);
   const graph = buildGraph(sim);
-  let f = new FastSim(sim);
-  const rw = new Rewriter(graph, { windowTicks: 300, shrink: true, shrinkWindows: 3, parks: false });
-  const peakSeen = new Int32Array(sim.order.length);
-  let shrunk = 0;
-  for (let w = 0; w < 12; w++) {
-    for (let t = 0; t < 300; t++) {
-      f.step();
-      for (let i = 0; i < f.N; i++) peakSeen[i] = Math.max(peakSeen[i], f.tail[i] - f.head[i]);
-    }
-    const ch = [...rw.observe(f), ...rw.drain(f, Infinity)];
-    if (w < 2) assert.equal(ch.length, 0, "no shrink before the hysteresis");
-    if (!ch.length) continue;
-    f.writeTo(sim);
-    for (const c of ch) {
-      assert.equal(c.why, "slack");
-      const seg = sim.order[c.run];
-      assert.equal(c.L, seg.length - 1);
-      const cap = Math.floor(c.L * sim.UNIT / sim.spacing) + 1;
-      assert.ok(cap > rw.peak[c.run] || cap >= 1, "capacity stays above the window's peak");
-      assert.ok(resizeRun(sim, seg, c.L), "a proposed shrink is never refused");
-      shrunk++;
-    }
-    f = new FastSim(sim);
+  presizeRings(sim, (r) => graph.chains[graph.runChain[r]].cap);
+  const f = new FastSim(sim);
+  const rw = new Rewriter(graph, { tension: true, tensionLow: 0.05, tensionHigh: 0.3, capOf: (r) => graph.chains[graph.runChain[r]].cap });
+  // Three empty runs joining two gates, at least 3 long.
+  const runs = [];
+  for (let i = 0; i < f.N && runs.length < 3; i++) if (rw.joined(i) && f.head[i] === f.tail[i] && f.L[i] / f.sim.UNIT >= 3) runs.push(i);
+  assert.equal(runs.length, 3);
+  const t = new Float32Array(f.N).fill(0.15);   // everyone in the window
+  t[runs[0]] = 0.5; t[runs[1]] = -0.1; t[runs[2]] = 0.15;
+  rw.setTension(t, 1);
+  const ch = rw.drain(f, Infinity);
+  const L = (i) => f.L[i] / f.sim.UNIT;
+  assert.deepEqual(ch.map(c => [c.run, c.L, c.why]).sort((a, b) => a[0] - b[0]),
+    [[runs[0], L(runs[0]) + 1, "taut"], [runs[1], L(runs[1]) - 1, "slack"]].sort((a, b) => a[0] - b[0]));
+  assert.equal(rw.drain(f, Infinity).length, 0, "once per reading");
+  // Off: nothing, and the queue is emptied.
+  rw.setTension(t, 2); rw.o.tension = false;
+  assert.equal(rw.drain(f, Infinity).length, 0);
+  assert.equal(rw.queue.length, 0);
+});
+
+test("a run being spliced is left alone, and judged again only on a later reading", async () => {
+  const sim = await load(SAVES[0]);
+  const graph = buildGraph(sim);
+  const f = new FastSim(sim);
+  const rw = new Rewriter(graph, { tension: true });
+  let i = 0;
+  while (!(rw.joined(i) && f.head[i] === f.tail[i] && f.L[i] / f.sim.UNIT >= 3)) i++;
+  const t = new Float32Array(f.N).fill(0.15); t[i] = 0.9;
+  rw.busy(i);
+  rw.setTension(t, 10);
+  assert.equal(rw.drain(f, Infinity).length, 0, "busy");
+  rw.settled(i, 20);
+  rw.setTension(t, 15);
+  assert.equal(rw.drain(f, Infinity).length, 0, "a reading from before it settled");
+  rw.setTension(t, 25);
+  assert.deepEqual(rw.drain(f, Infinity).map(c => c.run), [i], "a reading from after");
+});
+
+// A run full of seeds (a common motif in memory) never shrinks, ticked or
+// not, whatever the tension says: there is no room for one tile fewer.
+test("a full run never shrinks, paused or ticking, even with spare 0", () => {
+  const sim = ring();
+  const f = new FastSim(sim);
+  for (const playing of [false, true]) {
+    const rw = new Rewriter(buildGraph(sim), { tension: true, spare: 0, maxFill: 1 });
+    rw.setTension(slackAll(f.N), 1);
+    assert.equal(rw.drain(f, Infinity, { playing }).length, 0);
+    assert.equal(rw.shrinkRefusal(f, 0, playing), "full");
   }
-  assert.ok(shrunk > 10, `vacuous: ${shrunk} shrinks`);
+  // ...while an empty one does (the fixture is not vacuous).
+  const empty = new FastSim(ring({ full: false }));
+  const rw = new Rewriter(buildGraph(ring({ full: false })), { tension: true });
+  rw.setTension(slackAll(empty.N), 1);
+  assert.equal(rw.drain(empty, Infinity).length, 2);
+});
+
+// Max fill: only while ticking. A 5-tile run holding 4 items at its tail
+// would hold 4 of 5 places at 4 tiles -- room enough (keep spare 1), but 80%.
+test("max fill refuses a shrink only while ticking, and 1 turns it off", () => {
+  const sim = ring({ full: false });
+  const seg = sim.order[0];
+  seg.head = 0; seg.tail = 4;
+  for (let k = 0; k < 4; k++) { seg.enter[k] = sim.tick - (3 - k); seg.payload[k] = k; }
+  seg.anchor = 5 * sim.UNIT;
+  assert.deepEqual(itemPositions(sim, seg), [3, 2, 1, 0].map(p => p * sim.UNIT));
+  const f = new FastSim(sim);
+  const shrinks = (playing, maxFill) => {
+    const rw = new Rewriter(buildGraph(sim), { tension: true, maxFill });
+    rw.setTension(slackAll(f.N), 1);
+    return rw.drain(f, Infinity, { playing }).map(c => c.run).sort();
+  };
+  assert.deepEqual(shrinks(true, 0.7), [1], "ticking: the 80% one is refused");
+  assert.deepEqual(shrinks(false, 0.7), [0, 1], "paused: max fill does not apply");
+  assert.deepEqual(shrinks(true, 1), [0, 1], "1 is off");
+  assert.deepEqual(shrinks(true, 0.85), [0, 1], "80% is under 85%");
 });
 
 // Found on a player's save (cpu5_3): Parks gave up when the smallest full
@@ -268,18 +322,20 @@ test("every full run of a deadlock is floored, not just the one grown", () => {
   const sim = ring();
   const graph = buildGraph(sim);
   let f = new FastSim(sim);
-  const rw = new Rewriter(graph, { windowTicks: 200, shrink: true, shrinkWindows: 1, cooldown: 0, slackFrac: 1 });
+  const rw = new Rewriter(graph, { windowTicks: 200, tension: true, maxFill: 1, spare: 0 });
   let ch = [];
-  for (let w = 0; w < 4 && !ch.length; w++) { for (let t = 0; t < 200; t++) f.step(); ch = [...rw.observe(f), ...rw.drain(f, Infinity)]; }
+  for (let w = 0; w < 4 && !ch.length; w++) { for (let t = 0; t < 200; t++) f.step(); ch = rw.observe(f); }
   assert.equal(ch.filter(c => c.why === "parks").length, 1);
   assert.ok(rw.floor[0] >= 5 && rw.floor[1] >= 5, `floors ${rw.floor[0]}, ${rw.floor[1]}`);
-  // Applied, and run on with shrinking eager: neither run goes below 5.
+  // Applied, and run on with every noodle reading slack: neither run goes
+  // below 5.
   f.writeTo(sim);
   for (const c of ch) resizeRun(sim, sim.order[c.run], c.L);
   f = new FastSim(sim);
   for (let w = 0; w < 12; w++) {
     for (let t = 0; t < 200; t++) f.step();
-    const more = [...rw.observe(f), ...rw.drain(f, Infinity)];
+    rw.setTension(slackAll(f.N), w + 1);
+    const more = [...rw.observe(f), ...rw.drain(f, Infinity, { playing: true })];
     if (!more.length) continue;
     f.writeTo(sim);
     for (const c of more) { assert.ok(c.L >= 5, `${c.why} took run ${c.run} to ${c.L}`); resizeRun(sim, sim.order[c.run], c.L); }
@@ -288,21 +344,18 @@ test("every full run of a deadlock is floored, not just the one grown", () => {
   assert.equal(findDeadlocks(f, f.tick - 200).length, 0, "and it stays running");
 });
 
-// A board's slack counts all start together, so shrinking each run the
-// window it qualified moved whole waves at once and the board jumped. They
-// queue instead, and leave in random order at whatever rate is asked.
-test("shrinks queue, and leave in random order, as many as asked", async () => {
+// A board's noodles all read slack together at load, so shrinking every one
+// at once moved the whole board in a wave. They queue instead, and leave
+// in random order at whatever rate is asked.
+test("tension rewrites queue, and leave in random order, as many as asked", async () => {
   const sim = await load(SAVES[0]);
   const graph = buildGraph(sim);
-  let f = new FastSim(sim);
-  const rw = new Rewriter(graph, { windowTicks: 300, shrink: true, shrinkWindows: 2, parks: false });
-  for (let w = 0; w < 6; w++) {
-    for (let t = 0; t < 300; t++) f.step();
-    assert.equal(rw.observe(f).filter(c => c.why === "slack").length, 0, "observe() never shrinks");
-  }
+  const f = new FastSim(sim);
+  const rw = new Rewriter(graph, { tension: true });
+  rw.setTension(slackAll(f.N), 1);
+  assert.equal(rw.drain(f, 5).length, 5, "as many as asked");
   const queued = rw.queue.length;
   assert.ok(queued > 30, `vacuous: ${queued} queued`);
-  assert.equal(rw.drain(f, 5).length, 5, "as many as asked");
   const runs = [];
   for (let k = 0; k < 400 && rw.queue.length; k++) {
     for (const c of rw.drain(f, 3)) {
@@ -316,26 +369,28 @@ test("shrinks queue, and leave in random order, as many as asked", async () => {
   let inversions = 0;
   for (let k = 1; k < runs.length; k++) if (runs[k] < runs[k - 1]) inversions++;
   assert.ok(inversions > runs.length / 4 && inversions < runs.length * 3 / 4, `random order: ${inversions} inversions in ${runs.length}`);
-  assert.equal(new Set(runs).size, runs.length, "each run shrinks once (its cooldown)");
+  assert.equal(new Set(runs).size, runs.length, "each run once per reading");
 });
 
-// Most runs on a computer hold nothing for a whole window, so they are slack
-// at any slackFrac and shrink until the spare rule stops them: `spare` is
-// what sets how short an idle run gets.
-test("keep spare: a shrink leaves that many places beyond the peak, and sets idle runs' length", async () => {
+// Keep spare: room for what a run holds now and `spare` more, ticking --
+// and so what sets how short an idle run gets.
+test("keep spare: a shrink leaves that many places beyond what the run holds, and sets idle runs' length", async () => {
   const total = async (spare) => {
     const sim = await load(SAVES[0]);
     const graph = buildGraph(sim);
     presizeRings(sim, (r) => graph.chains[graph.runChain[r]].cap);
     const f = new FastSim(sim);
-    const rw = new Rewriter(graph, { windowTicks: 200, shrink: true, shrinkWindows: 1, cooldown: 0, spare, parks: false });
+    const rw = new Rewriter(graph, { windowTicks: 200, tension: true, spare, maxFill: 1, parks: false });
     let n = 0;
     for (let t = 0; t < 30000; t++) {
       f.step();
+      rw.observe(f);
       if (t % 20) continue;
-      for (const c of [...rw.observe(f), ...rw.drain(f, 100)]) {
+      rw.setTension(slackAll(f.N), t + 1);
+      for (const c of rw.drain(f, 100, { playing: true })) {
         const room = Math.floor(c.L * f.sim.UNIT / f.d) + 1;
-        assert.ok(room >= rw.peak[c.run] + spare, `run ${c.run} to ${c.L}: room ${room}, peak ${rw.peak[c.run]}`);
+        const held = f.tail[c.run] - f.head[c.run];
+        assert.ok(room >= held + spare, `run ${c.run} to ${c.L}: room ${room}, held ${held}`);
         assert.ok(resizeFast(f, c.run, c.L));
         n++;
       }

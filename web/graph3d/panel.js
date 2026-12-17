@@ -97,7 +97,8 @@ export class Panel {
           input.value = String(clamped);
         }, true);
       }
-      this.refreshers.push(() => { proxy.v = m.from(obj[key]); b.refresh(); });
+      b.sync = () => { proxy.v = m.from(obj[key]); b.refresh(); };
+      this.refreshers.push(b.sync);
       return help(b, opts.help);
     };
     this.refreshers = [];
@@ -210,8 +211,10 @@ export class Panel {
       help: "A soft push between gates, strongest when they touch, gone at the range. Gives the tangle volume as runs shrink and pull it together." });
     slider(ph, P, "repelRange", "spacing range", lin, { min: 1, max: 32, step: 0.5, on: onP,
       help: "How far the spacing push reaches, in tiles (times gate scale). Long ranges cost more: the readout shows the busiest cell of the search." });
-    slider(ph, P, "restEase", "rest easing (s)", lin, { max: 10, step: 0.1, fmt: (v) => (v > 0 ? v.toFixed(1) : "off"), on: onP,
-      help: "A resized noodle keeps its old length at first and eases to the new one over this long, so a shrink never snaps tight." });
+    slider(ph, P, "sizeExp", "size exponent", lin, { max: 4, step: 0.1, fmt: (v) => v.toFixed(1), on: onP,
+      help: "How a gate's size sets its mass and its spacing push: both scale as size to this power, size being the side of its box times its activity size. 0 is the old physics: mass by footprint, every gate pushing alike. 3 is solid bodies: twice the size, eight times the mass and the push. Big busy gates then shove the rest apart and strain their noodles." });
+    slider(ph, P, "restEase", "splice time (s)", lin, { max: 5, step: 0.05, fmt: (v) => (v > 0 ? v.toFixed(2) : "instant"), on: onP,
+      help: "How long a rewrite takes to grow or shrink a noodle by a tile. The links it makes keep the pull they had, then ease to their own length, so nothing jerks. Instant snaps." });
     help(ph.addBinding(P, "collide").on("change", changed(onP)), "Beads and gates bump into each other instead of passing through.");
 
     // --- sizes: a slider sets a target; the view eases there --------------------------
@@ -232,25 +235,30 @@ export class Panel {
     // --- rewriting (slice 2) -----------------------------------------------------------
     const rw = pane.addFolder({ title: "Rewriting", expanded: false });
     const R = s.rw, onR = () => cb.onRewrite();
-    help(rw.addBinding(R, "parks", { label: "Parks (grow)" }).on("change", changed(onR)), "When a loop of gates is stuck only because a run is full, grow the smallest full run (Parks' algorithm). Every full run of it is then never shrunk below its length.");
-    help(rw.addBinding(R, "shrink", { label: "shrink slack" }).on("change", changed(onR)), "Shorten runs that stay under-used, a tile at a time.");
+    help(rw.addBinding(R, "parks", { label: "Parks (grow)" }).on("change", changed(onR)), "While ticking: when a loop of gates is stuck only because a run is full, grow the smallest full run (Parks' algorithm). Every full run of it is then never shrunk below its length.");
     slider(rw, R, "windowTicks", "window (ticks)", logMap(10, 50000), { fmt: (v) => String(Math.round(v)), round: true, on: onR,
-      help: "Ticks the rewriter watches before deciding. Short windows react fast; a gate that has not fired within one counts as stuck. At most one window closes a frame." });
-    slider(rw, R, "shrinkWindows", "shrink after", lin, { min: 1, max: 20, step: 1, fmt: String, on: onR,
-      help: "Windows in a row a run must be slack before it may shrink." });
-    slider(rw, R, "slackFrac", "slack below", lin, { min: 0.05, max: 0.95, step: 0.05, on: onR,
-      help: "A run is slack if at its fullest this window it held at most this share of what it can. Most runs carry nothing in a window and are slack at any setting: this only matters for runs that carry tokens. Keep spare sets how short idle runs get." });
-    slider(rw, R, "spare", "keep spare", lin, { min: 0, max: 32, step: 1, fmt: String, on: onR,
-      help: "Places a shrink must leave free beyond the most tokens the run held this window. 1: idle runs shrink to a single tile. Higher leaves them longer." });
+      help: "Ticks Parks watches before deciding: a gate that has not fired within one counts as stuck. Also the span 'max fill' looks back over. At most one window closes a frame." });
+    help(rw.addBinding(R, "tension", { label: "follow tension" }).on("change", changed(onR)), "Grow a noodle pulled tighter than 'taut above', shrink one slacker than 'slack below', a tile at a time -- ticking or paused: it follows the physics. Needs spacing (Physics) to push gates apart, or every noodle reads slack and shrinks to its floor.");
+    // The hold window: two set points that keep their order. Raising
+    // `slack below` past `taut above` carries it up, and lowering `taut
+    // above` below `slack below` carries that down.
+    const pct = (v) => `${(v * 100).toFixed(1)}%`;
+    const sync = (b) => { this.refreshing = true; try { b.sync(); } finally { this.refreshing = false; } };
+    const tension = { min: -0.2, max: 1, step: 0.005, fmt: pct };
+    const lowB = slider(rw, R, "tensionLow", "slack below", lin, { ...tension,
+      on: () => { if (R.tensionLow > R.tensionHigh) { R.tensionHigh = R.tensionLow; sync(highB); } onR(); },
+      help: "A noodle stretched less than this shrinks by a tile. Stretch is length over rest length, less 1: it measures the pull, so a slack noodle reads about 0 however much spare length it has. The readout shows the spread." });
+    const highB = slider(rw, R, "tensionHigh", "taut above", lin, { ...tension,
+      on: () => { if (R.tensionHigh < R.tensionLow) { R.tensionLow = R.tensionHigh; sync(lowB); } onR(); },
+      help: "A noodle stretched more than this grows by a tile. Between the two it holds: drag both up, then 'slack below' down, to open a window where noodles stay put." });
     // Runs that qualify queue up; this many a second leave the queue, in
-    // random order -- a gradual tightening, never a wave.
-    slider(rw, R, "shrinkRate", "shrinks / s", logMap(0.2, 5000), { fmt: (v) => (v < 10 ? v.toFixed(1) : String(Math.round(v))), on: onR,
-      help: "Runs that qualify queue up and leave the queue this many a second, in random order. The readout shows how many are queued." });
-    help(rw.addBinding(R, "busy", { label: "grow when busy" }).on("change", changed(onR)), "Grow a run that stays mostly full (smoothed over windows). Not Parks: a heuristic, and a run behind a slow gate grows to its limit.");
-    slider(rw, R, "busyFrac", "busy above", lin, { min: 0.3, max: 1, step: 0.05, on: onR, help: "How full, on average, counts as busy." });
-    help(rw.addBinding(R, "tension", { label: "grow when taut" }).on("change", changed(onR)), "Grow a run whose noodle stays stretched past its rest length. While this is on, a run stretched past half the threshold is never shrunk.");
-    slider(rw, R, "tensionAbove", "taut above", logMap(0.02, 2), { fmt: (v) => `${Math.round(v * 100)}%`, on: onR,
-      help: "How stretched counts as taut: 30% is a noodle 1.3 times its rest length." });
+    // random order -- a gradual change, never a wave.
+    slider(rw, R, "rate", "rewrites / s", logMap(0.2, 5000), { fmt: (v) => (v < 10 ? v.toFixed(1) : String(Math.round(v))), on: onR,
+      help: "Noodles the tension rule wants changed queue up and are changed this many a second, in random order. The readout shows how many are queued." });
+    slider(rw, R, "spare", "keep spare", lin, { min: 0, max: 32, step: 1, fmt: String, on: onR,
+      help: "A shrink must leave room for the tokens the run holds now plus this many, so a run full of seeds never shrinks, ticking or not. 1: an empty run shrinks to a single tile." });
+    slider(rw, R, "maxFill", "max fill", lin, { min: 0.1, max: 1, step: 0.05, fmt: (v) => (v >= 1 ? "off" : `${Math.round(v * 100)}%`), on: onR,
+      help: "While ticking, a shrink may not leave a run fuller than this, counting the most it held over the last window or two -- so it is not shrunk into a deadlock that Parks then has to undo. Off: only keep spare limits it." });
   }
 
   // The boards on offer: [{ text, value }], and the one chosen. Rebuilt
