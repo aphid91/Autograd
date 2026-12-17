@@ -781,8 +781,8 @@ passes, the noodles slacken and cinch back in.
   above.
 - **On the physics, ticking or paused: tension.** A run's tension is its
   noodle's stretch, (length / rest length) - 1 over all its links, ports
-  included ([graph3d/tension.js](graph3d/tension.js), read back every
-  0.4 s). Above **taut above** it grows a tile; below **slack below** it
+  included (measured on the GPU each reading; [graph3d/tension.js](graph3d/tension.js)
+  is the host's reference). Above **taut above** it grows a tile; below **slack below** it
   shrinks one; between, it holds. The two sliders keep their order:
   raising slack below past taut above carries taut above up, and the
   other way round, so a hold window is opened by dragging both up and
@@ -815,6 +815,45 @@ passes, the noodles slacken and cinch back in.
   spare 0; max fill refuses only while ticking, and 1 turns it off; Parks'
   floors hold against a board that reads slack everywhere; the queue is
   random; keep spare leaves the room it says.
+
+**How fast one noodle can change**, which is not the rewrites / s dial:
+that dial is the whole board's throughput. One run changes a tile at a
+time, at most once per tension reading, and only on a reading *taken after
+its last splice ended* -- a reading mid-splice is about a noodle in
+transit. A splice is never cut short: a run is off limits until its splice
+time is up (the one exception is a Parks grow, which reopens a closing
+link at once). So a run changes at most about once every
+
+  splice time + 1 / tension reads + a frame or two (the reading's way back)
+
+It used to be read every 0.4 s from a readback of every position, which
+capped a run at about two changes a second however the other dials were
+set. Now:
+- **The tension is measured on the GPU** (Physics TENSION): one thread a
+  run sums its links' lengths and their ramped rests, and one float a run
+  comes back, encoded after the frame's physics and mapped when it is
+  done. tension.js is kept as the host's reference, and the browser check
+  holds the two together on every run not mid-ramp.
+- **Rewriting > tension reads / s** (10 by default, up to 60, every
+  frame) sets the cadence. With splice time 0 and 60 reads a second a run
+  can change every few frames -- at the cost of the snap the splice exists
+  to avoid.
+- Readings are taken while tension rewrites or the rewrite debug colours
+  are on, and not otherwise.
+
+**Sim > tension rewrites** is the same switch as Rewriting's, beside Reset:
+off, Reset for the board's own lengths, run a while, then on to watch the
+noodles adapt.
+
+**View > rewrite debug** colours each noodle by what the rewriter makes of
+it from the latest reading (`Rewriter.status()`, `RW_STATUS`), rewriting
+on or not: green holding (between the set points); blue slack, waiting to
+shrink; orange taut, waiting to grow; purple slack but at a Parks floor;
+yellow slack but held long by its tokens (keep spare, max fill, or one
+past the new end); grey-violet slack at the shortest a run may be; red
+taut but at its reservation; white splicing; dark grey not rewritable (or
+no reading yet). The readout counts each. A test builds each state on the
+two-run ring.
 
 **Splices: a rewrite without a jolt.** Rest easing kept a noodle's *total*
 rest length through a resize and eased it, but a resize is a local change,

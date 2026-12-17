@@ -626,6 +626,47 @@ fn ramp(goal: f32, start: f32) -> vec4f { return vec4f(goal, start, P.now, P.now
 }
 `;
 
+// Tension, for the rewriter (rewrite.js): each run's noodle stretch,
+// (length / rest length) - 1, over every link of its live beads, ports
+// included, each link's rest the one the solver is holding it to now
+// (restOf(), ramps and all). tension.js is the same sum on the host, over
+// a full readback; this reads back one float a run, so it can run every
+// frame. One thread a run (`runs`: beadStart, live beads, src, dst ports).
+const TENSION = COMMON + /* wgsl */ `
+@group(0) @binding(1) var<storage, read> pos: array<vec4f>;
+@group(0) @binding(2) var<storage, read> gs: array<vec4f>;
+@group(0) @binding(3) var<storage, read> stat: array<vec4f>;
+@group(0) @binding(4) var<storage, read> rest: array<vec4f>;
+@group(0) @binding(5) var<storage, read> runs: array<vec4i>;
+@group(0) @binding(6) var<storage, read_write> out: array<f32>;
+fn restOf(i: u32, side: u32) -> f32 {
+  let r = rest[i * 2u + side];
+  if (P.now >= r.w) { return r.x * P.restScale; }
+  return mix(r.y, r.x, smoothstep(r.z, r.w, P.now)) * P.restScale;
+}
+fn anchor(p: u32) -> vec3f {
+  let e = stat[P.portBase + p * 3u];
+  let g = bitcast<u32>(e.w);
+  return gs[g * 2u].xyz + qrot(gs[g * 2u + 1u], e.xyz * (P.gateScale * stat[g * 2u].z));
+}
+@compute @workgroup_size(${WG}) fn main(@builtin(global_invocation_id) id: vec3u) {
+  let r = id.x;
+  if (r >= arrayLength(&runs)) { return; }
+  let c = runs[r];
+  let n = c.y;
+  if (n <= 0) { out[r] = 0.0; return; }
+  let s = u32(c.x);
+  var len = 0.0; var rl = 0.0;
+  for (var k = 0u; k + 1u < u32(n); k++) {
+    len += length(pos[s + k + 1u].xyz - pos[s + k].xyz);
+    rl += restOf(s + k, 1u);
+  }
+  if (c.z >= 0) { len += length(pos[s].xyz - anchor(u32(c.z))); rl += restOf(s, 0u); }
+  if (c.w >= 0) { let e = s + u32(n) - 1u; len += length(anchor(u32(c.w)) - pos[e].xyz); rl += restOf(e, 1u); }
+  out[r] = select(0.0, len / rl - 1.0, rl > 0.0);
+}
+`;
+
 // Crowding, for the renderer's shading (render.js shade()): for every live
 // bead and every gate, how much stuff is near it -- each bead (weight 1) and
 // gate collision sphere (weight 3) within aoCell, weighted (1 - d/R)^2 --
@@ -754,7 +795,14 @@ export class Physics {
       ggrid: buf((this.GH + this.GH * G_SLOTS) * 4),
       agrid: buf((Math.min(H, 1 << 16) * (1 + AO_SLOTS)) * 4),
       ao: buf((nB + nG) * 4),
+      runs: buf(Math.max(1, graph.runChain.length) * 16),
+      tension: buf(Math.max(1, graph.runChain.length) * 4),
+      tensionStage: device.createBuffer({ size: Math.max(16, graph.runChain.length * 4), usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ }),
     };
+    this.nRuns = graph.runChain.length;
+    this.runData = new Int32Array(Math.max(1, this.nRuns) * 4);
+    graph.runChain.forEach((ci, r) => this.writeRun(r, false));
+    device.queue.writeBuffer(B.runs, 0, this.runData);
     device.queue.writeBuffer(B.info, 0, info);
     // Per bead, per link end (prev, then next): (target, from, t0, t1), the
     // shader's RAMP. Every link starts at its own rest: a bead's to a bead
@@ -803,6 +851,9 @@ export class Physics {
     const aoK = mk(AO, ["r", "r", "r", "r", "w", "w"], ["clear", "insert", "gather"]);
     this.k.ao = [aoK.pipes, aoK.group([B.pos0, B.gs0, B.stat, B.info, B.agrid, B.ao])];
     this.aoRadius = 2;   // tiles (main.js sets it)
+    const tk = mk(TENSION, ["r", "r", "r", "r", "r", "w"], ["main"]);
+    this.k.tension = [tk.pipes, tk.group([B.pos0, B.gs0, B.stat, B.rest, B.runs, B.tension])];
+    this.tensionBusy = false;
     this.mkSpacing = () => [spc.pipes, spc.group([B.gs0, B.gvel, B.ggrid, B.stat])];
     this.k.spacing = this.mkSpacing();
     this.gSlots = G_SLOTS;
@@ -922,6 +973,36 @@ export class Physics {
     }
   }
 
+  // Run r's record for the tension pass: (beadStart, live beads, src, dst).
+  writeRun(r, upload = true) {
+    const c = this.graph.chains[this.graph.runChain[r]], d = this.runData, o = r * 4;
+    d[o] = c.beadStart; d[o + 1] = c.n ?? c.L; d[o + 2] = c.src; d[o + 3] = c.dst;
+    if (upload) this.device.queue.writeBuffer(this.b.runs, o * 4, d, o, 4);
+  }
+
+  // Each run's tension (TENSION), measured from the positions step() just
+  // left and copied out, encoded after step() into `enc`; then, once that is
+  // submitted, readTension() maps it. False while a reading is still out.
+  tension(enc) {
+    if (this.tensionBusy || !this.nRuns) return false;
+    const pass = enc.beginComputePass();
+    pass.setPipeline(this.k.tension[0].main); pass.setBindGroup(0, this.k.tension[1]);
+    pass.dispatchWorkgroups(Math.ceil(this.nRuns / WG));
+    pass.end();
+    enc.copyBufferToBuffer(this.b.tension, 0, this.b.tensionStage, 0, this.nRuns * 4);
+    this.tensionBusy = true;
+    return true;
+  }
+  async readTension() {
+    try {
+      const st = this.b.tensionStage;
+      await st.mapAsync(GPUMapMode.READ);
+      const out = new Float32Array(st.getMappedRange().slice(0));
+      st.unmap();
+      return out;
+    } finally { this.tensionBusy = false; }
+  }
+
   // Per bead: prev, next, chain (-1: a retired slot), index.
   buildInfo(from = 0, to = this.nB) {
     const g = this.graph;
@@ -942,12 +1023,15 @@ export class Physics {
     const q = this.device.queue;
     if (!chains) {
       q.writeBuffer(this.b.info, 0, this.buildInfo());
+      this.graph.runChain.forEach((ci, r) => this.writeRun(r, false));
+      q.writeBuffer(this.b.runs, 0, this.runData);
       q.writeBuffer(this.b.stat, 0, this.buildStat());
     } else {
       const g = this.graph, info = this.infoData, si = new Int32Array(this.statData.buffer);
       for (const ci of chains) {
         const c = g.chains[ci];
         if (c.cap) { this.buildInfo(c.beadStart, c.beadStart + c.cap); q.writeBuffer(this.b.info, c.beadStart * 16, info, c.beadStart * 4, c.cap * 4); }
+        if (c.run >= 0) this.writeRun(c.run);
         for (const pi of [c.src, c.dst]) {
           if (pi < 0) continue;
           const o = (this.portBase + pi * 3) * 4;

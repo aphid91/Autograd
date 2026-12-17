@@ -165,7 +165,12 @@ export const REWRITE_DEFAULTS = {
   tension: false,
   tensionLow: 0.05,
   tensionHigh: 0.3,
-  rate: 20,            // tension rewrites a second, from a queue in random order
+  rate: 20,            // tension rewrites a second (the whole board), from a queue in random order
+  // Tension readings a second (main.js; measured on the GPU). A run changes
+  // at most once a reading, and only on a reading taken after its last
+  // splice ended: with splice time s, a run changes at most about once
+  // every s + 1/reads seconds.
+  reads: 10,
   // A shrink must leave room for the items the run holds now plus `spare`
   // more -- a run full of seeds never shrinks, ticked or not -- and, while
   // the tick runs, may not leave it fuller than maxFill (the most it held
@@ -176,6 +181,19 @@ export const REWRITE_DEFAULTS = {
   maxL: 512,
   seed: 1,             // the queue's random order
 };
+
+// A run's rewrite status (Rewriter.status()), for the debug colours:
+//   none      not rewritable (dangling, a ring), or no reading yet
+//   hold      between the set points
+//   shrink    slack, and may shrink: waiting its turn in the queue
+//   grow      taut, and may grow: waiting its turn
+//   parks     slack, at the floor a Parks grow set
+//   tokens    slack, but what it holds forbids a shrink (keep spare, max
+//             fill while ticking, or an item past the new end)
+//   min       slack, at the shortest a run may be (minL)
+//   capped    taut, at its reservation: cannot grow
+//   splicing  changing length now
+export const RW_STATUS = { none: 0, hold: 1, shrink: 2, grow: 3, parks: 4, tokens: 5, min: 6, capped: 7, splicing: 8 };
 
 // The rewriter. Parks' rule watches a FastSim over windows of ticks
 // (observe()); the tension rules read the physics, whenever it is read
@@ -305,8 +323,9 @@ export class Rewriter {
   // tick is running, so maxFill applies too.
   shrinkRefusal(f, i, playing = false) {
     const o = this.o, U = f.sim.UNIT, to = f.L[i] / U - 1;
-    // Never below the floor (Parks), or minL.
-    if (to < Math.max(o.minL, this.floor[i])) return "floor";
+    // Never below minL, or Parks' floor.
+    if (to < o.minL) return "min";
+    if (to < this.floor[i]) return "parks";
     // Room for what it holds now, and `spare` more: a run full of seeds stays.
     const held = f.tail[i] - f.head[i], room = Math.floor(to * U / f.d) + 1;
     if (room < held + Math.max(0, o.spare)) return "full";
@@ -317,6 +336,20 @@ export class Rewriter {
     return null;
   }
   mayShrink(f, i, playing = false) { return this.shrinkRefusal(f, i, playing) === null; }
+
+  // What the rules make of run i now, for the rewrite debug colours
+  // (RW_STATUS): from the latest reading, whatever its age, and whether or
+  // not the rules are on -- so a board can be looked at before they are.
+  status(f, i, playing = false) {
+    if (!this.joined(i)) return RW_STATUS.none;
+    if (this.changedAt[i] === Infinity) return RW_STATUS.splicing;
+    if (!this.tense) return RW_STATUS.none;
+    const t = this.tense[i], o = this.o;
+    if (t > o.tensionHigh) return this.mayGrow(f, i) ? RW_STATUS.grow : RW_STATUS.capped;
+    if (t >= o.tensionLow) return RW_STATUS.hold;
+    const why = this.shrinkRefusal(f, i, playing);
+    return why === null ? RW_STATUS.shrink : why === "parks" ? RW_STATUS.parks : why === "min" ? RW_STATUS.min : RW_STATUS.tokens;
+  }
 
   mayGrow(f, i) { return f.L[i] / f.sim.UNIT + 1 <= this.capOf(i); }
 

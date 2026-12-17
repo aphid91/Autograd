@@ -235,6 +235,31 @@ const links = await page.evaluate(async () => {
   return { bad: bad.slice(0, 5), nBad: bad.length, lens, ramping, fusing };
 });
 console.log("partial writes:", links);
+// The tension pass (Physics TENSION, what the rewriter reads) against
+// tension.js over a full readback, on the same positions: every run whose
+// links are not mid-ramp (the host knows a GPU-started ramp only by its
+// target). Paused and quiet, so nothing moves between the two.
+const tens = await page.evaluate(async () => {
+  const s = window.graph3d, ph = s.phys, g = s.graph;
+  const { tensions } = await import("./graph3d/tension.js");
+  const enc = s.device.createCommandEncoder();
+  // Wait out a reading main.js has in flight.
+  for (let k = 0; k < 50 && ph.tensionBusy; k++) await new Promise(r => setTimeout(r, 100));
+  ph.tension(enc);
+  s.device.queue.submit([enc.finish()]);
+  const gpu = await ph.readTension();
+  const r = await ph.read();
+  const cpu = tensions(g, r.beads, r.gates, { restScale: ph.p.restScale, scale: (i) => ph.p.gateScale * (ph.gScale?.[i] ?? 1), restAt: (i, side) => ph.restAt(i, side) });
+  let n = 0, worst = 0;
+  g.runChain.forEach((ci, run) => {
+    const c = g.chains[ci];
+    for (let k = 0; k < c.n; k++) if (ph.ramping(c.beadStart + k, 0) || ph.ramping(c.beadStart + k, 1)) return;
+    n++; worst = Math.max(worst, Math.abs(gpu[run] - cpu[run]));
+  });
+  return { n, worst };
+});
+console.log("tension pass vs tension.js:", tens);
+if (!(tens.n > 100) || !(tens.worst < 1e-3)) await fail(`the tension pass disagrees with tension.js: ${JSON.stringify(tens)}`);
 // Crowding (Physics.occlusion()): finite everywhere, a retired bead 0, and
 // some live bead actually crowded -- or the shading has nothing to show.
 // Paused and two frames on: a shrink can land on a frame that skips the GPU

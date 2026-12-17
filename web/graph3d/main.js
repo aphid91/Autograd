@@ -8,13 +8,12 @@ import { FastSim } from "../fastsim.js";
 import { installWebTypes } from "../webtypes.js";
 import { openSaves, listSaves, getSave } from "../saves.js";
 import { buildGraph, scatterPositions, fillTokens, setLength, beginFuse, cancelFuse, endFuse } from "./graph.js";
-import { Rewriter, REWRITE_DEFAULTS, resizeFast, presizeRings } from "./rewrite.js";
+import { Rewriter, REWRITE_DEFAULTS, RW_STATUS, resizeFast, presizeRings } from "./rewrite.js";
 import { Physics, DEFAULTS } from "./physics.js";
 import { Renderer, orbit } from "./render.js";
 import { Panel } from "./panel.js";
 import { mountEditorPanel } from "./editorpanel.js";
 import { StatusColours, readEditorPrefs, EDITOR_PREFS_KEY } from "./status.js";
-import { tensions } from "./tension.js";
 import { pick as pickAt, rayAt } from "./pick.js";
 import { presetNames, getPreset, putPreset, deletePreset, presetFile, parsePresetFile, recordOf, builtinNames, VIEW_KEYS } from "./presets.js";
 
@@ -86,7 +85,7 @@ const rwOpts = pick(REWRITE_DEFAULTS, stored.rw);
 // Activity sizes: each gate and noodle sized by how recently it acted,
 // smoothed over activityTau seconds, from activityCold (idle) to
 // activityHot (busy).
-const VIEW_DEFAULTS = { stats: true, ports: true, snake: false, editorColours: true, lightAz: 25, lightEl: 34,
+const VIEW_DEFAULTS = { stats: true, ports: true, snake: false, editorColours: true, rewriteDebug: false, lightAz: 25, lightEl: 34,
   activity: false, activityHot: 1.6, activityCold: 0.7, activityTau: 2,
   // The look (render.js): tube pieces per spring, a snake bulge's half
   // length in positions, gate shape (0 box, 1 rounded, 2 oval), roundness.
@@ -472,18 +471,20 @@ function rebuildView() {
   newRewriter();
 }
 
-// --- tension, read back for the rewriter's tension rule --------------------------------
-let tensionAt = 0, tensionBusy = false;
-function readTension(now) {
-  if (!rwOpts.tension || tensionBusy || now - tensionAt < 400 || !state.phys) return;
-  tensionAt = now; tensionBusy = true;
-  const phys = state.phys, graph = state.graph, rw = state.rw;
-  phys.read().then((r) => {
-    if (phys !== state.phys || rw !== state.rw) return;   // replaced meanwhile
-    rw.setTension(tensions(graph, r.beads, r.gates, {
-      restScale: sizes.restScale, scale: (g) => sizes.gateScale * (state.gScale?.[g] ?? 1), restAt: (i, side) => phys.restAt(i, side),
-    }), now);
-  }).catch(() => {}).finally(() => { tensionBusy = false; });
+// --- tension, measured on the GPU for the rewriter -------------------------------------
+// Physics.tension() measures every run's stretch after the frame's physics
+// and copies it out; readTension() maps it once submitted. At most `reads`
+// times a second (Rewriting), and only while something wants it: the
+// tension rules, or the rewrite debug colours. One float a run comes back.
+// The reading is stamped with the frame it was taken on: a run is judged
+// only on a reading taken after its last splice ended (Rewriter.want()).
+function wantTension(now) {
+  return (rwOpts.tension || view.rewriteDebug) && now - (state.tensionAt || 0) >= 1000 / Math.max(0.1, rwOpts.reads);
+}
+function takeTension(now) {
+  state.tensionAt = now;
+  const phys = state.phys, rw = state.rw;
+  phys.readTension().then((t) => { if (phys === state.phys && rw === state.rw) rw.setTension(t, now); }).catch(() => {});
 }
 
 // --- activity sizes -----------------------------------------------------------------------
@@ -674,11 +675,38 @@ function heatAndTokens() {
     for (let ci = 0; ci < g.chains.length; ci++) state.heat.set([0.42, 0.44, 0.48], ci * 4);
   }
   for (let ci = 0; ci < g.chains.length; ci++) state.heat[ci * 4 + 3] = state.flash[ci];
+  if (view.rewriteDebug && f && state.rw) rewriteColours(f);
   const n = fillTokens(f || sim, g, alpha, ren.tokenData);
   const thick = state.thick || (state.thickOff ? new Float32Array(Math.max(4, g.chains.length)).fill(1) : null);
   state.thickOff = false;
   ren.upload(state.heat, state.gateCol, n, thick);
   return n;
+}
+
+// View > rewrite debug: each noodle in the colour of what the rewriter
+// makes of it (Rewriter.status(); the legend is the checkbox's
+// explanation), no flash. Counts for the readout.
+const RW_COLOURS = [
+  [0.32, 0.33, 0.36],   // none: not rewritable, or no reading yet
+  [0.25, 0.8, 0.35],    // hold: between the set points
+  [0.25, 0.6, 1.0],     // shrink: slack, waiting to shrink
+  [1.0, 0.55, 0.12],    // grow: taut, waiting to grow
+  [0.78, 0.35, 0.95],   // parks: slack, at a Parks floor
+  [1.0, 0.86, 0.2],     // tokens: slack, held long by what it carries
+  [0.6, 0.62, 0.78],    // min: slack, at the shortest a run may be
+  [1.0, 0.18, 0.18],    // capped: taut, at its reservation
+  [1.0, 1.0, 1.0],      // splicing: changing length now
+];
+const RW_NAMES = Object.keys(RW_STATUS);
+function rewriteColours(f) {
+  const g = state.graph, rw = state.rw, heat = state.heat;
+  const n = state.rwCounts = new Int32Array(RW_COLOURS.length);
+  for (let ci = 0; ci < g.chains.length; ci++) {
+    const run = g.chains[ci].run;
+    const k = run >= 0 ? rw.status(f, run, state.playing) : RW_STATUS.none;
+    n[k]++;
+    heat.set(RW_COLOURS[k], ci * 4); heat[ci * 4 + 3] = 0;
+  }
 }
 
 // Leaving the page (back to the editor, in this same tab): stop drawing.
@@ -720,7 +748,6 @@ function loop(now) {
     sound.info = `${state.audio.rec.cands.length} runs${m ? ` · ${m.active} sounding · peak ${m.peak.toFixed(2)}` : ""}\nretuned ${st.retunes}${st.reconfigs ? ` · reconfigured ${st.reconfigs}` : ""}`;
     if (now - (state.meterAt || 0) > 250) { state.meterAt = now; editorPanel.setMeter(m ? `voices ${m.voices}/${m.limit} · sounding ${m.active}\npeak ${m.peak.toFixed(2)} · lag ${Math.round(m.lagMs)} ms\n${sound.info}` : sound.info); }
   }
-  readTension(now);
   // The spacing search's bucket room follows the busiest cell (Physics.checkSpacing()).
   if (params.repel > 0 && state.phys && now - (state.spacingAt || 0) > 1000) { state.spacingAt = now; state.phys.checkSpacing().catch(() => {}); }
   if (state.flash) { const k = Math.exp(-1.2 * dt); for (let i = 0; i < state.flash.length; i++) state.flash[i] *= k; }
@@ -737,10 +764,12 @@ function loop(now) {
   const enc = state.device.createCommandEncoder();
   state.phys.step(enc, Math.min(state.gpuDt + dt, 1 / 30));
   if (view.crowding > 0) state.phys.occlusion(enc);
+  const measured = wantTension(now) && state.phys.tension(enc);
   state.ren.orbitDist = state.cam.dist;
   state.gpuDt = 0;
   state.ren.draw(enc, drawTarget(w, hgt), w, hgt, orbit(state.cam, w / hgt));
   state.device.queue.submit([enc.finish()]);
+  if (measured) takeTension(now);
   state.inflight = true;
   state.gpuFrames++; state.gpuTotal = (state.gpuTotal || 0) + 1;
   state.device.queue.onSubmittedWorkDone().then(() => { state.inflight = false; });
@@ -756,7 +785,8 @@ function loop(now) {
       `${state.name}\n${g.gates.length} gates  ${g.chains.length} chains  ${live}/${g.nBeads} beads  ${g.nSprings} springs\n` +
       `tick ${tick}  ${Math.round(state.tps)} tps  ${nTok} tokens  ${state.fps.toFixed(0)} fps${state.fast ? "" : "  (Sim: no rewriting)"}\n` +
       `rewrites +${log.grown} -${log.shrunk}${log.refused ? ` (${log.refused} refused)` : ""}  (Parks ${rw.stats.grown}, taut ${rw.stats.tenseGrown}, slack ${rw.stats.shrunk}${rw.queue.length ? `, ${rw.queue.length} queued` : ""}${state.splices.size ? `, ${state.splices.size} splicing` : ""})\n` +
-      (rwOpts.tension && rw.tenseStats ? `tension p10 ${pct(rw.tenseStats.p10)}  median ${pct(rw.tenseStats.p50)}  p90 ${pct(rw.tenseStats.p90)}  (${rw.tenseStats.below} slack, ${rw.tenseStats.above} taut of ${rw.tenseStats.n})\n` : "") +
+      (view.rewriteDebug && state.rwCounts ? `debug: ${RW_NAMES.map((k, i) => state.rwCounts[i] ? `${k} ${state.rwCounts[i]}` : "").filter(Boolean).join(", ")}\n` : "") +
+      ((rwOpts.tension || view.rewriteDebug) && rw.tenseStats ? `tension p10 ${pct(rw.tenseStats.p10)}  median ${pct(rw.tenseStats.p50)}  p90 ${pct(rw.tenseStats.p90)}  (${rw.tenseStats.below} slack, ${rw.tenseStats.above} taut of ${rw.tenseStats.n})\n` : "") +
       `window ${rw.stats.windows}: ${dl.filter(d => d.full.length).length} artificial / ${dl.length} deadlocks` +
       (params.repel > 0 && state.phys.spacingPeak !== undefined ? `\nspacing: busiest cell ${state.phys.spacingPeak} gates, room ${state.phys.gSlots}${state.phys.spacingPeak > state.phys.gSlots ? " (OVERFLOW: pairs missed; shorten the range)" : ""}` : "") +
       (log.last ? `\nlast: ${log.last}` : "");

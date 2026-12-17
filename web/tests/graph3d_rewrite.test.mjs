@@ -21,7 +21,7 @@ import { FastSim } from "../fastsim.js";
 import { installWebTypes } from "../webtypes.js";
 import { blankBoard } from "../compiler/onboard.js";
 import { buildGraph } from "../graph3d/graph.js";
-import { resizeRun, canResize, itemPositions, findDeadlocks, Rewriter, resizeFast, canResizeFast, presizeRings } from "../graph3d/rewrite.js";
+import { resizeRun, canResize, itemPositions, findDeadlocks, Rewriter, RW_STATUS, resizeFast, canResizeFast, presizeRings } from "../graph3d/rewrite.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const T = installWebTypes(JSON.parse(readFileSync(join(here, "..", "types.json"), "utf8")));
@@ -276,6 +276,29 @@ test("a full run never shrinks, paused or ticking, even with spare 0", () => {
   const rw = new Rewriter(buildGraph(ring({ full: false })), { tension: true });
   rw.setTension(slackAll(empty.N), 1);
   assert.equal(rw.drain(empty, Infinity).length, 2);
+});
+
+// What the rewrite debug colours show (Rewriter.status()), one fixture per
+// state: the ring's two 5-tile runs, full or empty, read slack or taut.
+test("status: hold, shrink, grow, tokens, parks, min, capped, splicing", () => {
+  const st = (sim, t, opts = {}, prep) => {
+    const f = new FastSim(sim), rw = new Rewriter(buildGraph(sim), { tension: true, capOf: () => 20, ...opts });
+    prep?.(rw);
+    rw.setTension(new Float32Array(f.N).fill(t), 1);
+    return rw.status(f, 0);
+  };
+  const empty = () => ring({ full: false });
+  assert.equal(st(empty(), 0.1), RW_STATUS.hold);
+  assert.equal(st(empty(), -0.1), RW_STATUS.shrink);
+  assert.equal(st(empty(), 0.5), RW_STATUS.grow);
+  assert.equal(st(ring(), -0.1), RW_STATUS.tokens, "full: no room for a tile fewer");
+  assert.equal(st(empty(), -0.1, {}, (rw) => { rw.floor[0] = 5; }), RW_STATUS.parks);
+  assert.equal(st(empty(), -0.1, { minL: 5 }), RW_STATUS.min);
+  assert.equal(st(empty(), 0.5, { capOf: () => 5 }), RW_STATUS.capped);
+  assert.equal(st(empty(), 0.1, {}, (rw) => rw.busy(0)), RW_STATUS.splicing);
+  // No reading yet: nothing to say.
+  const sim = empty(), f = new FastSim(sim);
+  assert.equal(new Rewriter(buildGraph(sim)).status(f, 0), RW_STATUS.none);
 });
 
 // Max fill: only while ticking. A 5-tile run holding 4 items at its tail

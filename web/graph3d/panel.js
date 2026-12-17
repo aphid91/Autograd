@@ -133,6 +133,21 @@ export class Panel {
     slider(sim, s.sim, "rate", "ticks/s", logMap(1, 100000), { fmt: (v) => String(Math.round(v)), round: true,
       help: "Simulation ticks a second: how fast tokens move. The physics runs in real time whatever this is." });
     help(sim.addButton({ title: "Reset" }).on("click", () => cb.onReset()), "Tick 0, every token gone, seeds back on. Also puts every run back to its length on the board.");
+    // The same switch as Rewriting's, here beside Reset: off, Reset for the
+    // board's own lengths, run a while, then on to watch the noodles adapt.
+    this.tensionToggles = [];
+    const tensionToggle = (folder) => {
+      const b = folder.addBinding(s.rw, "tension", { label: "tension rewrites" });
+      b.on("change", () => {
+        if (this.refreshing) return;
+        this.refreshing = true;
+        try { for (const o of this.tensionToggles) if (o !== b) o.refresh(); } finally { this.refreshing = false; }
+        cb.onRewrite(); cb.onSave?.();
+      });
+      this.tensionToggles.push(b);
+      return help(b, "Grow a noodle pulled tighter than 'taut above', shrink one slacker than 'slack below', a tile at a time -- ticking or paused: it follows the physics. Needs spacing (Physics) to push gates apart, or every noodle reads slack and shrinks to its floor. The same switch is in Rewriting.");
+    };
+    tensionToggle(sim);
     help(sim.addButton({ title: "Board layout" }).on("click", () => cb.onLayout()), "Put every gate and bead back where it sits on the 2D board.");
     help(sim.addButton({ title: "Scatter" }).on("click", () => cb.onScatter()), "Throw everything to random places and let the springs pull it back together.");
 
@@ -147,6 +162,8 @@ export class Panel {
     const view = pane.addFolder({ title: "View", expanded: false });
     help(view.addBinding(s.view, "stats", { label: "readout" }).on("change", changed(cb.onView)), "The text in the top left: counts, rates and what the rewriter last did.");
     help(view.addBinding(s.view, "ports").on("change", changed(cb.onView)), "Draw each gate's ports: blue in, red out.");
+    help(view.addBinding(s.view, "rewriteDebug", { label: "rewrite debug" }).on("change", changed(cb.onView)),
+      "Colour each noodle by what the rewriter makes of it, from the latest tension reading (taken while this is on, rewriting or not): green holding (between the set points); blue slack, waiting to shrink; orange taut, waiting to grow; purple slack but at a Parks floor; yellow slack but held long by its tokens (keep spare, max fill, or one past the new end); grey-violet slack at the shortest a run may be; red taut but at its reservation; white changing length now; dark grey not rewritable. The readout counts each.");
     help(view.addBinding(s.view, "snake", { label: "snake tokens" }).on("change", changed(cb.onView)), "Draw tokens as a swelling of the noodle rather than as balls on it.");
     slider(view, s.view, "bulge", "bulge length", logMap(0.2, 4), { fmt: fmt2, on: cb.onView,
       help: "Snake tokens: how far along the noodle a token's swelling reaches each way, in tiles. Tokens closer than this merge into one long lump." });
@@ -238,7 +255,7 @@ export class Panel {
     help(rw.addBinding(R, "parks", { label: "Parks (grow)" }).on("change", changed(onR)), "While ticking: when a loop of gates is stuck only because a run is full, grow the smallest full run (Parks' algorithm). Every full run of it is then never shrunk below its length.");
     slider(rw, R, "windowTicks", "window (ticks)", logMap(10, 50000), { fmt: (v) => String(Math.round(v)), round: true, on: onR,
       help: "Ticks Parks watches before deciding: a gate that has not fired within one counts as stuck. Also the span 'max fill' looks back over. At most one window closes a frame." });
-    help(rw.addBinding(R, "tension", { label: "follow tension" }).on("change", changed(onR)), "Grow a noodle pulled tighter than 'taut above', shrink one slacker than 'slack below', a tile at a time -- ticking or paused: it follows the physics. Needs spacing (Physics) to push gates apart, or every noodle reads slack and shrinks to its floor.");
+    tensionToggle(rw);
     // The hold window: two set points that keep their order. Raising
     // `slack below` past `taut above` carries it up, and lowering `taut
     // above` below `slack below` carries that down.
@@ -255,6 +272,8 @@ export class Panel {
     // random order -- a gradual change, never a wave.
     slider(rw, R, "rate", "rewrites / s", logMap(0.2, 5000), { fmt: (v) => (v < 10 ? v.toFixed(1) : String(Math.round(v))), on: onR,
       help: "Noodles the tension rule wants changed queue up and are changed this many a second, in random order. The readout shows how many are queued." });
+    slider(rw, R, "reads", "tension reads / s", logMap(0.5, 60), { fmt: (v) => v.toFixed(v < 10 ? 1 : 0), on: onR,
+      help: "How often each noodle's tension is measured (on the GPU; one number a run comes back). A run changes at most once a reading, and only on one taken after its last splice ended: so one noodle changes at most about once every splice time + 1/this. Up to every frame." });
     slider(rw, R, "spare", "keep spare", lin, { min: 0, max: 32, step: 1, fmt: String, on: onR,
       help: "A shrink must leave room for the tokens the run holds now plus this many, so a run full of seeds never shrinks, ticking or not. 1: an empty run shrinks to a single tile." });
     slider(rw, R, "maxFill", "max fill", lin, { min: 0.1, max: 1, step: 0.05, fmt: (v) => (v >= 1 ? "off" : `${Math.round(v * 100)}%`), on: onR,

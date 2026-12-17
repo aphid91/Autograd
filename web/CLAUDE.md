@@ -5253,7 +5253,11 @@ algorithm), not an editor: nothing in 3D edits the board.
   in random order, never as a wave. Each is **spliced** over a splice time
   on the GPU: new links start at rests that keep the pull they had and
   ease to their own, and a shrink closes the last link before merging its
-  bead, so nothing jerks. A **size exponent** (0 by default, the old
+  bead, so nothing jerks. Tension is measured on the GPU at **tension
+  reads / s**; one run changes at most once a reading taken after its last
+  splice ended. **View > rewrite debug** colours each run by its rewrite
+  status, and **Sim > tension rewrites** switches the tension rules beside
+  Reset. A **size exponent** (0 by default, the old
   physics) scales gates' mass and spacing push with their size. See
   graph3d.md, "Rewrites in place, and a stream of shrinks" and "Tension,
   splices, and mass by size".
