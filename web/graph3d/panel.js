@@ -216,7 +216,7 @@ export class Panel {
     slider(ph, P, "align", "port align", lin, { step: 0.01, on: onP, help: "How hard a noodle leaves a port square to its face, rather than at any angle." });
     slider(ph, P, "speed", "time scale", lin, { max: 4, step: 0.05, on: onP, help: "Physics seconds per real second. Faster settles sooner, at some cost in stability." });
     slider(ph, P, "substeps", "substeps", lin, { min: 1, max: 32, step: 1, fmt: String, on: onP,
-      help: "Solver steps a frame. More is stiffer and steadier, and costs GPU time in proportion." });
+      help: "Solver steps per 1/60 s of physics, each the same length whatever the frame rate. More is stiffer and steadier, and costs GPU time in proportion. If the GPU cannot keep up, the physics runs slower (the readout shows how fast) rather than taking bigger steps." });
     slider(ph, P, "iterations", "iterations", lin, { min: 1, max: 6, step: 1, fmt: String, on: onP,
       help: "Constraint passes per substep. More holds lengths more exactly; substeps usually buy more for the same cost." });
     // 0 is "avg": each body averages its corrections (see graph3d.md, "Bending, and momentum").

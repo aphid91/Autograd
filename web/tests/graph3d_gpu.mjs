@@ -238,7 +238,11 @@ console.log("partial writes:", links);
 // The tension pass (Physics TENSION, what the rewriter reads) against
 // tension.js over a full readback, on the same positions: every run whose
 // links are not mid-ramp (the host knows a GPU-started ramp only by its
-// target). Paused and quiet, so nothing moves between the two.
+// target). Paused, quiet and with the physics frozen (time scale 0: two
+// frames may be in flight, and a frame between the two readings moves
+// everything).
+const speedWas = await page.evaluate(() => { const ph = window.graph3d.phys, v = ph.p.speed; ph.p.speed = 0; return v; });
+await frames(3);
 const tens = await page.evaluate(async () => {
   const s = window.graph3d, ph = s.phys, g = s.graph;
   const { tensions } = await import("./graph3d/tension.js");
@@ -259,6 +263,7 @@ const tens = await page.evaluate(async () => {
   return { n, worst };
 });
 console.log("tension pass vs tension.js:", tens);
+await page.evaluate((v) => { window.graph3d.phys.p.speed = v; }, speedWas);
 if (!(tens.n > 100) || !(tens.worst < 1e-3)) await fail(`the tension pass disagrees with tension.js: ${JSON.stringify(tens)}`);
 // Crowding (Physics.occlusion()): finite everywhere, a retired bead 0, and
 // some live bead actually crowded -- or the shading has nothing to show.

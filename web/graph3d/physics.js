@@ -1082,9 +1082,25 @@ export class Physics {
 
   // Advance `seconds` of physics: S substeps, each predict / hash /
   // iterations / velocity. Encoded into `enc`'s own compute pass.
-  step(enc, seconds) {
-    const p = this.p, S = Math.max(1, p.substeps | 0), dt = seconds * p.speed / S;
-    if (!(dt > 0)) return;
+  //
+  // FIXED substeps. Each advances h = 1 / (60 S) seconds (times `speed` of
+  // physics time), whatever the frame rate: a frame runs as many whole ones
+  // as it owes, and the rest waits for the next. A position solver's
+  // stiffness goes as 1 / dt^2 and its velocities are position changes over
+  // dt, so a step that followed the frame time changed the physics with
+  // the frame rate -- a frame-rate dip injected energy. A frame owes at
+  // most two frames' worth (2/60 s, 2S substeps): a machine that cannot
+  // keep up runs the physics slower, never with bigger steps.
+  // `seconds` is the real time since the last call. Returns the substeps run.
+  // `ts`: the pass's timestampWrites, for the frame profiler (main.js).
+  step(enc, seconds, ts = null) {
+    const p = this.p, S = Math.max(1, p.substeps | 0), h = 1 / (60 * S), dt = h * p.speed;
+    this.owed = Math.min((this.owed || 0) + Math.max(0, seconds), 2 / 60);
+    const n = Math.min(2 * S, Math.floor(this.owed / h + 1e-6));
+    this.lastSteps = n > 0 && dt > 0 ? n : 0;
+    if (!this.lastSteps) return 0;
+    this.owed -= n * h;
+    this.simulated = (this.simulated || 0) + n * h;
     const f = new Float32Array(this.paramsData), u = new Uint32Array(this.paramsData);
     f[0] = dt; f[1] = Math.exp(-p.damping * dt);
     f[2] = Math.sqrt(Math.max(0, 2 * p.damping * p.temperature * dt));
@@ -1098,7 +1114,7 @@ export class Physics {
     // A hash cell must span the widest contact, or a 27-cell search misses it.
     f[20] = p.relax; f[21] = Math.max(1, 2 * beadR, beadR + sphR, 2 * sphR);
     f[24] = p.repel || 0; f[25] = Math.max(0.5, (p.repelRange || 4) * p.gateScale); u[26] = this.GH - 1; u[27] = this.gSlots;
-    const pass = enc.beginComputePass();
+    const pass = enc.beginComputePass(ts ? { timestampWrites: ts } : undefined);
     const run = ([pipes, group], entry, n) => {
       if (n <= 0) return;
       pass.setPipeline(pipes[entry]); pass.setBindGroup(0, group);
@@ -1122,7 +1138,7 @@ export class Physics {
       this.device.queue.writeBuffer(this.b.born, 0, rec);
     }
     u[22] = born.length;
-    this.time += seconds;
+    this.time += n * h;
     f[28] = this.time; f[29] = p.restEase > 0 ? p.restEase : 0; f[30] = p.sizeExp || 0;
     f[32] = Math.max(0.25, this.aoRadius); u[33] = this.AH - 1; u[34] = AO_SLOTS;
     this.device.queue.writeBuffer(this.b.params, 0, this.paramsData);
@@ -1131,7 +1147,7 @@ export class Physics {
     // linked (main), then the old last beads' links rewritten (link) once
     // every born bead has read them.
     if (born.length) { run(this.k.spawn, "main", born.length); run(this.k.spawn, "link", born.length); }
-    for (let s = 0; s < S; s++) {
+    for (let s = 0; s < n; s++) {
       if (p.repel > 0) {
         run(this.k.spacing, "clear", this.GH); run(this.k.spacing, "insert", this.nG); run(this.k.spacing, "push", this.nG);
       }
@@ -1144,6 +1160,7 @@ export class Physics {
       run(this.k.velocity, "beads", this.nB); run(this.k.velocity, "gates", this.nG);
     }
     pass.end();
+    return n;
   }
 
   // For tests and debugging: the bead positions and gate states, read back.

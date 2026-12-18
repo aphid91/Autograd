@@ -233,7 +233,35 @@ means no float atomics, which WGSL lacks, and it ports straight to CUDA.
 - Gates use a scalar inertia rather than a tensor, which is plenty for a
   viewer.
 
-**Each frame** runs S substeps (default 8). Each substep:
+**Substeps are fixed in length**, h = 1 / (60 S) seconds each (times the
+time scale), S = 8 by default: a frame runs as many whole substeps as it
+owes and the remainder waits for the next frame. They used to be the
+frame's own time divided by S, and a position solver's behaviour depends on
+the step -- its stiffness goes as 1 / dt^2 and its velocities are position
+changes over dt -- so the physics changed with the frame rate, and a dip in
+the frame rate (a big board, or a frame skipped while the GPU was behind)
+injected energy. A frame owes at most two frames' worth (2/60 s, 2S
+substeps): a machine that cannot keep up runs the physics slower, never in
+bigger steps. The readout says how fast it is running ("physics N% of real
+time"). Splice ramps and the tension readings' clock run on the physics'
+own time, so they slow with it.
+
+**Two frames in flight.** A frame is encoded while the GPU may still be
+drawing the previous one, but not two behind it: with one, the next frame
+waited for the GPU to report the last one done, so CPU and GPU never
+overlapped and the report's own delay came on top.
+
+**The frame profiler** (in the readout): CPU milliseconds per part of the
+frame -- the tick, the rewriter and the rest per animation frame; sizes,
+colours, tokens, the upload and the encoding per drawn frame -- and, where
+the browser offers timestamp queries, GPU milliseconds for the physics pass
+and the draw. Measured in Node on BottomFeeder (4,722 gates, 3,826 runs,
+64,762 bead slots of which 24,426 live): the tick 0.008 ms at 240 tps and
+0.34 ms at 10,000; the rewriter's observe 0.02 ms; the status colours
+1.0-1.5 ms; the tokens 0.06 ms; the activity sizes 0.16 ms. The CPU is not
+what limits a big board.
+
+**Each substep:**
 
 1. **Predict.** Velocity decays by `exp(-damping dt)`. A Langevin kick of
    `sqrt(2 damping T dt / m) * N(0,1)` is added per axis (and per rotation

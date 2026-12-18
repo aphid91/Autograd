@@ -21,6 +21,17 @@ const $ = (id) => document.getElementById(id);
 const canvas = $("c");
 const msg = (text) => { $("msg").textContent = text; $("msg").classList.toggle("show", !!text); };
 
+// --- the frame profiler (View > readout) ----------------------------------------------
+// CPU milliseconds per part of the frame, summed over the readout's half
+// second and shown per drawn frame; GPU milliseconds for the physics and
+// the draw from timestamp queries, where the browser offers them
+// (gpuTimes()). For finding what limits the frame rate on a big board.
+const prof = { ms: {}, frames: 0, loops: 0, gpu: { physics: 0, draw: 0, n: 0 } };
+const lap = (k, t0) => { const t = performance.now(); prof.ms[k] = (prof.ms[k] || 0) + t - t0; return t; };
+
+// Frames the GPU may be behind by (see loop()).
+const MAX_INFLIGHT = 2;
+
 // A stretch as a percentage, for the readout.
 const pct = (x) => `${(x * 100).toFixed(1)}%`;
 
@@ -29,7 +40,7 @@ const state = {
   sim: null, fast: null, graph: null, phys: null, ren: null,
   playing: false, acc: 0,
   splices: new Map(),   // chain -> a splice under way (applyRewrites())
-  inflight: false, gpuDt: 0, gpuFrames: 0,
+  inflight: 0, gpuDt: 0, gpuFrames: 0,
   cam: { target: [0, 0, 0], yaw: 0, pitch: 0, dist: 50 },
   heat: null,
   fps: 0, tps: 0, frames: 0, ticks: 0, statT: 0, lastFrame: 0,
@@ -666,6 +677,7 @@ function heatAndTokens() {
   const g = state.graph, ren = state.ren, sim = state.sim, f = state.fast;
   const alpha = state.playing && state.rate > 0 ? state.acc : 0;
   const t = (f ? f.tick : sim.tick) + alpha;
+  let t0 = performance.now();
   if (f) {
     // The editor's colours (status.js), or the 3D view's own look.
     state.status.fill(f, t, state.rate, editorPrefs, state.gateCol, state.heat, !view.editorColours);
@@ -676,10 +688,13 @@ function heatAndTokens() {
   }
   for (let ci = 0; ci < g.chains.length; ci++) state.heat[ci * 4 + 3] = state.flash[ci];
   if (view.rewriteDebug && f && state.rw) rewriteColours(f);
+  t0 = lap("colours", t0);
   const n = fillTokens(f || sim, g, alpha, ren.tokenData);
+  t0 = lap("tokens", t0);
   const thick = state.thick || (state.thickOff ? new Float32Array(Math.max(4, g.chains.length)).fill(1) : null);
   state.thickOff = false;
   ren.upload(state.heat, state.gateCol, n, thick);
+  lap("upload", t0);
   return n;
 }
 
@@ -726,8 +741,11 @@ function loop(now) {
   const w = Math.max(1, Math.round(canvas.clientWidth * dpr)), hgt = Math.max(1, Math.round(canvas.clientHeight * dpr));
   if (canvas.width !== w || canvas.height !== hgt) { canvas.width = w; canvas.height = hgt; }
 
+  let t0 = performance.now();
+  prof.loops++;
   const ticked = tickWindow(dt);
   state.ticks += ticked;
+  t0 = lap("tick", t0);
   // Slice 2: the window closes on the fast tick (the rewrite needs its
   // arrays; a board the fast tick cannot run is never rewritten).
   if (ticked && state.fast && (rwOpts.parks || rwOpts.tension)) {
@@ -741,6 +759,7 @@ function loop(now) {
     const n = Math.floor(state.rwAcc);
     if (n > 0) { state.rwAcc -= n; const ch = state.rw.drain(state.fast, n, { playing: state.playing }); if (ch.length) applyRewrites(ch); }
   } else state.rwAcc = 0;
+  t0 = lap("rewrite", t0);
   if (state.audio) {
     state.audio.frame(Math.max(1, state.rate), state.playing);
     const st = state.audio.stats;
@@ -753,26 +772,37 @@ function loop(now) {
   if (state.flash) { const k = Math.exp(-1.2 * dt); for (let i = 0; i < state.flash.length; i++) state.flash[i] *= k; }
   slewSizes(dt);
   stepCamGo(dt);
-  // One frame in flight at most. Nothing else waits for the GPU, so on a
-  // slow one (a phone, or SwiftShader in tests) frames would queue faster
-  // than they ran, and anything reading back -- or the next input -- would
-  // wait behind the whole backlog. The tick goes on regardless.
-  if (state.inflight) { state.gpuDt = Math.min(1 / 30, state.gpuDt + dt); return; }
+  t0 = lap("other", t0);
+  // At most MAX_INFLIGHT frames in flight. Nothing else waits for the
+  // GPU, so on a slow one (a phone, or SwiftShader in tests) frames would
+  // queue faster than they ran, and anything reading back -- or the next
+  // input -- would wait behind the whole backlog. Two, not one: with one,
+  // a frame was encoded only once the GPU had reported the last one done,
+  // so CPU and GPU never overlapped and the report's own delay came on
+  // top. The tick goes on regardless.
+  if (state.inflight >= MAX_INFLIGHT) { state.gpuDt = Math.min(1 / 30, state.gpuDt + dt); return; }
   activitySizes(Math.min(state.gpuDt + dt, 0.1));
   finishSplices(now);
+  t0 = lap("sizes", t0);
   const nTok = heatAndTokens();
+  t0 = performance.now();
   const enc = state.device.createCommandEncoder();
-  state.phys.step(enc, Math.min(state.gpuDt + dt, 1 / 30));
+  const ts = gpuTimer.begin();
+  state.phys.step(enc, state.gpuDt + dt, ts?.physics);
   if (view.crowding > 0) state.phys.occlusion(enc);
   const measured = wantTension(now) && state.phys.tension(enc);
   state.ren.orbitDist = state.cam.dist;
   state.gpuDt = 0;
-  state.ren.draw(enc, drawTarget(w, hgt), w, hgt, orbit(state.cam, w / hgt));
+  state.ren.draw(enc, drawTarget(w, hgt), w, hgt, orbit(state.cam, w / hgt), ts?.draw);
+  gpuTimer.resolve(enc);
   state.device.queue.submit([enc.finish()]);
+  gpuTimer.read();
   if (measured) takeTension(now);
-  state.inflight = true;
+  state.inflight++;
   state.gpuFrames++; state.gpuTotal = (state.gpuTotal || 0) + 1;
-  state.device.queue.onSubmittedWorkDone().then(() => { state.inflight = false; });
+  state.device.queue.onSubmittedWorkDone().then(() => { state.inflight--; });
+  lap("encode", t0);
+  prof.frames++;
 
   if (now - state.statT > 500) {
     const s = (now - state.statT) / 1000;
@@ -789,9 +819,67 @@ function loop(now) {
       ((rwOpts.tension || view.rewriteDebug) && rw.tenseStats ? `tension p10 ${pct(rw.tenseStats.p10)}  median ${pct(rw.tenseStats.p50)}  p90 ${pct(rw.tenseStats.p90)}  (${rw.tenseStats.below} slack, ${rw.tenseStats.above} taut of ${rw.tenseStats.n})\n` : "") +
       `window ${rw.stats.windows}: ${dl.filter(d => d.full.length).length} artificial / ${dl.length} deadlocks` +
       (params.repel > 0 && state.phys.spacingPeak !== undefined ? `\nspacing: busiest cell ${state.phys.spacingPeak} gates, room ${state.phys.gSlots}${state.phys.spacingPeak > state.phys.gSlots ? " (OVERFLOW: pairs missed; shorten the range)" : ""}` : "") +
-      (log.last ? `\nlast: ${log.last}` : "");
+      (log.last ? `\nlast: ${log.last}` : "") + profLine(s);
   }
 }
+
+// The profiler's lines for the readout, then reset. `s`: seconds covered.
+// Per animation frame: the tick, the rewriter and the rest run on every one;
+// the GPU work only on frames drawn (a frame is skipped while two are in
+// flight), and is shown per drawn frame.
+function profLine(s) {
+  const EVERY = new Set(["tick", "rewrite", "other"]);
+  const ms = (k) => (prof.ms[k] || 0) / Math.max(1, EVERY.has(k) ? prof.loops : prof.frames);
+  const keys = ["tick", "rewrite", "other", "sizes", "colours", "tokens", "upload", "encode"];
+  const cpu = keys.reduce((a, k) => a + ms(k), 0);
+  const ph = state.phys, sim = ph.simulated || 0;
+  let out = `\nframe cpu ${cpu.toFixed(1)} ms: ` + keys.map(k => `${k} ${ms(k).toFixed(1)}`).join(", ");
+  out += `\nphysics ${Math.round(100 * (sim - (prof.sim0 ?? sim)) / s)}% of real time`;
+  out += prof.gpu.n ? `  gpu: physics ${(prof.gpu.physics / prof.gpu.n).toFixed(1)} ms, draw ${(prof.gpu.draw / prof.gpu.n).toFixed(1)} ms` : gpuTimer.on ? "" : "  (no GPU timestamps in this browser)";
+  prof.ms = {}; prof.frames = 0; prof.loops = 0; prof.gpu = { physics: 0, draw: 0, n: 0 }; prof.sim0 = sim;
+  return out;
+}
+
+// GPU timestamps for the physics pass and the draw pass ("timestamp-query",
+// where the adapter offers it). One reading at a time: begin() hands out
+// the passes' timestampWrites only while none is being read back.
+const gpuTimer = {
+  on: false, busy: false,
+  init(device) {
+    if (!device.features.has("timestamp-query")) return;
+    this.on = true;
+    this.set = device.createQuerySet({ type: "timestamp", count: 4 });
+    this.res = device.createBuffer({ size: 32, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC });
+    this.stage = device.createBuffer({ size: 32, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+  },
+  begin() {
+    if (!this.on || this.busy || !state.ui?.view?.stats) return (this.cur = null);
+    return (this.cur = {
+      physics: { querySet: this.set, beginningOfPassWriteIndex: 0, endOfPassWriteIndex: 1 },
+      draw: { querySet: this.set, beginningOfPassWriteIndex: 2, endOfPassWriteIndex: 3 },
+    });
+  },
+  resolve(enc) {
+    if (!this.cur) return;
+    enc.resolveQuerySet(this.set, 0, 4, this.res, 0);
+    enc.copyBufferToBuffer(this.res, 0, this.stage, 0, 32);
+  },
+  read() {
+    if (!this.cur) return;
+    this.busy = true;
+    const physicsRan = state.phys.lastSteps > 0;
+    this.stage.mapAsync(GPUMapMode.READ).then(() => {
+      const t = new BigInt64Array(this.stage.getMappedRange().slice(0));
+      this.stage.unmap();
+      const d = (a, b) => Number(t[b] - t[a]) / 1e6;
+      if (t[3] > t[2]) {
+        prof.gpu.draw += d(2, 3);
+        prof.gpu.physics += physicsRan && t[1] > t[0] ? d(0, 1) : 0;
+        prof.gpu.n++;
+      }
+    }).catch(() => {}).finally(() => { this.busy = false; });
+  },
+};
 
 // Where a frame is drawn: the canvas, or (?offscreen) a texture of its size.
 function drawTarget(w, h) {
@@ -833,7 +921,8 @@ async function start() {
   if (!navigator.gpu) { msg("This view needs WebGPU, which this browser does not offer."); return; }
   const adapter = await navigator.gpu.requestAdapter();
   if (!adapter) { msg("No WebGPU adapter."); return; }
-  state.device = await adapter.requestDevice();
+  state.device = await adapter.requestDevice({ requiredFeatures: adapter.features.has("timestamp-query") ? ["timestamp-query"] : [] });
+  gpuTimer.init(state.device);
   state.device.lost.then((info) => msg(`The GPU device was lost: ${info.message}`));
   state.device.addEventListener?.("uncapturederror", (e) => { console.error("graph3d: WebGPU error:", e.error.message); state.lastError = e.error.message; });
   // ?offscreen: draw into a texture rather than the canvas, for headless

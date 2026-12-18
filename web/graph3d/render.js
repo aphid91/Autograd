@@ -534,7 +534,8 @@ export class Renderer {
   }
 
   // `cam`: { viewProj (16), eye, right, up (3 each) }.
-  draw(enc, view, w, h, cam) {
+  // `ts`: the pass's timestampWrites, for the frame profiler (main.js).
+  draw(enc, view, w, h, cam, ts = null) {
     if (!this.depthTex || this.depthTex.width !== w || this.depthTex.height !== h) {
       this.depthTex?.destroy();
       this.depthTex = this.device.createTexture({ size: [w, h], format: "depth24plus", usage: GPUTextureUsage.RENDER_ATTACHMENT });
@@ -566,6 +567,7 @@ export class Renderer {
     const pass = enc.beginRenderPass({
       colorAttachments: [{ view, clearValue: { r: bg[0], g: bg[1], b: bg[2], a: 1 }, loadOp: "clear", storeOp: "store" }],
       depthStencilAttachment: { view: this.depthTex.createView(), depthClearValue: 1, depthLoadOp: "clear", depthStoreOp: "store" },
+      ...(ts ? { timestampWrites: ts } : {}),
     });
     const go = ({ p, group }, verts, n) => { if (n > 0) { pass.setPipeline(p); pass.setBindGroup(0, group); pass.draw(verts, n); } };
     if (this.look.gateShape > 0) go(this.gates, 6, this.nGates); else go(this.boxes, 36, this.nGates);
