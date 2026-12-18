@@ -968,8 +968,9 @@ clump. **Physics > spacing** (strength, off at 0) and **spacing range**
 contact, (1 − d/R)², nothing at the cutoff R. This is the grid variant of
 Fruchterman and Reingold's layout.
 
-- **How:** a second, coarse hash over gates only, with cells one cutoff
-  wide, so the 27 around a gate hold every gate in range. The push is
+- **How** (first version; see "The search was rebuilt" below): a second,
+  coarse hash over gates only, with cells one cutoff wide, so the 27 around
+  a gate hold every gate in range. The push is
   applied as a velocity change, in a pass of its own before each
   substep's predict: each gate reads positions and writes only its own
   velocity, so there is no race. It costs three small dispatches over
@@ -984,17 +985,38 @@ Fruchterman and Reingold's layout.
   in 20 frames at 100, 0.034 at 400. Now there are 64 slots and a visited
   bucket is skipped, and it is 0.0024 and 0.0006, under the 0.003 baseline
   with spacing off.
-- **The bucket room is adaptive.** 64 slots were not enough once the
-  range went up: at a range of 16, cpu5_3's board layout already puts 80
-  gates in one cell, and at 32 it is 300. So about once a second while
-  spacing is on, main.js has `Physics.checkSpacing()` read the buckets'
-  counts back (one word a bucket) and resize the slots to the busiest
-  cell and half again (powers of two), or down when it is under a quarter.
-  The buffer is capped at 32 MB; past that the readout says OVERFLOW, and
-  pairs are being missed. The readout always shows the busiest cell and
-  the room. At range 32 on cpu5_3 it settled at 256 slots, busiest cell
-  80-140. A long range costs GPU time in proportion: each gate reads
-  every gate in 27 cells.
+- **The search was rebuilt for crowded boards** (BottomFeeder at a dense
+  setting: busiest cell 192 gates, spacing 50 ms of a frame's GPU time
+  against 0.5 ms for the whole draw). Two changes:
+  - **A sorted grid** (a counting sort: count each gate's bucket, scan the
+    counts into starts in one workgroup, scatter the gates into one array
+    bucket by bucket) with cells **half the cutoff wide**, so the 125
+    around a gate hold every gate in range. That scans about 15.6 R^3
+    against the old 27 R^3, and each cell's gates are read as one run of
+    `sorted` (position and charge together) rather than gathered from
+    slots. Nothing caps a cell -- the fixed slots, and the readback that
+    resized them (`checkSpacing()`), are gone -- and the buffers are a few
+    hundred KB instead of up to 32 MB. Two of the 125 cells can hash to
+    one bucket; a gate counts only in the cell it actually sits in, so that
+    bucket is never counted twice and a stranger hashed into it never
+    counts.
+  - **Physics > spacing every** (substeps, 8 by default: once a frame).
+    The force is worked out into a buffer, as an acceleration per gate,
+    every that many substeps, counted across frames, and applied every
+    substep (`apply`). Momentum is still conserved: each pair's force is
+    the same from both ends whenever it is worked out.
+  - Candidate checks per gate, per frame, gates spread evenly: old
+    27 x D per substep, 8 substeps a frame; new 125 x D / 8 per working-out
+    (D the gates in a range-wide cell). That is 1.7x fewer at "every 1" and
+    13.8x at "every 8", before the memory-access gain. Not measured here:
+    SwiftShader runs the bead physics on the CPU at about 4 s a frame on
+    BottomFeeder, which swamps the spacing either way. The readout's "gpu:
+    physics" line is the number to read on a real GPU.
+  - The browser check compares the grid's force with a brute-force sum
+    over every pair, on frozen positions, at range 12 with every gate its
+    own size (size exponent 3); scripted checks agreed to a few parts in a
+    million on CPU experiments at ranges 4 and 16 and on BottomFeeder at 6
+    (66,468 pairs).
 - **The browser check's spacing phase** measures from a *settled* state, a
   baseline window with spacing off and then one with it on. Measured
   straight after the earlier phases, the speed clamp (a safety valve that

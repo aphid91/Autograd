@@ -767,8 +767,6 @@ function loop(now) {
     sound.info = `${state.audio.rec.cands.length} runs${m ? ` · ${m.active} sounding · peak ${m.peak.toFixed(2)}` : ""}\nretuned ${st.retunes}${st.reconfigs ? ` · reconfigured ${st.reconfigs}` : ""}`;
     if (now - (state.meterAt || 0) > 250) { state.meterAt = now; editorPanel.setMeter(m ? `voices ${m.voices}/${m.limit} · sounding ${m.active}\npeak ${m.peak.toFixed(2)} · lag ${Math.round(m.lagMs)} ms\n${sound.info}` : sound.info); }
   }
-  // The spacing search's bucket room follows the busiest cell (Physics.checkSpacing()).
-  if (params.repel > 0 && state.phys && now - (state.spacingAt || 0) > 1000) { state.spacingAt = now; state.phys.checkSpacing().catch(() => {}); }
   if (state.flash) { const k = Math.exp(-1.2 * dt); for (let i = 0; i < state.flash.length; i++) state.flash[i] *= k; }
   slewSizes(dt);
   stepCamGo(dt);
@@ -818,7 +816,7 @@ function loop(now) {
       (view.rewriteDebug && state.rwCounts ? `debug: ${RW_NAMES.map((k, i) => state.rwCounts[i] ? `${k} ${state.rwCounts[i]}` : "").filter(Boolean).join(", ")}\n` : "") +
       ((rwOpts.tension || view.rewriteDebug) && rw.tenseStats ? `tension p10 ${pct(rw.tenseStats.p10)}  median ${pct(rw.tenseStats.p50)}  p90 ${pct(rw.tenseStats.p90)}  (${rw.tenseStats.below} slack, ${rw.tenseStats.above} taut of ${rw.tenseStats.n})\n` : "") +
       `window ${rw.stats.windows}: ${dl.filter(d => d.full.length).length} artificial / ${dl.length} deadlocks` +
-      (params.repel > 0 && state.phys.spacingPeak !== undefined ? `\nspacing: busiest cell ${state.phys.spacingPeak} gates, room ${state.phys.gSlots}${state.phys.spacingPeak > state.phys.gSlots ? " (OVERFLOW: pairs missed; shorten the range)" : ""}` : "") +
+      (params.repel > 0 ? `\nspacing: worked out every ${Math.max(1, params.repelEvery | 0)} substeps of ${Math.max(1, params.substeps | 0)} a frame` : "") +
       (log.last ? `\nlast: ${log.last}` : "") + profLine(s);
   }
 }

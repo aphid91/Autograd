@@ -227,7 +227,9 @@ export class Panel {
     slider(ph, P, "repel", "spacing", { to: (x) => (x <= 0 ? 0 : 0.1 * 1e4 ** x), from: (v) => (v <= 0 ? 0 : Math.log(v / 0.1) / Math.log(1e4)) }, { fmt: (v) => (v > 0 ? v.toFixed(v < 10 ? 2 : 0) : "off"), on: onP,
       help: "A soft push between gates, strongest when they touch, gone at the range. Gives the tangle volume as runs shrink and pull it together." });
     slider(ph, P, "repelRange", "spacing range", lin, { min: 1, max: 32, step: 0.5, on: onP,
-      help: "How far the spacing push reaches, in tiles (times gate scale). Long ranges cost more: the readout shows the busiest cell of the search." });
+      help: "How far the spacing push reaches, in tiles (times gate scale). Long ranges cost more: each gate looks at every gate within it." });
+    slider(ph, P, "repelEvery", "spacing every", lin, { min: 1, max: 32, step: 1, fmt: (v) => `${Math.round(v)} substep${Math.round(v) === 1 ? "" : "s"}`, on: onP,
+      help: "How often the spacing push is worked out, in substeps (8 a frame by default); it is applied every substep in between. The push is slow to change, so once a frame (8) looks the same as every substep (1) for an eighth of the cost; a very strong push may want it more often. Compare by watching for jitter in tight clumps." });
     slider(ph, P, "sizeExp", "size exponent", lin, { max: 4, step: 0.1, fmt: (v) => v.toFixed(1), on: onP,
       help: "How a gate's size sets its mass and its spacing push: both scale as size to this power, size being the side of its box times its activity size. 0 is the old physics: mass by footprint, every gate pushing alike. 3 is solid bodies: twice the size, eight times the mass and the push. Big busy gates then shove the rest apart and strain their noodles." });
     slider(ph, P, "restEase", "splice time (s)", lin, { max: 5, step: 0.05, fmt: (v) => (v > 0 ? v.toFixed(2) : "instant"), on: onP,

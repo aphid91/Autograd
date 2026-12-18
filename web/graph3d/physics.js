@@ -47,6 +47,9 @@ export const DEFAULTS = {
   // contact, in cells/s^2 for a one-mass body. 0 off.
   repel: 0,
   repelRange: 4,
+  // Substeps between workings-out of the spacing force; it is applied
+  // every substep. 8 is once a frame at the default 8 substeps.
+  repelEvery: 8,
   // The sizes, all slewed by main.js (a slider sets a target):
   gateScale: 1,       // gates' size, ports and collision spheres with them
   restScale: 1,       // bead-to-bead rest length (one tile at 1); a port's rest follows
@@ -63,7 +66,7 @@ const SLOTS = 8;                 // hash-bucket capacity
 // clump holds many gates, and a pair seen from one end only breaks the
 // symmetry the force relies on: at 16 the centre of mass drifted with the
 // strength (0.012 cells in 20 frames at 100, 0.034 at 400).
-const G_SLOTS = 64;
+
 const WG = 64;
 
 const COMMON = /* wgsl */ `
@@ -74,7 +77,7 @@ struct Params {
   portBase: u32, sphereBase: u32, slots: u32, seed: u32,
   collide: u32, maxSpeed: f32, gateScale: f32, restScale: f32,
   relax: f32, cellSize: f32, nSpawn: u32, pad2: u32,
-  repel: f32, repelCell: f32, gHashMask: u32, gSlots: u32,
+  repel: f32, repelCell: f32, gHashMask: u32, pad6: u32,
   now: f32, easeTau: f32, sizeExp: f32, pad4: u32,
   aoCell: f32, aoMask: u32, aoSlots: u32, pad5: u32,
 };
@@ -474,70 +477,126 @@ const VELOCITY = COMMON + /* wgsl */ `
 }
 `;
 
-// --- spacing: a soft repulsion between gates, through a coarse gate-only hash ----
-// Cells one cutoff wide (repelCell), so the 27 around a gate hold every gate
-// in range. The push is applied as a velocity change before the predict
-// pass, in a pass of its own: each gate reads only positions (gs) and
-// writes only its own velocity, so there is no race. Every pair sees the
-// same force from both ends, divided by each gate's own mass: momentum is
-// conserved, as the solver's corrections now are. The force is the product
-// of the two gates' charges (chargeOf(): 1 at the default size exponent),
-// still the same from both ends.
+// --- spacing: a soft repulsion between gates, through a sorted grid -----------------
+// Every gate within R = repelCell of another pushes it away with
+// (1 - d/R)^2 times their two charges (chargeOf(): 1 at the default size
+// exponent), the same force from both ends, divided by each gate's own
+// mass: momentum is conserved.
+//
+// The search is a SORTED grid (a counting sort, Green's particle method):
+// cells half the cutoff wide, so the 5^3 around a gate hold every gate in
+// range while scanning about half the volume the old cutoff-wide 27 cells
+// did, and each cell's gates sit together in one array (`sorted`: position
+// and charge), so a cell is read as one run rather than gathered from
+// scattered slots. Nothing caps a cell -- the old fixed slots could
+// overflow, dropping pairs from one end -- and the buffers are a few
+// hundred KB rather than tens of MB.
+//
+//   clear    every bucket's count to 0
+//   count    each gate's bucket (a hash of its cell) and its rank in it
+//   scan     the counts into each bucket's start (one workgroup)
+//   scatter  each gate into its bucket's run of `sorted`
+//   force    each gate sums the pushes from the 125 cells around it, into
+//            `accel` as an acceleration
+//   apply    every substep: velocity += accel * dt
+//
+// The first five run every `repelEvery` substeps (Physics.step()), the
+// last every substep: the push is a soft, slowly changing force, so one
+// worked out from the positions at a substep holds for the next few.
+// Two cells of the 125 can hash to one bucket; a gate counts only in the
+// cell it actually sits in, so that bucket's gates are never counted
+// twice, and a stranger hashed into it never counts at all.
 const SPACING = COMMON + /* wgsl */ `
 @group(0) @binding(1) var<storage, read> gs: array<vec4f>;
 @group(0) @binding(2) var<storage, read_write> gvel: array<vec4f>;
-@group(0) @binding(3) var<storage, read_write> ggrid: array<atomic<u32>>;
-@group(0) @binding(4) var<storage, read> stat: array<vec4f>;
+@group(0) @binding(3) var<storage, read> stat: array<vec4f>;
+@group(0) @binding(4) var<storage, read_write> counts: array<atomic<u32>>;   // per bucket: count, then start
+@group(0) @binding(5) var<storage, read_write> keys: array<vec2u>;           // per gate: bucket, rank (then sorted index)
+@group(0) @binding(6) var<storage, read_write> sorted: array<vec4f>;         // position, charge, bucket by bucket
+@group(0) @binding(7) var<storage, read_write> accel: array<vec4f>;          // per gate: acceleration
 fn massK(g: u32) -> f32 { return pow(max(stat[g * 2u].z, 1e-3), P.sizeExp); }
 fn chargeOf(g: u32) -> f32 {
   let h = stat[g * 2u];
   return pow(max(h.z, 1e-3) * sqrt(max(4.0 * h.x * h.y, 1.0)), P.sizeExp);
 }
-fn gcell(x: vec3f) -> vec3i { return vec3i(floor(x / P.repelCell)); }
+fn gcell(x: vec3f) -> vec3i { return vec3i(floor(x / (P.repelCell * 0.5))); }
 fn gbucket(c: vec3i) -> u32 {
   return ((u32(c.x) * 73856093u) ^ (u32(c.y) * 19349663u) ^ (u32(c.z) * 83492791u)) & P.gHashMask;
 }
 @compute @workgroup_size(${WG}) fn clear(@builtin(global_invocation_id) id: vec3u) {
-  if (id.x <= P.gHashMask) { atomicStore(&ggrid[id.x], 0u); }
+  if (id.x <= P.gHashMask) { atomicStore(&counts[id.x], 0u); }
 }
-@compute @workgroup_size(${WG}) fn insert(@builtin(global_invocation_id) id: vec3u) {
+@compute @workgroup_size(${WG}) fn count(@builtin(global_invocation_id) id: vec3u) {
   let g = id.x;
   if (g >= P.nGates) { return; }
   let b = gbucket(gcell(gs[g * 2u].xyz));
-  let k = atomicAdd(&ggrid[b], 1u);
-  if (k < P.gSlots) { atomicStore(&ggrid[P.gHashMask + 1u + b * P.gSlots + k], g); }
+  keys[g] = vec2u(b, atomicAdd(&counts[b], 1u));
 }
-@compute @workgroup_size(${WG}) fn push(@builtin(global_invocation_id) id: vec3u) {
+// An exclusive scan of every bucket's count, in place, by one workgroup:
+// each thread sums its own stretch, the 256 sums are scanned in shared
+// memory, and each thread then writes its stretch's starts.
+var<workgroup> part: array<u32, 256>;
+@compute @workgroup_size(256) fn scan(@builtin(local_invocation_id) lid: vec3u) {
+  let n = P.gHashMask + 1u; let per = (n + 255u) / 256u; let a = lid.x * per;
+  var sum = 0u;
+  for (var i = 0u; i < per; i++) { let k = a + i; if (k < n) { sum += atomicLoad(&counts[k]); } }
+  part[lid.x] = sum;
+  workgroupBarrier();
+  for (var o = 1u; o < 256u; o = o * 2u) {
+    var v = 0u;
+    if (lid.x >= o) { v = part[lid.x - o]; }
+    workgroupBarrier();
+    part[lid.x] += v;
+    workgroupBarrier();
+  }
+  var run = 0u;
+  if (lid.x > 0u) { run = part[lid.x - 1u]; }
+  for (var i = 0u; i < per; i++) {
+    let k = a + i;
+    if (k < n) { let c = atomicLoad(&counts[k]); atomicStore(&counts[k], run); run += c; }
+  }
+}
+@compute @workgroup_size(${WG}) fn scatter(@builtin(global_invocation_id) id: vec3u) {
+  let g = id.x;
+  if (g >= P.nGates) { return; }
+  let k = keys[g];
+  let j = atomicLoad(&counts[k.x]) + k.y;
+  sorted[j] = vec4f(gs[g * 2u].xyz, chargeOf(g));
+  keys[g] = vec2u(k.x, j);
+}
+@compute @workgroup_size(${WG}) fn force(@builtin(global_invocation_id) id: vec3u) {
   let g = id.x;
   if (g >= P.nGates) { return; }
   let p4 = gs[g * 2u];
-  if (p4.w == 0.0) { return; }
-  let x = p4.xyz; let R = P.repelCell;
+  if (p4.w == 0.0) { accel[g] = vec4f(0.0); return; }
+  let x = p4.xyz; let R = P.repelCell; let me = keys[g].y;
+  let n = P.gHashMask + 1u;
   var f = vec3f(0.0);
   let c0 = gcell(x);
-  // Two of the 27 cells can hash to one bucket: visiting it twice would
-  // count its gates twice, from this end only -- another asymmetry.
-  var seen: array<u32, 27>;
-  var ns = 0u;
-  for (var dz = -1; dz <= 1; dz++) { for (var dy = -1; dy <= 1; dy++) { for (var dx = -1; dx <= 1; dx++) {
-    let b = gbucket(c0 + vec3i(dx, dy, dz));
-    var dup = false;
-    for (var q = 0u; q < ns; q++) { if (seen[q] == b) { dup = true; } }
-    if (dup) { continue; }
-    seen[ns] = b; ns++;
-    let cnt = min(atomicLoad(&ggrid[b]), P.gSlots);
-    for (var k = 0u; k < cnt; k++) {
-      let o = atomicLoad(&ggrid[P.gHashMask + 1u + b * P.gSlots + k]);
-      if (o == g) { continue; }
-      let d = x - gs[o * 2u].xyz; let len = length(d);
+  for (var dz = -2; dz <= 2; dz++) { for (var dy = -2; dy <= 2; dy++) { for (var dx = -2; dx <= 2; dx++) {
+    let c = c0 + vec3i(dx, dy, dz);
+    let b = gbucket(c);
+    let start = atomicLoad(&counts[b]);
+    var end = P.nGates;
+    if (b + 1u < n) { end = atomicLoad(&counts[b + 1u]); }
+    for (var j = start; j < end; j++) {
+      if (j == me) { continue; }
+      let q = sorted[j];
+      if (any(gcell(q.xyz) != c)) { continue; }
+      let d = x - q.xyz; let len = length(d);
       if (len >= R || len < 1e-6) { continue; }
       let s = 1.0 - len / R;
-      f += (d / len) * (s * s * chargeOf(o));
+      f += (d / len) * (s * s * q.w);
     }
   }}}
-  // A force, so the velocity change is f / M: heavy gates move less.
+  // A force, so the acceleration is f / M: heavy gates move less.
+  accel[g] = vec4f(f * (P.repel * chargeOf(g) * p4.w / massK(g)), 0.0);
+}
+@compute @workgroup_size(${WG}) fn apply(@builtin(global_invocation_id) id: vec3u) {
+  let g = id.x;
+  if (g >= P.nGates) { return; }
   let v = gvel[g * 2u];
-  gvel[g * 2u] = vec4f(v.xyz + f * (P.repel * P.dt * chargeOf(g) * p4.w / massK(g)), v.w);
+  gvel[g * 2u] = vec4f(v.xyz + accel[g].xyz * P.dt, v.w);
 }
 `;
 
@@ -792,7 +851,7 @@ export class Physics {
       gs0: buf(nG * 32), gs1: buf(nG * 32), gprev: buf(nG * 32), gvel: buf(nG * 32),
       stat: buf(stat.byteLength),
       grid: buf((H + H * SLOTS) * 4),
-      ggrid: buf((this.GH + this.GH * G_SLOTS) * 4),
+      gcounts: buf(this.GH * 4), gkeys: buf(nG * 8), gsorted: buf(nG * 16), gforce: buf(nG * 16),
       agrid: buf((Math.min(H, 1 << 16) * (1 + AO_SLOTS)) * 4),
       ao: buf((nB + nG) * 4),
       runs: buf(Math.max(1, graph.runChain.length) * 16),
@@ -832,7 +891,7 @@ export class Physics {
       return { layout, pipes, group: (bufs) => device.createBindGroup({ layout, entries: [B.params, ...bufs].map((b, i) => ({ binding: i, resource: { buffer: b } })) }) };
     };
     const pr = mk(PREDICT, ["w", "w", "w", "w", "w", "w", "r", "r"], ["beads", "gates"]);
-    const spc = mk(SPACING, ["r", "w", "w", "r"], ["clear", "insert", "push"]);
+    const spc = mk(SPACING, ["r", "w", "r", "w", "w", "w", "w"], ["clear", "count", "scan", "scatter", "force", "apply"]);
     const ha = mk(HASH, ["r", "r", "r", "w", "r"], ["clear", "insert"]);
     const sp = mk(SPLICE, ["w", "w", "w", "w", "r", "r", "r", "w"], ["main", "link"]);
     this.mkSpawn = () => [sp.pipes, sp.group([B.pos0, B.pos1, B.prev, B.vel, B.gs0, B.stat, B.born, B.rest])];
@@ -854,50 +913,10 @@ export class Physics {
     const tk = mk(TENSION, ["r", "r", "r", "r", "r", "w"], ["main"]);
     this.k.tension = [tk.pipes, tk.group([B.pos0, B.gs0, B.stat, B.rest, B.runs, B.tension])];
     this.tensionBusy = false;
-    this.mkSpacing = () => [spc.pipes, spc.group([B.gs0, B.gvel, B.ggrid, B.stat])];
-    this.k.spacing = this.mkSpacing();
-    this.gSlots = G_SLOTS;
+    this.k.spacing = [spc.pipes, spc.group([B.gs0, B.gvel, B.stat, B.gcounts, B.gkeys, B.gsorted, B.gforce])];
+    this.spaceTick = 0;      // substeps since the spacing force was last worked out
     this.paramsData = new ArrayBuffer(144);
     this.layoutBoard();
-  }
-
-  // The spacing hash's bucket room follows the busiest cell. A long range
-  // makes cells wide (a range of 16 already put 80 gates in one cell of
-  // cpu5_3's board layout, against 64 slots), and a bucket that overflows
-  // drops pairs from one end only, which is not momentum-conserving. Read
-  // the buckets' counts back now and then (main.js, about once a second
-  // while spacing is on) and resize: up to the busiest cell and half again,
-  // down when it is under a quarter. Capped at 32 MB of buckets; past that
-  // the readout says so.
-  async checkSpacing() {
-    if (this.spacingBusy || !(this.p.repel > 0)) return;
-    this.spacingBusy = true;
-    try {
-      const buf = this.b.ggrid, bytes = this.GH * 4;
-      const dst = this.device.createBuffer({ size: bytes, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
-      const enc = this.device.createCommandEncoder();
-      enc.copyBufferToBuffer(buf, 0, dst, 0, bytes);
-      this.device.queue.submit([enc.finish()]);
-      await dst.mapAsync(GPUMapMode.READ);
-      const counts = new Uint32Array(dst.getMappedRange());
-      let peak = 0;
-      for (let i = 0; i < counts.length; i++) if (counts[i] > peak) peak = counts[i];
-      dst.unmap(); dst.destroy();
-      if (buf !== this.b.ggrid) return;   // resized meanwhile
-      this.spacingPeak = peak;
-      const cap = Math.max(G_SLOTS, 2 ** Math.floor(Math.log2((32 << 20) / 4 / this.GH)));
-      let want = this.gSlots;
-      if (peak > this.gSlots) want = Math.min(cap, 2 ** Math.ceil(Math.log2(peak * 1.5)));
-      else if (peak * 4 < this.gSlots) want = Math.max(G_SLOTS, 2 ** Math.ceil(Math.log2(Math.max(1, peak) * 1.5)));
-      this.spacingCap = cap;
-      if (want === this.gSlots) return;
-      const old = this.b.ggrid;
-      this.b.ggrid = this.device.createBuffer({ size: (this.GH + this.GH * want) * 4, usage: STORAGE });
-      this.gSlots = want;
-      this.k.spacing = this.mkSpacing();
-      // A frame already submitted may still use the old one.
-      this.device.queue.onSubmittedWorkDone().then(() => old.destroy());
-    } finally { this.spacingBusy = false; }
   }
 
   // The packed static gate data: headers, ports (their links change with
@@ -1113,7 +1132,7 @@ export class Physics {
     u[16] = p.collide ? 1 : 0; f[17] = 60; f[18] = p.gateScale; f[19] = p.restScale;
     // A hash cell must span the widest contact, or a 27-cell search misses it.
     f[20] = p.relax; f[21] = Math.max(1, 2 * beadR, beadR + sphR, 2 * sphR);
-    f[24] = p.repel || 0; f[25] = Math.max(0.5, (p.repelRange || 4) * p.gateScale); u[26] = this.GH - 1; u[27] = this.gSlots;
+    f[24] = p.repel || 0; f[25] = Math.max(0.5, (p.repelRange || 4) * p.gateScale); u[26] = this.GH - 1;
     const pass = enc.beginComputePass(ts ? { timestampWrites: ts } : undefined);
     const run = ([pipes, group], entry, n) => {
       if (n <= 0) return;
@@ -1147,9 +1166,16 @@ export class Physics {
     // linked (main), then the old last beads' links rewritten (link) once
     // every born bead has read them.
     if (born.length) { run(this.k.spawn, "main", born.length); run(this.k.spawn, "link", born.length); }
+    // Spacing: the force worked out every `repelEvery` substeps (counted
+    // across frames), applied every substep. Switched on, it is worked out
+    // at once: the force buffer holds whatever it last held.
+    const every = Math.max(1, p.repelEvery | 0);
+    if (!(p.repel > 0)) this.spaceTick = 0;
     for (let s = 0; s < n; s++) {
       if (p.repel > 0) {
-        run(this.k.spacing, "clear", this.GH); run(this.k.spacing, "insert", this.nG); run(this.k.spacing, "push", this.nG);
+        if (this.spaceTick % every === 0) this.spacingForce(run);
+        this.spaceTick++;
+        run(this.k.spacing, "apply", this.nG);
       }
       run(this.k.predict, "beads", this.nB); run(this.k.predict, "gates", this.nG);
       if (p.collide) { run(this.k.hash, "clear", this.H); run(this.k.hash, "insert", this.nB + this.nS); }
@@ -1161,6 +1187,32 @@ export class Physics {
     }
     pass.end();
     return n;
+  }
+
+  // The spacing force's passes (SPACING), into `run` -- a dispatcher on a
+  // compute pass whose params are written.
+  spacingForce(run) {
+    run(this.k.spacing, "clear", this.GH);
+    run(this.k.spacing, "count", this.nG);
+    run(this.k.spacing, "scan", 1);     // exactly one workgroup (of 256): run() dispatches ceil(n / 64)
+    run(this.k.spacing, "scatter", this.nG);
+    run(this.k.spacing, "force", this.nG);
+  }
+
+  // For tests: the spacing force worked out now, from the positions as
+  // they stand, read back (an acceleration per gate, xyz + 0). The params
+  // are the last step()'s.
+  async spacingNow() {
+    const enc = this.device.createCommandEncoder(), pass = enc.beginComputePass();
+    const run = ([pipes, group], entry, n) => {
+      if (n <= 0) return;
+      pass.setPipeline(pipes[entry]); pass.setBindGroup(0, group);
+      pass.dispatchWorkgroups(Math.ceil(n / WG));
+    };
+    this.spacingForce(run);
+    pass.end();
+    this.device.queue.submit([enc.finish()]);
+    return new Float32Array(await this.readBuffer(this.b.gforce));
   }
 
   // For tests and debugging: the bead positions and gate states, read back.

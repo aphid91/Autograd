@@ -5260,7 +5260,10 @@ algorithm), not an editor: nothing in 3D edits the board.
   Reset. A **size exponent** (0 by default, the old
   physics) scales gates' mass and spacing push with their size. See
   graph3d.md, "Rewrites in place, and a stream of shrinks" and "Tension,
-  splices, and mass by size".
+  splices, and mass by size". Spacing searches a sorted grid of half-range
+  cells and is worked out every **spacing every** substeps; physics
+  substeps are a fixed length, so a slow frame slows the physics rather
+  than changing it; the readout profiles CPU and GPU time per frame.
 - `tests/graph3d.test.mjs` holds the graph to the sim,
   `tests/graph3d_rewrite.test.mjs` the resizing and the rules, and
   `tests/graph3d_status.test.mjs` the colours against the editor's rules,

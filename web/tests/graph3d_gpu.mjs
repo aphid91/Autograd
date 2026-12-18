@@ -384,6 +384,39 @@ await page.evaluate(() => { window.graph3d.phys.p.repel = 40; });
 const sized = await comMove(20);
 console.log("spacing, sized:", { baseline: baseSized.toFixed(4), withSpacing: sized.toFixed(4) });
 if (!(sized < baseSized + 0.01)) await fail(`spacing with size exponent 3: the centre of mass drifted ${sized} (baseline ${baseSized})`);
+// The sorted grid finds exactly the pairs a brute-force sum does: the
+// force it works out (Physics.spacingNow(), an acceleration per gate)
+// against every pair on the host, on the same frozen positions, at a long
+// range (cells hold many gates) with every gate its own size.
+await page.evaluate(() => { const p = window.graph3d.phys.p; p.repelRange = 12; });
+await frames(3);   // the params carry the range
+await page.evaluate(() => { window.graph3d.phys.p.speed = 0; });
+await frames(3);
+const grid = await page.evaluate(async () => {
+  const s = window.graph3d, ph = s.phys, g = s.graph, p = ph.p;
+  const gpu = await ph.spacingNow(), rd = await ph.read();
+  const R = Math.max(0.5, p.repelRange * p.gateScale), e = p.sizeExp || 0, nG = ph.nG;
+  const sc = (i) => Math.fround(ph.gScale ? ph.gScale[i] : 1);
+  const q = (i) => Math.pow(Math.max(sc(i), 1e-3) * Math.sqrt(Math.max(g.gates[i].w * g.gates[i].h, 1)), e);
+  let worst = 0, pairs = 0;
+  for (let i = 0; i < nG; i++) {
+    let fx = 0, fy = 0, fz = 0;
+    for (let j = 0; j < nG; j++) {
+      if (j === i) continue;
+      const dx = rd.gates[i * 8] - rd.gates[j * 8], dy = rd.gates[i * 8 + 1] - rd.gates[j * 8 + 1], dz = rd.gates[i * 8 + 2] - rd.gates[j * 8 + 2], d = Math.hypot(dx, dy, dz);
+      if (d >= R || d < 1e-6) continue;
+      pairs++;
+      const t = 1 - d / R, k = t * t * q(j) / d;
+      fx += dx * k; fy += dy * k; fz += dz * k;
+    }
+    const w = rd.gates[i * 8 + 3], m = w === 0 ? 0 : p.repel * q(i) * w / Math.pow(Math.max(sc(i), 1e-3), e);
+    const a = [fx * m, fy * m, fz * m];
+    worst = Math.max(worst, Math.hypot(a[0] - gpu[i * 4], a[1] - gpu[i * 4 + 1], a[2] - gpu[i * 4 + 2]) / Math.max(1, Math.hypot(...a)));
+  }
+  return { pairs, worst };
+});
+console.log("spacing grid vs brute force:", grid);
+if (!(grid.pairs > 1000) || !(grid.worst < 1e-4)) await fail(`the spacing grid disagrees with a brute-force sum: ${JSON.stringify(grid)}`);
 
 const bad = errors.filter(e => !/GPU stall due to ReadPixels|powerPreference|Unrecognized feature/.test(e));
 if (bad.length) await fail(`browser errors:\n${bad.join("\n")}`);
