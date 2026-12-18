@@ -5651,7 +5651,8 @@ nothing at all -- three checks that could not fail.
 | `fastsim.js` | the fast tick: `Sim`'s step compiled into typed arrays, Sources folded exactly; what the worker ticks with (see "The fast tick") |
 | `wasmsim.js` | the fast tick in WebAssembly: a FastSim whose arrays live in the module's memory and whose step is `fastsim.wasm` (see "The WebAssembly tick") |
 | `wasm/fastsim.c`, `fastsim.wasm` | the step in C, and its build (committed; `tools/build_wasm.sh`). The desktop viewer compiles the same file natively: see the root CLAUDE.md |
-| `simbundle.js` | a board ready to tick, as one block of bytes for the desktop viewer |
+| `simbundle.js` | a board ready to tick, and its 3D graph, as one block of bytes for the desktop viewer |
+| `viewerlink.js`, `bundleworker.js` | Board > Send to 3D viewer: the board to the desktop viewer on this computer (see the root CLAUDE.md), and the worker that packs it |
 | `chunktap.js` | the fast tick's audio: run activity and binned fires per chunk of ticks, for the synth (see "Chunked audio") |
 | `graph3d.html`, `graph3d/*.js` | Graph3D, the 3D spring-graph view (see [graph3d.md](graph3d.md)): `graph.js` the model (pure), `rewrite.js` runs that grow and shrink (pure), `tension.js` how stretched each run is (pure), `physics.js` the WebGPU solver, `render.js` the WebGPU renderer, `status.js` the editor's colours over the fast tick (pure), `presets.js` its presets (pure), `audio3d.js` its sound (the editor's synth on the fast tick; rewrites retune), `editorpanel.js` the editor's own View and Audio folders mounted in the 3D page (shared settings and presets), `panel.js` its Tweakpane, `main.js` the page |
 | `flow.js` | where items are drawn: belt paths, the machines' internal links and wait points, the tick animated from the forecast |

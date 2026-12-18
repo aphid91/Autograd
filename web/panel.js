@@ -118,6 +118,8 @@ export class Panel {
     board.addButton({ title: "Fit board" }).on("click", () => cb.onFit());
     // Graph3D (graph3d.md): this board as a tangle of springs, in a new tab.
     board.addButton({ title: "Open in 3D view" }).on("click", () => cb.onOpen3D?.());
+    // The same on the desktop viewer, a program on this computer (viewerlink.js).
+    board.addButton({ title: "Send to 3D viewer" }).on("click", () => cb.onSendToViewer?.());
 
     // Browser saves: the board as it stands, kept in this browser under a
     // name. The list below picks one to load, download as an .npz, or

@@ -4771,6 +4771,24 @@ async function open3D() {
   location.href = `graph3d.html?board=${encodeURIComponent(VIEW3D_SAVE)}`;
 }
 
+// Board > Send to 3D viewer: the board to the desktop viewer, if it is
+// running. Nothing here changes: not the board, not the history, not the sim.
+// A lifted selection is not on the board, so it is not sent.
+let sending = false;
+async function sendBoardToViewer() {
+  if (!board || sending) return;
+  sending = true;
+  try {
+    const { sendToViewer } = await import("./viewerlink.js");
+    await sendToViewer(await board.toNpz(), boardName || "");
+    toast("Sent to the 3D viewer");
+  } catch (err) {
+    toast(err.message, 7000);
+  } finally {
+    sending = false;
+  }
+}
+
 async function saveLocal(name) {
   if (!board) return;
   name = name || "board";
@@ -5267,6 +5285,7 @@ async function init() {
     onSeed: (row, on, v) => { if (!pickable(row)) { syncInspect(); return; } board.setSeed(row, on, v); shell.setInspectValue(handValueOf(row)); redraw(); },
     onSaveLocal: (name) => saveLocal(name),
     onOpen3D: () => open3D(),
+    onSendToViewer: () => sendBoardToViewer(),
     onLoadLocal: (name) => loadLocal(name),
     onExportLocal: (name) => exportLocal(name),
     onDeleteLocal: (name) => deleteLocal(name),

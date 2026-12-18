@@ -11,7 +11,7 @@ from pathlib import Path
 
 import numpy as np
 
-VERSION = 1
+VERSION = 2
 MAKE = Path(__file__).resolve().parent / "make_bundle.mjs"
 
 

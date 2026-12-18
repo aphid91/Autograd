@@ -1,0 +1,106 @@
+"""The scene as GL buffers, written by CUDA straight from the physics
+(cuda/geometry.cu). Nothing here passes through the CPU but the colours and
+the tokens' places.
+
+`verts` and `segments` are in optix_curves' format, for its renderer to take
+as they are: noodles, then ports, then tokens.
+"""
+
+import cupy as cp
+import numpy as np
+from cuda.bindings import runtime as cudart
+
+from .graph import BEAD_START, DST, LENGTH, SRC
+from .physics import launch, module
+
+PIECES = 6                    # round segments a spring is drawn in
+PORT_R = 0.12
+GEO = np.dtype([(n, "u4") for n in "nSprings pieces nPorts nTokens tokenSlots portBase portVerts tokenVerts".split()]
+               + [(n, "f4") for n in "gateScale noodleR tokenR portR".split()]
+               + [(n, "u4") for n in "nGates spare0 spare1 spare2".split()])
+
+
+def check(result):
+    if result[0] != cudart.cudaError_t.cudaSuccess:
+        raise RuntimeError(f"CUDA: {result[0]}")
+    return result[1:] if len(result) > 2 else result[1] if len(result) > 1 else None
+
+
+class Shared:
+    """A GL buffer of vec4s that CUDA writes."""
+
+    def __init__(self, ctx, count):
+        self.count = max(1, count)
+        self.gl = ctx.buffer(reserve=self.count * 16)
+        self.resource = check(cudart.cudaGraphicsGLRegisterBuffer(
+            int(self.gl.glo), cudart.cudaGraphicsRegisterFlags.cudaGraphicsRegisterFlagsWriteDiscard))
+
+    def __enter__(self):
+        check(cudart.cudaGraphicsMapResources(1, self.resource, 0))
+        ptr, size = check(cudart.cudaGraphicsResourceGetMappedPointer(self.resource))
+        memory = cp.cuda.UnownedMemory(int(ptr), int(size), self)
+        return cp.ndarray((self.count, 4), "f4", cp.cuda.MemoryPointer(memory, 0))
+
+    def __exit__(self, *_):
+        # Queued after the kernels that write it, and GL waits for both.
+        check(cudart.cudaGraphicsUnmapResources(1, self.resource, 0))
+
+    def release(self):
+        if self.resource is not None:
+            check(cudart.cudaGraphicsUnregisterResource(self.resource))
+            self.resource = None
+            self.gl.release()
+
+
+class Geometry:
+    def __init__(self, ctx, graph, phys):
+        self.graph, self.phys = graph, phys
+        n_springs, n_ports, n_tokens = len(graph.springs), graph.n_ports, graph.item_cap
+        self.n_springs, self.n_ports, self.n_tokens = n_springs, n_ports, n_tokens
+        tube_verts = n_springs * (PIECES + 1)
+        self.port_verts, self.token_verts = tube_verts, tube_verts + 2 * n_ports
+        self.n_verts = self.token_verts + 2 * n_tokens
+        starts = (np.arange(n_springs)[:, None] * (PIECES + 1) + np.arange(PIECES)).ravel()
+        balls = tube_verts + 2 * np.arange(n_ports + n_tokens)
+        segments = np.concatenate([starts, balls]).astype("u4")
+        self.n_segments = len(segments)
+        self.segments = ctx.buffer(segments.tobytes() or bytes(4))
+        self.verts = Shared(ctx, self.n_verts * 2)
+        self.boxes = Shared(ctx, graph.n_gates * 4)
+
+        mod = module("geometry.cu")
+        self.k = {n: mod.get_function(n) for n in ("tubes", "ports", "tokens", "boxes")}
+        self.springs = cp.asarray(graph.springs.astype("i4")) if n_springs else cp.zeros((1, 4), "i4")
+        # In row order, as the kernel reads it: picking columns gives column order.
+        chains = np.ascontiguousarray(graph.chains[:, [BEAD_START, LENGTH, SRC, DST]], "i4")
+        self.chains = cp.asarray(chains) if len(chains) else cp.zeros((1, 4), "i4")
+        self.items = cp.zeros((max(1, n_tokens), 4), "f4")
+
+    def update(self, gate_colour, chain_colour, tokens, noodle_r, token_r, show_ports=True):
+        """Write both buffers. Colours are (n, 4) float32, as displayed;
+        `tokens` (n, 4): chain, position, value, 0."""
+        ph, k = self.phys, self.k
+        n = min(len(tokens), self.n_tokens)
+        if n:
+            self.items[:n] = cp.asarray(tokens[:n])
+        G = np.zeros(1, GEO)
+        for name, v in dict(
+                nSprings=self.n_springs, pieces=PIECES, nPorts=self.n_ports, nTokens=n, tokenSlots=self.n_tokens,
+                portBase=ph.port_base, portVerts=self.port_verts, tokenVerts=self.token_verts,
+                gateScale=ph.p["gateScale"], noodleR=noodle_r, tokenR=token_r, portR=PORT_R if show_ports else 0,
+                nGates=self.graph.n_gates).items():
+            G[name] = v
+        G = G[0]
+        gates, chains = cp.asarray(gate_colour), cp.asarray(chain_colour)
+        with self.verts as verts:
+            launch(k["tubes"], self.n_springs, G, ph.pos, ph.gs, ph.stat, ph.info, self.springs, chains, verts)
+            launch(k["ports"], self.n_ports, G, ph.gs, ph.stat, verts)
+            launch(k["tokens"], self.n_tokens, G, ph.pos, ph.gs, ph.stat, ph.info, self.chains, self.items, verts)
+        with self.boxes as boxes:
+            launch(k["boxes"], self.graph.n_gates, G, ph.gs, ph.stat, gates, boxes)
+
+    def release(self):
+        cp.cuda.Device().synchronize()
+        self.verts.release()
+        self.boxes.release()
+        self.segments.release()

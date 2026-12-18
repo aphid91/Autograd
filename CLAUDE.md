@@ -6,7 +6,7 @@ that compute on them.
 | folder | what it is |
 |---|---|
 | [web/](web/) | **The app.** The 2D board editor, the simulation (JS, and C compiled to WebAssembly), the compiler, and Graph3D, the board as a 3D tangle. Read [web/CLAUDE.md](web/CLAUDE.md) before working there. |
-| [viewer/](viewer/) | The desktop 3D viewer, in Python, under construction. So far: the native tick. |
+| [viewer/](viewer/) | The desktop 3D viewer, in Python: the editor sends it boards, and it shows them as a 3D tangle. `python -m viewer`. |
 | [legacy/](legacy/) | The old desktop app (moderngl + imgui, with the GPU tick, wake lists and folding), archived but runnable. Its design notes are [legacy/CLAUDE.md](legacy/CLAUDE.md). |
 | [tools/](tools/) | The web app's build and check scripts. |
 | `*.npz` at the root | Boards used as test fixtures, by name, by both the web and legacy tests. |
@@ -23,7 +23,73 @@ still depends on it:
 - The `npz`, `placer`, `segtrace` and `stamp` web tests run legacy Python
   as their reference.
 
-## viewer/: the native tick
+## viewer/: the desktop 3D viewer
+
+```bash
+pip install -r viewer/requirements.txt     # Python 3.12+, an NVIDIA GPU, a C++ compiler
+python -m viewer                           # wait for the editor
+python -m viewer cpu.npz                   # or open a save (needs Node)
+python -m viewer cpu.npz --shot out.png    # or write a picture, no window
+```
+
+The web editor stays the only editor; nothing in the viewer edits a board.
+
+| file | role |
+|---|---|
+| `app.py` | the window, its panel and its keys |
+| `scene.py` | one board: tick, physics, what to draw. No window, so tests and videos can drive it |
+| `link.py` | the localhost server the editor sends to |
+| `bundle.py`, `make_bundle.mjs` | the board format, and making one from an `.npz` in Node |
+| `sim.py`, `native/`, `build_native.py` | the tick |
+| `graph.py` | the 3D graph's tables, as the bundle brings them |
+| `physics.py`, `cuda/physics.cu` | the physics: a port of `web/graph3d/physics.js` |
+| `geometry.py`, `cuda/geometry.cu` | the physics' state into GL buffers to draw |
+| `raster.py`, `camera.py` | the plain renderer, and the orbit camera |
+| `carry.py` | keeping the tangle across an edit |
+
+### The round trip
+
+Board > **Send to 3D viewer** ([web/viewerlink.js](web/viewerlink.js))
+packs the board in a worker (`bundleworker.js`) and POSTs it to
+`127.0.0.1:27483`. The editor's board, history and sim are untouched.
+
+- **Who may send**: only the editor's origins (`ORIGINS` in `link.py`), and
+  only to this machine by address. Any page a browser opens can try the port.
+- **Chrome asks the player once** before a site may reach this machine, and
+  says no silently if refused, so "not answering" mentions both causes.
+- **The format has a version** (`BUNDLE_VERSION` / `VERSION`), checked before
+  a board is packed: the site and the viewer update separately.
+- **The tangle stays** (`carry.py`): a machine on the same cells and a noodle
+  between the same ports keep their place; new ones start beside their
+  neighbours. Below a quarter of the machines matching, it is another board.
+
+### The physics
+
+Pass for pass the web's, so **a change to one wants the same change to the
+other**; `tests/test_physics.py` compares them a step at a time, running the
+web's on this GPU through Node (Dawn). Two differences, neither a change in
+what it computes:
+
+- **A gate's contacts are worked out a collision sphere a thread**
+  (`solve_spheres`), then summed. The web has one thread do all of a gate's,
+  so BottomFeeder's 672-cell space bar holds up every step: 64 ms a frame
+  that way, 4 ms this way.
+- The web's is tested with roomier hash buckets than it ships. With 8, a
+  dense tangle overflows some, and which contacts are dropped depends on the
+  GPU's timing: neither version then repeats itself.
+
+### The geometry
+
+Noodles, ports and tokens are written as one vertex buffer in the format of
+`optix_curves` (the path tracer, in the OptixRenderModule repo; Fluoddity
+carries a newer copy): tapered round segments, a ball being one of no
+length. The plain renderer draws that same buffer, so the path tracer can
+take it as it is. Gates are boxes in a buffer of their own.
+
+Tables handed to CUDA must be C-contiguous: picking columns out of a numpy
+array gives a column-ordered one, which a kernel reads scrambled.
+
+### The tick
 
 `viewer/sim.py`'s `NativeSim` is the web's fast tick as a native library,
 over numpy views. **`web/wasm/fastsim.c` is the one source for both.**
@@ -51,22 +117,16 @@ file-level variables become members and each sim has its own state. Hence
 To rebuild `fastsim.wasm` without installing LLVM, the `ziglang` pip package
 carries clang and `wasm-ld` (`python -m ziglang clang`, `... wasm-ld`).
 
-## What comes next: the rest of the viewer
+## What comes next
 
-Agreed direction. Only the tick above is built:
+Agreed direction:
 
-- The web editor stays the only editor. The viewer is a separate Python
-  program that shows a board in 3D; nothing in it edits the board.
-- The editor sends the board to the viewer over a localhost connection, so
-  the editor tab stays open and keeps its undo history and running sim. The
-  viewer starts each board at tick 0.
-- The editor's JS already builds the sim arrays and the 3D graph, so it
-  sends those ready-made, in a versioned format. To open an `.npz` without
-  a browser, the viewer runs the same JS through Node. The board rules are
-  not ported to Python.
-- Physics is a CUDA port of `web/graph3d/physics.js`. Rendering starts as plain
-  moderngl, then an OptiX path tracer.
-- After that: layers, rewriting runs, audio; later, scripted 3D videos.
+- **The path tracer**, with `optix_curves`: real time with denoising, and
+  accumulating while paused. It draws curves and one SDF, so the gates'
+  boxes need something new.
+- Then layers and the editor's colours, rewriting runs, audio; later,
+  scripted 3D videos (`Scene` and `Physics.substep()` keep to a clock the
+  caller gives them, for that).
 
 ## Commands
 
@@ -75,7 +135,10 @@ bash web/build.sh && python3 -m http.server -d _site 8000   # run the web app
 node --test web/tests/*.test.mjs                            # web tests
 python tools/check_web_sim.py                               # web tick vs legacy
 python tools/export_web_types.py                            # regenerate types.json
-python -m viewer.tests.test_sim                             # native tick vs web (numpy, Node, a C++ compiler)
+python -m viewer.tests.test_sim                             # native tick vs web
+npm install --prefix viewer/tests                           # once, for:
+python -m viewer.tests.test_physics                         # CUDA physics vs web
+python -m viewer.tests.test_view                            # the viewer's geometry, picture, link
 
 pip install -r legacy/requirements.txt                      # the legacy app
 python legacy/app.py

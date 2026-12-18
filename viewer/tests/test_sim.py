@@ -66,6 +66,8 @@ def digest(sim, buttons, keyboards):
     btn = np.stack([sim.btnEv[buttons], sim.btnOn[buttons], sim.btnHeld[buttons]], 1).astype("f8")
     keys = [np.r_[float(len(q)), q] for q in (sim.keys_waiting(sim.gRow[g]) for g in keyboards)]
     rows, values = sim.screen()
+    run, place, value = sim.tokens(0.375)
+    chain = sim.bundle.arrays["g_runChain"][run]
     s = sim.stats
     return {
         "runs": crc(np.stack([sim.head, sim.tail, sim.anchor, sim.lastPush, sim.lastPop, sim.runTruth], 1).astype("f8")),
@@ -74,6 +76,7 @@ def digest(sim, buttons, keyboards):
         "stamps": crc(np.stack([sim.fired_at(), sim.truth_at()], 1).astype("f8")),
         "inputs": crc(btn, np.concatenate([np.zeros(0), *keys])),
         "screen": crc(floats(np.c_[rows, values].astype("f8"))),
+        "tokens": crc(floats(np.c_[chain, place, value, np.zeros(len(run))].astype("f4")) if len(run) else np.zeros(0)),
         "stats": crc(np.array([s["pushed"], s["popped"], s["destroyed"]], "f8")),
     }
 

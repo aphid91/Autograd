@@ -1,1 +1,7 @@
 numpy
+moderngl
+glfw
+imgui-bundle
+PyOpenGL
+cupy-cuda13x
+cuda-bindings

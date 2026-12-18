@@ -115,7 +115,7 @@ class NativeSim:
         self._lib.fs_free(self._sim)
         self._sim = self._lib.fs_new()
         for name, a in self.bundle.arrays.items():
-            if name not in ("gRow", "srcK"):
+            if name not in ("gRow", "srcK") and not name.startswith("g_"):
                 getattr(self, name)[:] = a
         for a in (self.btnOn, self.btnEv, self.btnHeld, self.keyHead, self.keyLen, self.pixSeq, self._H, self._HD):
             a[:] = 0
@@ -193,6 +193,21 @@ class NativeSim:
             t = np.where(kind == 2, real & (self.konst[g] > 0), True)
             out[g] = np.where(self.fired_at()[g] == NEVER, out[g], t)
         return out
+
+    def tokens(self, alpha=0.0):
+        """Every item on a belt, `alpha` of a tick on: its run, how far along
+        it is in cells, and its value (web/graph3d/graph.js fillTokens())."""
+        count = self.tail - self.head
+        runs = np.flatnonzero(count)
+        count = count[runs]
+        run = np.repeat(runs, count)
+        nth = np.arange(len(run)) - np.repeat(np.cumsum(count) - count, count)
+        slot = self.base[run] + ((self.head[run] + nth) & self.mask[run])
+        h = self.bundle.header
+        v, d = h["speed"], h["spacing"]
+        free = np.minimum(self.tick - self.enter[slot] + alpha, self.lim[run]) * v
+        packed = np.minimum(self.anchor[run] + alpha * v, self.L[run]) - nth * d
+        return run, (np.minimum(free, packed) / h["unit"]).astype("f4"), self.payload[slot]
 
     def screen(self):
         """What the Pixels show, the latest to fire last: their entity rows,

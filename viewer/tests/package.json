@@ -1,0 +1,6 @@
+{
+  "private": true,
+  "description": "The web's WebGPU physics under Node, as the reference for test_physics.py",
+  "type": "module",
+  "dependencies": { "webgpu": "^0.6.2" }
+}

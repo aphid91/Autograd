@@ -167,6 +167,7 @@ export function buildGraph(sim) {
     beadChain: Int32Array.from(beadChain), beadIdx: Int32Array.from(beadIdx),
     beadPrev: new Int32Array(nBeads), beadNext: new Int32Array(nBeads), beadLive: new Uint8Array(nBeads),
     extent: [x1 - x0, y1 - y0],
+    middle: [mx, my],   // the board point at the origin: board = graph + middle
     itemCap: chains.reduce((n, c) => n + (c.direct ? 0 : c.cap + 2), 0),
     springCap: 0,
     revision: 0,

@@ -9,11 +9,11 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { crc32 } from "node:zlib";
 import { Board } from "../../web/board.js";
 import { Sim } from "../../web/sim.js";
-import { FastSim } from "../../web/fastsim.js";
 import { installWebTypes } from "../../web/webtypes.js";
 import { KEYBOARD_TYPE } from "../../web/keyboard.js";
 import { BUTTON_TYPE } from "../../web/button.js";
-import { packSim } from "../../web/simbundle.js";
+import { packBoard } from "../../web/simbundle.js";
+import { buildGraph, fillTokens } from "../../web/graph3d/graph.js";
 
 const spec = JSON.parse(process.argv[2]), root = new URL("../../", import.meta.url);
 let T = installWebTypes(JSON.parse(readFileSync(new URL("web/types.json", root), "utf8")));
@@ -69,7 +69,7 @@ async function makeSim() {
   return sim;
 }
 const sim = await makeSim();
-writeFileSync(process.argv[3], packSim(new FastSim(await makeSim())));
+writeFileSync(process.argv[3], packBoard(await makeSim()));
 
 // The Pixels' raw inputs, the latest to fire last.
 const px = new Map();
@@ -78,6 +78,7 @@ sim.screen = { fire(row, v) { px.delete(row); px.set(row, v); }, clear() { px.cl
 // A NaN's sign and payload are the machine's own business.
 const floats = (a) => { for (let i = 0; i < a.length; i++) if (a[i] !== a[i]) a[i] = NaN; return a; };
 const crc = (...arrays) => arrays.reduce((c, a) => crc32(new Uint8Array(a.buffer, a.byteOffset, a.byteLength), c), 0);
+const graph = buildGraph(sim), items = new Float32Array((graph.itemCap + 1) * 4);
 const runs = sim.order, gates = sim.gates, E = sim.board.entities;
 const buttons = gates.filter((g) => g.sim.button).map((g) => g.row);
 const keyboards = gates.filter((g) => g.sim.keyboard).map((g) => g.row);
@@ -98,6 +99,7 @@ function digest() {
     stamps: crc(Float64Array.from(gates.flatMap((g) => [sim.fired[g.row], sim.truth[g.row]]))),
     inputs: crc(Float64Array.from(b), Float64Array.from(k)),
     screen: crc(floats(Float64Array.from(p))),
+    tokens: crc(floats(items.subarray(0, 4 * fillTokens(sim, graph, 0.375, items)))),
     stats: crc(Float64Array.from([sim.stats.pushed, sim.stats.popped, sim.stats.destroyed])),
   };
 }

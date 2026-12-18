@@ -7,3 +7,5 @@ gates_config.json
 _site/
 
 viewer/build/
+node_modules/
+package-lock.json
