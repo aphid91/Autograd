@@ -55,6 +55,12 @@ export function setWasmModule(m) { compiled = m; }
 // numbers them otherwise is refused, and the JS FastSim ticks instead.
 const C_OPS = { OP_NONE: 0, OP_IN: 1, OP_ADD: 2, OP_MAC: 3, OP_RECIP: 4, OP_MAX: 5, OP_FLOOR: 6, OP_SEL: 7, OP_GATED: 8, OP_CONST: 9 };
 
+export function checkOps(T) {
+  for (const [k, v] of Object.entries(C_OPS)) {
+    if (T.sim.OPS[k] !== v) throw new Error(`fastsim.c: opcode ${k} is ${T.sim.OPS[k]}, the C has ${v}`);
+  }
+}
+
 // The header: wasm/fastsim.c's H_* (i32) and HD_* (f64) indices.
 const H_FIELDS = ["gLen", "dLen", "aLen", "gtLen", "rtLen"];
 const H_TRACKING = 5, H_TRUTHON = 6, H_AUDIO = 7, H_FILL = 8, H_N = 9;
@@ -70,6 +76,10 @@ const F32 = ["inV", "outV", "payload", "constVal", "eVal"];
 const U8A = ["nIn", "nOps", "rule", "kind", "drains", "pixel", "tKind", "tCh", "truth", "folded"];
 const I8 = ["sel"];
 const U8B = ["inH", "outH", "runTruth", "eMark", "gDirty", "dDirty", "awake", "rSeen", "gSeen"];
+// The same list for simbundle.js: [type, name, the wheel's own].
+const OWN = new Set(["wHead", "wTail", "wNext", "wItem"]);
+export const INIT_ARRAYS = [["f8", F64], ["i4", I32], ["f4", F32], ["u1", U8A], ["i1", I8], ["u1", U8B]]
+  .flatMap(([type, names]) => names.map((name) => [type, name, OWN.has(name)]));
 const INIT_SLOTS = 3 + 7 + F64.length + I32.length + F32.length + U8A.length + I8.length + U8B.length + 2;
 // wasm/fastsim.c's packed read-only records (GS, RS), filled by init().
 const GS_BYTES = 32, RS_BYTES = 40;
@@ -110,9 +120,7 @@ export class WasmSim extends FastSim {
 
   constructor(sim, opts = {}) {
     super(sim, opts);
-    for (const [k, v] of Object.entries(C_OPS)) {
-      if (sim.T.sim.OPS[k] !== v) throw new Error(`WasmSim: opcode ${k} is ${sim.T.sim.OPS[k]}, the C has ${v}`);
-    }
+    checkOps(sim.T);
     this.memory = new WebAssembly.Memory({ initial: 2 });
     this.ex = null;
   }

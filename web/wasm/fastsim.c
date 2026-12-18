@@ -17,6 +17,11 @@
 // clamp asks whether the float32 rounding is infinite (Math.fround). Built
 // by tools/build_wasm.sh; tests/wasmsim.test.mjs holds the result to Sim
 // and to FastSim, tick for tick.
+//
+// The desktop viewer compiles this same file natively (FS_NATIVE): see
+// viewer/native/fastsim_native.cpp, which includes it inside a struct, so
+// every top-level name here is LOCAL rather than static. There a button, a
+// keyboard and a Pixel are answered in C (host_*()) instead of ask_js().
 
 typedef unsigned char u8;
 typedef signed char i8;
@@ -25,12 +30,17 @@ typedef unsigned int u32;
 typedef float f32;
 typedef double f64;
 
+#ifndef FS_NATIVE
+#define LOCAL static
+#define ADDR(o) ((long)(o))
+
 // --- the imports -------------------------------------------------------------
 
 __attribute__((import_module("env"), import_name("ask_js"))) void ask_js(i32 g);
 __attribute__((import_module("env"), import_name("audio_event"))) void audio_event(i32 run, f64 t, f64 until);
 __attribute__((import_module("env"), import_name("audio_fire"))) void audio_fire(i32 g);
 __attribute__((import_module("env"), import_name("audio_flip"))) void audio_flip(i32 run, i32 bit);
+#endif
 
 // --- the opcodes (types.json's T.sim.OPS; wasmsim.js checks them) ------------
 
@@ -43,60 +53,60 @@ enum { K_PLAIN = 0, K_GEN = 1, K_BUTTON = 2, K_KEYBOARD = 3 };
 enum { H_GLEN, H_DLEN, H_ALEN, H_GTLEN, H_RTLEN, H_TRACKING, H_TRUTHON, H_AUDIO, H_FILL, H_N_I32 };
 enum { HD_TICK, HD_FIRED, HD_PUSHED, HD_POPPED, HD_DIRECT, HD_DESTROYED, HD_N_F64 };
 
-static i32 *H;
-static f64 *HD;
+LOCAL i32 *H;
+LOCAL f64 *HD;
 
 // --- the arrays ---------------------------------------------------------------
 
-static i32 G, N, K, NE, NFD, WM, POOL;
-static f64 V, D, CEILD, LIMIT;
+LOCAL i32 G, N, K, NE, NFD, WM, POOL;
+LOCAL f64 V, D, CEILD, LIMIT;
 
 // gates
-static u8 *nIn, *nOps, *rule, *kind, *drains, *pixel, *tKind, *tCh, *truth, *folded;
-static i8 *sel;
-static i32 *ops, *fired;
-static f64 *konst;
-static f32 *inV, *outV;
-static u8 *inH, *outH;
+LOCAL u8 *nIn, *nOps, *rule, *kind, *drains, *pixel, *tKind, *tCh, *truth, *folded;
+LOCAL i8 *sel;
+LOCAL i32 *ops, *fired;
+LOCAL f64 *konst;
+LOCAL f32 *inV, *outV;
+LOCAL u8 *inH, *outH;
 // runs
-static i32 *L, *head, *tail, *ceilL, *base, *mask, *srcLane, *dstLane, *srcFold;
-static f64 *anchor, *lim, *lastPush, *lastPop, *enter;
-static f32 *payload, *constVal;
-static u8 *runTruth;
+LOCAL i32 *L, *head, *tail, *ceilL, *base, *mask, *srcLane, *dstLane, *srcFold;
+LOCAL f64 *anchor, *lim, *lastPush, *lastPop, *enter;
+LOCAL f32 *payload, *constVal;
+LOCAL u8 *runTruth;
 // lanes
-static i32 *runOut, *runIn, *laneFold;
+LOCAL i32 *runOut, *runIn, *laneFold;
 // the fold
-static i32 *srcs, *foldDirect;
-static f64 *emp, *fireAt, *prevFire;
+LOCAL i32 *srcs, *foldDirect;
+LOCAL f64 *emp, *fireAt, *prevFire;
 // direct edges
-static i32 *eSrc, *eDst, *eOff, *eIdx, *eBuf;
-static u8 *eMark;
-static f32 *eVal;
+LOCAL i32 *eSrc, *eDst, *eOff, *eIdx, *eBuf;
+LOCAL u8 *eMark;
+LOCAL f32 *eVal;
 // the wake list
-static u8 *gDirty, *dDirty, *awake;
-static i32 *gList, *gAsk, *dList, *aList, *aBuf;
+LOCAL u8 *gDirty, *dDirty, *awake;
+LOCAL i32 *gList, *gAsk, *dList, *aList, *aBuf;
 // tracking
-static u8 *rSeen, *gSeen;
-static i32 *rTrack, *gTrack;
+LOCAL u8 *rSeen, *gSeen;
+LOCAL i32 *rTrack, *gTrack;
 // The read-only fields, packed per gate and per run (pack()): a gate's or a
 // run's visit then reads one or two cache lines of them, not one per array.
 typedef struct { u8 kind, pixel, rule, nIn, nOps, drains, tKind, tCh; i8 sel0, sel1, sel2, pad0; i32 pad1; f64 konst; } GS;
 typedef struct { i32 L, base, mask, srcLane, dstLane, srcFold, ceilL; f32 constVal; f64 lim; } RS;
-static GS *gs;
-static RS *rs;
+LOCAL GS *gs;
+LOCAL RS *rs;
 
 // the timed-wake wheel: W buckets, each a list through a pool of entries,
 // first in first out -- the JS wheel's arrays push and are walked forward,
 // and the runs a bucket wakes tick in that order (which shows only in the
 // order of the audio tap's events, but it is the same tick)
-static i32 *wHead, *wTail, *wNext, *wItem;
-static i32 wFree;
+LOCAL i32 *wHead, *wTail, *wNext, *wItem;
+LOCAL i32 wFree;
 
 // The layout, as offsets into memory, in the order wasmsim.js writes them
 // (LAYOUT there). Returns how many it read, which wasmsim.js checks.
 i32 init(i32 *p) {
   i32 i = 0;
-#define P(T, x) x = (T)(long)p[i++]
+#define P(T, x) x = (T)ADDR(p[i++])
   f64 *SC;
   P(i32 *, H); P(f64 *, HD); P(f64 *, SC);
   V = SC[0]; D = SC[1]; CEILD = SC[2]; LIMIT = SC[3];
@@ -144,19 +154,19 @@ void wheel_clear(void) {
   wFree = POOL ? 0 : -1;
 }
 
-static inline void mark(i32 g) {
+LOCAL inline void mark(i32 g) {
   if (H[H_TRACKING] && !gSeen[g]) { gSeen[g] = 1; gTrack[H[H_GTLEN]++] = g; }
   if (!gDirty[g]) { gDirty[g] = 1; gList[H[H_GLEN]++] = g; }
   if (!dDirty[g]) { dDirty[g] = 1; dList[H[H_DLEN]++] = g; }
 }
 
-static inline void wake(i32 oi) {
+LOCAL inline void wake(i32 oi) {
   if (oi >= 0 && !awake[oi]) { awake[oi] = 1; aList[H[H_ALEN]++] = oi; }
 }
 
 // Run i woken at tick w. A full pool wakes it now instead: waking too much
 // is always safe (a run with nothing to do ticks and sleeps again).
-static inline void wheel_add(f64 w, i32 i) {
+LOCAL inline void wheel_add(f64 w, i32 i) {
   if (wFree < 0) { wake(i); return; }
   const i32 e = wFree;
   wFree = wNext[e];
@@ -168,7 +178,7 @@ static inline void wheel_add(f64 w, i32 i) {
 
 // --- channels ----------------------------------------------------------------------
 
-static void emptied(i32 f) {
+LOCAL void emptied(i32 f) {
   const f64 t = HD[HD_TICK];
   const i32 k = f >> 2;
   emp[f] = t;
@@ -176,27 +186,27 @@ static void emptied(i32 f) {
   if (fireAt[k] != t + 1) { prevFire[k] = fireAt[k]; fireAt[k] = t + 1; }
 }
 
-static inline void setIn(i32 lane, f32 v) { inV[lane] = v; inH[lane] = 1; mark(lane >> 2); }
-static inline void clearIn(i32 lane) {
+LOCAL inline void setIn(i32 lane, f32 v) { inV[lane] = v; inH[lane] = 1; mark(lane >> 2); }
+LOCAL inline void clearIn(i32 lane) {
   const i32 f = laneFold[lane];
   if (f >= 0) { emptied(f); return; }
   inV[lane] = 0; inH[lane] = 0;
   mark(lane >> 2);
   wake(runIn[lane]);
 }
-static inline void setOut(i32 lane, f32 v) { outV[lane] = v; outH[lane] = 1; mark(lane >> 2); wake(runOut[lane]); }
-static inline void clearOut(i32 lane) { outV[lane] = 0; outH[lane] = 0; mark(lane >> 2); }
+LOCAL inline void setOut(i32 lane, f32 v) { outV[lane] = v; outH[lane] = 1; mark(lane >> 2); wake(runOut[lane]); }
+LOCAL inline void clearOut(i32 lane) { outV[lane] = 0; outH[lane] = 0; mark(lane >> 2); }
 
 // --- the closed form -----------------------------------------------------------------
 
-static inline f64 pos(const RS *r, i32 k, f64 t, i32 h, f64 a) {
+LOCAL inline f64 pos(const RS *r, i32 k, f64 t, i32 h, f64 a) {
   f64 age = t - enter[r->base + (k & r->mask)];
   if (age > r->lim) age = r->lim;
   const f64 unblocked = age * V, packed = a - (f64)(k - h) * D;
   return unblocked < packed ? unblocked : packed;
 }
 
-static f64 restStep(i32 i) {
+LOCAL f64 restStep(i32 i) {
   const i32 h = head[i], n = tail[i] - 1;
   if (n < h) return 0;
   const f64 Li = L[i];
@@ -209,7 +219,7 @@ static f64 restStep(i32 i) {
 
 // --- a run ---------------------------------------------------------------------------
 
-static void tickRun(i32 i, f64 t) {
+LOCAL void tickRun(i32 i, f64 t) {
   const RS *r = &rs[i];
   const f64 Li = r->L, a0 = anchor[i];
   f64 a = a0 + V;
@@ -279,17 +289,17 @@ static void tickRun(i32 i, f64 t) {
 
 // --- a gate --------------------------------------------------------------------------
 
-static f64 vals[4], res[4];
-static u8 has[4], resHas[4];
+LOCAL f64 vals[4], res[4];
+LOCAL u8 has[4], resHas[4];
 
-static inline f64 clampValue(f64 v) {
+LOCAL inline f64 clampValue(f64 v) {
   const f32 f = (f32)v;
   if (f == __builtin_inff()) return LIMIT;
   if (f == -__builtin_inff()) return -LIMIT;
   return v;
 }
 
-static void evalOp(i32 g, i32 c, f64 k) {
+LOCAL void evalOp(i32 g, i32 c, f64 k) {
   const i32 o = g * 16 + c * 4, op = ops[o], a0 = ops[o + 1], a1 = ops[o + 2], a2 = ops[o + 3];
   f64 r = 0;
   u8 ok = 1;
@@ -317,22 +327,24 @@ static void evalOp(i32 g, i32 c, f64 k) {
   res[c] = r; resHas[c] = ok;
 }
 
-static u8 truthOfGen(i32 g, f64 k) {
+LOCAL u8 truthOfGen(i32 g, f64 k) {
   const i32 tk = tKind[g], tc = tCh[g];
   return tk == 2 ? (tc < nOps[g] && ops[g * 16 + tc * 4] != OP_NONE && k > 0 ? 1 : 0) : 1;
 }
 
-static void didFire(i32 g) {
+LOCAL void didFire(i32 g) {
   if (H[H_AUDIO]) audio_fire(g);
   HD[HD_FIRED] += 1;
   fired[g] = (i32)(HD[HD_TICK] + 1);
   mark(g);
 }
 
-static void ask(i32 g) {
+LOCAL void ask(i32 g) {
   const GS *x = &gs[g];
   const u8 k_ = x->kind;
+#ifndef FS_NATIVE
   if (k_ >= K_BUTTON || x->pixel) { ask_js(g); return; }
+#endif
   const i32 b = g * 4, dr = x->drains, ni = x->nIn;
   if (ni == 0) {
     i32 free = 0;
@@ -357,6 +369,9 @@ static void ask(i32 g) {
   const u8 ru = x->rule;
   if (ru == 0 ? fed != ni : fed == 0) return;
   for (i32 c = 0; c < 4; c++) if (((dr >> c) & 1) && outH[b + c]) return;
+#ifdef FS_NATIVE
+  if (k_ >= K_BUTTON && !host_ready(g)) return;
+#endif
   if (ru == 2) {
     const i32 ctl = x->sel0;
     if (!inH[b + ctl]) return;
@@ -366,7 +381,12 @@ static void ask(i32 g) {
     if (c < ni && inH[b + c]) { vals[c] = inV[b + c]; has[c] = 1; } else { vals[c] = 0; has[c] = 0; }
   }
   const i32 no = x->nOps;
-  for (i32 c = 0; c < no; c++) evalOp(g, c, 0);
+  f64 polled = 0;                     // what a button or keyboard answers
+#ifdef FS_NATIVE
+  if (k_ >= K_BUTTON) polled = host_const(g);
+  if (x->pixel) host_pixel(g);
+#endif
+  for (i32 c = 0; c < no; c++) evalOp(g, c, polled);
   if (ru == 2) {
     const i32 ctl = x->sel0, pick = vals[ctl] > 0 ? x->sel1 : x->sel2;
     if (inH[b + ctl]) clearIn(b + ctl);
@@ -388,7 +408,7 @@ static void ask(i32 g) {
 
 // --- sorting the gates to ask (row order) ----------------------------------------------
 
-static void sort_i32(i32 *a, i32 n) {
+LOCAL void sort_i32(i32 *a, i32 n) {
   if (n < 24) {
     for (i32 i = 1; i < n; i++) {
       const i32 x = a[i];
