@@ -33,7 +33,8 @@ import sys
 import numpy as np
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, ROOT)
+# The desktop app is archived in legacy/; its CPU tick is still the oracle.
+sys.path.insert(0, os.path.join(ROOT, "legacy"))
 
 from core.entity import MAX_CHANNELS, Entity  # noqa: E402
 from engine import Engine  # noqa: E402

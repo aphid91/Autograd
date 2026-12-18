@@ -19,7 +19,7 @@ test("originFor agrees with the desktop at every extent and sub-cell position", 
   for (let x = 3; x < 5; x += 0.1) for (let y = 7; y < 8.05; y += 0.25) pts.push([+x.toFixed(2), +y.toFixed(2)]);
   const py = `
 import json, sys, math
-sys.path.insert(0, ${JSON.stringify(ROOT)})
+sys.path.insert(0, ${JSON.stringify(ROOT + "legacy")})
 from core.entity import Entity
 shapes, pts = json.loads(sys.argv[1]), json.loads(sys.argv[2])
 out = []

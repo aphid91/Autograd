@@ -1,12 +1,13 @@
 # web/ — the mobile board editor
 
 A phone-first web interface for building and editing Gates saves (`.npz`).
-The Python app is the high-performance simulator (shader tick, wake lists,
-folding); this is where the *building* UX gets designed: structure
+The old Python app is archived in [../legacy/](../legacy/), and "the desktop"
+below means it; paths such as `core/entity.py` are under `legacy/`. This is
+the editor, and where the *building* UX gets designed: structure
 placement, belt routing, copy/paste, move/rotate/flip, seeds and Source
 values, camera, toolbelt. It also runs the simulation, as a plain port of
-the desktop's **CPU** tick (see "The simulation" below). Read the root
-CLAUDE.md for what the game *is*; most of its engineering notes are about
+the desktop's **CPU** tick (see "The simulation" below). Read
+[../legacy/CLAUDE.md](../legacy/CLAUDE.md) for what the game *is*; most of its engineering notes are about
 the schedulers and the GPU, which do not apply here.
 
 Current state: **the phone shell, the belt planner, machine placement,

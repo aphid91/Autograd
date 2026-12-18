@@ -37,7 +37,7 @@ test("rotated and mirrored agree with core/stamp.py", () => {
   const stamps = Array.from({ length: 60 }, () => randomStamp(r));
   const py = `
 import json, sys
-sys.path.insert(0, ${JSON.stringify(ROOT)})
+sys.path.insert(0, ${JSON.stringify(ROOT + "legacy")})
 from core import cell
 from core.entity import ALL_STRUCTURES, Belt, Underground
 from core.stamp import Stamp, StampEntry

@@ -57,7 +57,7 @@ for (const save of ["cpu.npz", "ram.npz"]) {
       writeFileSync(path, bytes);
       const out = execFileSync("python3", ["-c", `
 import sys, numpy as np
-sys.path.insert(0, ${JSON.stringify(root)})
+sys.path.insert(0, ${JSON.stringify(join(root, "legacy"))})
 from core.gameboard import Gameboard
 from core import persistence
 a = Gameboard(512, 512); persistence.load(a, ${JSON.stringify(path)})

@@ -93,6 +93,7 @@ import numpy as np
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
+SAVES = ROOT.parent   # the .npz boards stayed at the repo root
 
 from tests import harness  # noqa: E402
 from core.entity import MAX_CHANNELS, Entity  # noqa: E402
@@ -116,7 +117,7 @@ def _enlarge():
 
 
 def _load(name):
-    engine.load_board(str(ROOT / name))
+    engine.load_board(str(SAVES / name))
     engine.sync_segments()
 
 
@@ -200,7 +201,7 @@ def main():
         return 0
 
     names = [n for n in args.boards.split(",")
-             if n and (ROOT / n).exists()]
+             if n and (SAVES / n).exists()]
     if not names:
         print("none of the named boards exist")
         return 1

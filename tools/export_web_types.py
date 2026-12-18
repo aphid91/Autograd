@@ -10,7 +10,7 @@ Entity.faces_at_origin() -- the same function the simulation uses. The web
 side therefore does no rotation maths of its own to draw a port, and cannot
 get it wrong.
 
-Re-run after any change to core/cell.py or core/entity.py:
+Re-run after any change to legacy/core/cell.py or legacy/core/entity.py:
 
     python tools/export_web_types.py
 """
@@ -20,7 +20,8 @@ import os
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, ROOT)
+# The machine classes live with the archived desktop app.
+sys.path.insert(0, os.path.join(ROOT, "legacy"))
 
 from core import cell, entity  # noqa: E402
 from core.entity import Entity, Belt, Underground, Source, Structure  # noqa: E402

@@ -28,7 +28,7 @@ test("traceRun finds exactly the desktop's segment, for every belt cell of cpu.n
   const board = await Board.fromNpz(T, buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength));
   const py = `
 import json, sys
-sys.path.insert(0, ${JSON.stringify(ROOT)})
+sys.path.insert(0, ${JSON.stringify(ROOT + "legacy")})
 from core.gameboard import Gameboard
 from core import persistence
 from core.segments import SegmentIndex
