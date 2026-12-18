@@ -66,7 +66,7 @@ test("the camera lerps its centre linearly and its size geometrically; still wit
 
 test("settings: cleaned on load, even sizes, counts", () => {
   assert.deepEqual(cleanVideo(null), VIDEO_DEFAULTS);
-  const c = cleanVideo({ width: 99999, height: 0, duration: -3, tps: 1e9, quality: "ultra", lerpEnd: 2, fadeIn: "x" });
+  const c = cleanVideo({ width: 99999, height: 0, duration: -3, tps: 1e15, quality: "ultra", lerpEnd: 2, fadeIn: "x" });
   assert.equal(c.width, 3840); assert.equal(c.height, 0, "0 means 'the screen's size'");
   assert.equal(c.duration, 1); assert.equal(c.tps, RATE_MAX, "video ticks/s is capped at the sim's own cap"); assert.equal(c.quality, VIDEO_DEFAULTS.quality);
   assert.equal(c.lerpEnd, 1); assert.equal(c.fadeIn, VIDEO_DEFAULTS.fadeIn);

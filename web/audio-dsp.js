@@ -686,8 +686,10 @@ export class GatesSynth {
     // Gates at steady loudness: clicks land at random times, so their power
     // adds and a gate's loudness (RMS) grows as the square root of the
     // tick rate. Scaling by sqrt(GATE_REF_RATE / rate) holds it where it
-    // is at 30 tps (measured: tests/audio.test.mjs).
-    const st = p.gateSteady ? Math.sqrt(GATE_REF_RATE / Math.max(this.tickRate, 1e-3)) : 1;
+    // is at 30 tps (measured: tests/audio.test.mjs). The dial is how much
+    // of that law applies: the exponent's share, so the rise that comes
+    // through is (1 - steady) of the sqrt law's, in dB.
+    const st = p.gateSteady > 0 ? Math.pow(GATE_REF_RATE / Math.max(this.tickRate, 1e-3), 0.5 * Math.min(1, p.gateSteady)) : 1;
     const n0 = Math.pow(Math.max(1, this.groups[0]), norm), n1 = Math.pow(Math.max(1, this.groups[1]), norm);
     if (b.B) {
       // A chunk (chunktap.js): its fires in B bins, each played as the

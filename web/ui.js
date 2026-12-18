@@ -9,6 +9,7 @@
 
 import { icon } from "./icons.js";
 import { RATE_MAX, RATE_MIN, RATE_PRESETS } from "./sim.js";
+import { sliderToScale, scaleToSlider } from "./rate.js";
 import { CW, CCW, canFlip, catalog, isKnown, labelFor, sameTool, stampArt, toolArt, toolValue, hasWaitTool, toolWait } from "./tools.js";
 import { copyStamp, mirrored, rotated } from "./stamp.js";
 import { TABLES, TABLE_NAMES, parseTable, loadRecentFiles, saveRecentFiles, pushRecentFile } from "./indexer.js";
@@ -59,7 +60,14 @@ function freshValue(slot) {
 }
 
 // A custom rate as the Custom button shows it: short, and never "0.30000004".
-function fmtRate(r) { return String(parseFloat(r.toPrecision(3))); }
+// Three significant figures, with k/M/G/T past a thousand: a rate can run to
+// RATE_MAX, and a bare 1000000000 in the slider's readout is unreadable.
+function fmtRate(r) {
+  for (const [v, u] of [[1e12, "T"], [1e9, "G"], [1e6, "M"], [1e3, "k"]]) {
+    if (r >= v) return `${parseFloat((r / v).toPrecision(3))}${u}`;
+  }
+  return String(parseFloat(r.toPrecision(3)));
+}
 
 // localStorage can be absent or throw (private windows, blocked storage); the
 // shell must work without it, so every access is guarded.
@@ -231,7 +239,7 @@ export class Shell {
           <div class="simpanel-rates" id="sim-rates"></div>
           <form class="simpanel-custom" id="sim-custom" data-open="false">
             <input id="sim-custom-in" type="text" inputmode="decimal" autocomplete="off" spellcheck="false"
-                   aria-label="Custom ticks per second" placeholder="${RATE_MIN}–${RATE_MAX}">
+                   aria-label="Custom ticks per second" placeholder="${RATE_MIN}–${RATE_MAX.toExponential()}">
             <button type="submit" class="b simpanel-set">Set</button>
           </form>
         </div>
@@ -401,7 +409,9 @@ export class Shell {
   }
 
   // The slider: on the board's right edge while the rate panel is open on a
-  // custom rate. Its value is the scale; the readout the rate it gives.
+  // custom rate. Its position is the scale on a log axis (rate.js
+  // sliderToScale()), so the slow end gets as much travel as the fast; the
+  // readout is the rate it gives.
   buildRateSlider() {
     const stage = document.getElementById("stage");
     if (!stage) return;
@@ -409,9 +419,9 @@ export class Shell {
     wrap.className = "rate-slider";
     wrap.dataset.show = "false";
     wrap.innerHTML = `<div class="rate-slider-val"></div>
-      <input type="range" min="0" max="1" step="0.001" aria-label="Tick rate, as a share of the custom rate">`;
+      <input type="range" min="0" max="1" step="0.0001" aria-label="Tick rate, as a share of the custom rate">`;
     const input = wrap.querySelector("input");
-    input.addEventListener("input", () => this.setRateScale(Number(input.value)));
+    input.addEventListener("input", () => this.setRateScale(sliderToScale(Number(input.value), this.state.rate)));
     // The board must not see the slider's gestures.
     for (const ev of ["pointerdown", "pointermove", "pointerup", "wheel", "touchstart", "touchmove"]) {
       wrap.addEventListener(ev, (e) => e.stopPropagation(), { passive: true });
@@ -426,7 +436,10 @@ export class Shell {
     w.dataset.show = String(show);
     if (!show) return;
     const input = w.querySelector("input");
-    if (document.activeElement !== input || Number(input.value) !== s.rateScale) input.value = String(s.rateScale);
+    // Not while dragging: the position is what the hand set, and a round
+    // trip through the scale could nudge it under the pointer.
+    const pos = scaleToSlider(s.rateScale, s.rate);
+    if (document.activeElement !== input || Math.abs(Number(input.value) - pos) > 1e-4) input.value = String(pos);
     w.querySelector(".rate-slider-val").textContent = `${fmtRate(this.effectiveRate())}/s`;
   }
 

@@ -306,7 +306,9 @@ export class Panel {
     // persisted; the dials are. Turning it on is the only thing that loads
     // any audio code.
     this.audio = { ...AUDIO_DEFAULTS };
-    for (const [k, v] of Object.entries(this.prefs.audio || {})) {
+    for (let [k, v] of Object.entries(this.prefs.audio || {})) {
+      // Steady loudness was a switch before it was a dial (cleanDials()).
+      if (k === "gateSteady" && typeof v === "boolean") v = v ? 1 : 0;
       if (k in AUDIO_DEFAULTS && typeof v === typeof AUDIO_DEFAULTS[k]) this.audio[k] = v;
     }
     this.audioMeter = { text: "off" };

@@ -37,10 +37,13 @@ export const AUDIO_DEFAULTS = {
   voiceLimit: 256,      // belt voices at once
   // Gate fires, two groups (Sources are always silent): a click, a short
   // damped resonance per fire. Same sound for both until they diverge.
-  // Gates at steady loudness: their gain x sqrt(GATE_REF_RATE / tick rate),
-  // so a faster sim does not make the clicks louder (see audio-dsp.js
-  // nextTick()). At 30 tps it changes nothing.
-  gateSteady: false,
+  // Gates at steady loudness, 0..1: their gain x (GATE_REF_RATE / tick
+  // rate)^(steady / 2). At 1 a faster sim does not make the clicks louder;
+  // at 0 they grow as sqrt(rate), as random clicks do; between, a share of
+  // that rise comes through (0.5 lets half the dB through) -- an engine
+  // revving up. See audio-dsp.js nextTick(). At 30 tps it changes nothing.
+  // A number since it was a switch: cleanDials() reads a stored true as 1.
+  gateSteady: 0,
   g0Gain: 1,            // Swap, Route, Merge
   g0Tone: 1800,
   g0DecayMs: 3,
@@ -118,7 +121,7 @@ export const AUDIO_SPEC = [
   ["advAudio", "advanced audio"],
   ["layerMute", "layer muting"],
   ["layerEmph", "inactive layer gain", { min: 0, max: 1, step: 0.01 }],
-  ["gateSteady", "gates: steady loudness"],
+  ["gateSteady", "gates: steady loudness", { min: 0, max: 1, step: 0.01 }],
   ["---", "belts"],
   ["beltGain", "gain", { min: 0, max: 4, step: 0.01 }],
   ["beltMaxHz", "min-length Hz", { min: 50, max: 8000, step: 10 }],
@@ -253,7 +256,9 @@ export function cleanDials(d) {
   const out = {};
   if (!d || typeof d !== "object") return out;
   const spec = Object.fromEntries(AUDIO_SPEC.filter(e => e[0] !== "---").map(e => [e[0], e[2]]));
-  for (const [k, v] of Object.entries(d)) {
+  for (let [k, v] of Object.entries(d)) {
+    // Steady loudness was a switch: on is the whole law, off none of it.
+    if (k === "gateSteady" && typeof v === "boolean") v = v ? 1 : 0;
     if (!(k in AUDIO_DEFAULTS) || typeof v !== typeof AUDIO_DEFAULTS[k]) continue;
     if (k === "scaleMode" && v !== "formula" && v !== "lut") continue;
     if ((k === "scaleExpr" || k === "scaleLut") && v.length > 100000) continue;

@@ -10,7 +10,7 @@ import { dirname, join } from "node:path";
 import { GatesSynth } from "../audio-dsp.js";
 import { Recorder } from "../audio.js";
 import { bakeAudio, wavBytes } from "../audio-bake.js";
-import { AUDIO_DEFAULTS, audioGroupOf, audioRecord, parseAudio, BAKE_MAX_SECONDS } from "../audio-params.js";
+import { AUDIO_DEFAULTS, audioGroupOf, audioRecord, parseAudio, BAKE_MAX_SECONDS, cleanDials } from "../audio-params.js";
 import { Board } from "../board.js";
 import { Sim } from "../sim.js";
 import { stateLine } from "./sim_state.mjs";
@@ -779,21 +779,41 @@ function gateRms(params, rate, fires) {
 const dB = (a, b) => 20 * Math.log10(a / b);
 
 test("gates: steady loudness changes nothing at 30 tps", { skip: !existsSync(save) }, async () => {
-  const on = await streamed({ ...AUDIO_DEFAULTS, gateSteady: true }, 30);
-  const off = await streamed({ ...AUDIO_DEFAULTS, gateSteady: false }, 30);
+  const on = await streamed({ ...AUDIO_DEFAULTS, gateSteady: 1 }, 30);
+  const off = await streamed({ ...AUDIO_DEFAULTS, gateSteady: 0 }, 30);
   assert.ok(off.out.some(x => x !== 0), "something sounded");
   assert.equal(on.out.findIndex((x, i) => x !== off.out[i]), -1, "the same samples at 30 tps");
 });
 
 test("gates: steady loudness holds the clicks' level as the tick rate climbs", () => {
-  const base = gateRms({ gateSteady: true }, 30, 2), raw = gateRms({}, 30, 2);
+  const base = gateRms({ gateSteady: 1 }, 30, 2), raw = gateRms({}, 30, 2);
   for (const rate of [100, 300, 1000, 3000, 10000, 40000]) {
-    const steady = dB(gateRms({ gateSteady: true }, rate, 2), base);
+    const steady = dB(gateRms({ gateSteady: 1 }, rate, 2), base);
     assert.ok(Math.abs(steady) < 6, `${rate} tps: ${steady.toFixed(1)} dB from 30 tps with the switch on`);
   }
   // ...where without it they climb (about +31 dB from 30 to 40k tps).
   const loud = dB(gateRms({}, 40000, 2), raw);
   assert.ok(loud > 20, `without the switch 40k tps is ${loud.toFixed(1)} dB louder`);
+});
+
+test("gates: steady loudness between 0 and 1 lets that share of the rise through", () => {
+  // At 0.5 the gain is (30 / rate)^0.25: exactly half the sqrt law's dB,
+  // so half of whatever the raw clicks rise by. Compared with the raw
+  // rise rather than the law's, which the clicks only roughly follow.
+  for (const rate of [300, 3000]) {
+    const raw = dB(gateRms({}, rate, 2), gateRms({}, 30, 2));
+    const half = dB(gateRms({ gateSteady: 0.5 }, rate, 2), gateRms({ gateSteady: 0.5 }, 30, 2));
+    const law = 10 * Math.log10(rate / 30);
+    assert.ok(Math.abs(half - (raw - law / 2)) < 0.01, `${rate} tps: ${half.toFixed(2)} dB, want ${(raw - law / 2).toFixed(2)}`);
+    assert.ok(half > 0 && half < raw, `${rate} tps: louder than steady, quieter than raw`);
+  }
+});
+
+test("gates: steady loudness, stored as a switch, reads as the whole law or none", () => {
+  assert.equal(cleanDials({ gateSteady: true }).gateSteady, 1);
+  assert.equal(cleanDials({ gateSteady: false }).gateSteady, 0);
+  assert.equal(cleanDials({ gateSteady: 0.4 }).gateSteady, 0.4);
+  assert.equal(cleanDials({ gateSteady: 7 }).gateSteady, 1);
 });
 
 // Interaction scripts (script.js): a video following a script bakes its

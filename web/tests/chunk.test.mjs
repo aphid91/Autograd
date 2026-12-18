@@ -239,7 +239,7 @@ test("at one tick a chunk the synth renders chunks to the bit as it renders tick
 // Above one tick a chunk the click bins are a tick each (to BINS ticks a
 // chunk) or a few ticks each, so the clicks are what the ticks made.
 test("the clicks of chunks are as loud as the ticks', from 10k to 400k ticks a second", async (t) => {
-  for (const [rate, extra] of [[10000, {}], [100000, { gateSteady: true }], [400000, {}], [150000, { clickJitter: 0 }]]) {
+  for (const [rate, extra] of [[10000, {}], [100000, { gateSteady: 1 }], [400000, {}], [150000, { clickJitter: 0 }]]) {
     const { oa, ob } = await playBoth("cpu.npz", rate, 1, { beltGain: 0, ...extra });
     assert.ok(power(oa, SR / 4) > 1, `${rate} tps: the clicks sounded`);
     const d = dB(power(ob, SR / 4)) - dB(power(oa, SR / 4));

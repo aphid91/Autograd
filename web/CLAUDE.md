@@ -118,7 +118,7 @@ scale 1.15.
   play. It **starts paused**, and loading a save pauses it again. **Long
   press Play/Pause** (right-click on a mouse) for the rate panel, just above
   the Sim section: presets of 1, 5, 30 and 240 ticks a second, and Custom,
-  which opens a text box (0.1 to 1,000,000). It stays open until the next long
+  which opens a text box (0.1 to 1e12). It stays open until the next long
   press or its × button, and shows the tick count. The rate (30 by default)
   and the panel's open state persist with the shell's localStorage. The
   panel is **open on a first visit**, so it is found; the first time it is
@@ -127,7 +127,12 @@ scale 1.15.
   **With a custom rate** (not a preset), a vertical slider shows on the
   board's right edge while the panel is open: the clock runs at the custom
   rate times the slider (0..1, 1 by default -- the custom value is the
-  maximum), its readout the rate that gives. It hides when the panel closes
+  maximum), its readout the rate that gives. **The track is logarithmic**
+  (`rate.js` `sliderToScale()`/`scaleToSlider()`): its bottom is `RATE_MIN`
+  and every decade up to the custom rate gets equal travel, so a huge
+  ceiling still leaves fine control at a few ticks a second. Linear, a 1M
+  ceiling moved 1000 tps per thousandth of the track. What is stored is
+  still the scale, not the position. It hides when the panel closes
   or a preset is picked, and keeps its value (`rateScale`, persisted with
   the shell); hidden on a custom rate, it still applies. Presentations
   ignore it (their rates are their own), and a bake's playback sets the
@@ -1855,7 +1860,9 @@ comparing it.
 While the sim plays, the ticking happens on a **Web Worker**
 ([simworker.js](simworker.js), driving a `SimHost` from
 [simhost.js](simhost.js)), so the tick rate is no longer capped by how long a
-frame takes to draw. The ceiling is `RATE_MAX`, a million tps.
+frame takes to draw. The ceiling is `RATE_MAX`, 1e12 tps -- a sanity bound
+rather than a speed limit, since both tick loops are time-budgeted and drop
+what they cannot reach; what a board actually manages is set by the board.
 
 | board | main thread | worker |
 |---|---|---|
@@ -2404,12 +2411,17 @@ What sounds:
   decay), per group -- **0: Swap, Route, Merge; 1: everything else**;
   Sources are silent (`audioGroupOf()`). Only the per-tick **count** per
   group crosses threads, so fires cost the same on any board.
-- **Gates: steady loudness** (a switch at the top of Audio, off by
+- **Gates: steady loudness** (a dial at the top of Audio, 0..1, 0 by
   default). Fires land at random times, so their power adds and the gates
   get louder as the square root of the tick rate -- about +31 dB from 30
-  to 40k tps -- which buries the belts at high rates. On, both groups'
-  gain is scaled by `sqrt(GATE_REF_RATE / rate)` (`GATE_REF_RATE` = 30,
-  in audio-params.js), so **30 tps sounds exactly the same either way**
+  to 40k tps -- which buries the belts at high rates. Both groups' gain is
+  scaled by `(GATE_REF_RATE / rate)^(steady / 2)` (`GATE_REF_RATE` = 30,
+  in audio-params.js): at 1 the whole `sqrt` law, holding the level; at 0
+  none of it; between, that share of the rise in dB is taken away, so 0.5
+  lets half of it through -- the clicks still swell as the sim spins up,
+  like an engine revving, without burying the belts. It was a switch:
+  `cleanDials()` reads a stored `true` as 1 and `false` as 0. **30 tps
+  sounds exactly the same at any setting**
   (tested sample for sample) and the clicks hold their level as the rate
   climbs. Applied per tick in `nextTick()` from that tick's own rate, so
   bakes and video soundtracks follow it too. Measured at the default dials

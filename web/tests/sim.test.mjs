@@ -131,9 +131,9 @@ test("the clock spends banked time in whole ticks and keeps the remainder", () =
   c.setRate(10000);
   assert.equal(c.advance(1 / 60), 166);
   assert.equal(c.advance(1000), 2500, "a stall at a fast rate is capped too");
-  c.setRate(1e9);
+  c.setRate(1e15);
   assert.equal(c.rate, RATE_MAX, "the rate is clamped");
-  assert.equal(RATE_MAX, 1000000);
+  assert.equal(RATE_MAX, 1e12);
 });
 
 // Sim.restTick(): when an item comes to rest if nothing more happens on its
@@ -208,4 +208,27 @@ test("an edit starts the tick count over, as Reset does", async () => {
   }
   for (let i = 0; i < 5; i++) sim.step();
   assert.equal(sim.tick, 5);
+});
+
+// The rate slider's curve (rate.js): a log track from RATE_MIN to the custom
+// rate, so the slow end is not crammed into the first sliver of it.
+test("the rate slider is logarithmic, and its two halves are inverses", async () => {
+  const { sliderToScale, scaleToSlider, RATE_MIN } = await import("../rate.js");
+  const ceil = 1e6;
+  assert.equal(sliderToScale(1, ceil), 1, "the top is the custom rate");
+  assert.ok(Math.abs(sliderToScale(0, ceil) * ceil - RATE_MIN) < 1e-9, "the bottom is RATE_MIN");
+  // Seven decades over the track: every seventh is one decade up.
+  assert.ok(Math.abs(sliderToScale(1 / 7, ceil) * ceil - 1) < 1e-9);
+  assert.ok(Math.abs(sliderToScale(4 / 7, ceil) * ceil - 1000) < 1e-6);
+  // Fine control low down: a thousandth of the track near the bottom is a
+  // small fraction of a tick per second, where linear it was 1000.
+  assert.ok((sliderToScale(0.101, ceil) - sliderToScale(0.1, ceil)) * ceil < 0.01);
+  for (const u of [0, 0.03, 0.25, 0.5, 0.9, 1]) {
+    assert.ok(Math.abs(scaleToSlider(sliderToScale(u, ceil), ceil) - u) < 1e-9, `round trip at ${u}`);
+  }
+  // A stored scale of 0 (the old linear slider's bottom) reads as the bottom.
+  assert.equal(scaleToSlider(0, ceil), 0);
+  // A ceiling with no range to curve is just the full rate.
+  assert.equal(sliderToScale(0, RATE_MIN), 1);
+  assert.equal(scaleToSlider(0.5, 0.05), 1);
 });
