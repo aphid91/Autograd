@@ -10,6 +10,7 @@ import glfw
 from imgui_bundle import imgui
 
 from .look import BRDFS, GLOSSY, Look, kept, load_preset, preset_names, save_preset
+from .rewrite import COLOURS, NAMES
 from .status import rgb
 
 RATES = (1, 5, 30, 240, 10_000, 1_000_000)
@@ -229,6 +230,34 @@ class Panel:
         slider(p, "repel", "spacing", 0, 400)
         slider(p, "repelRange", "spacing reach", 1, 12)
         check(p, "collide", "collisions")
+        if imgui.tree_node_ex("rewriting", imgui.TreeNodeFlags_.default_open):
+            self.rewriting()
+            imgui.tree_pop()
+
+    def rewriting(self):
+        r, scene = self.look.rewriting, self.app.scene
+        check(r, "tension", "follow the tension", "A noodle pulled tight grows a tile, a slack one loses one. It never\n"
+              "changes what the board computes, only how long things take.\nNeeds spacing above 0, or everything is slack.")
+        if r.tension:
+            slider(r, "slack", "slack below", -0.2, 1, "%.3f", tip="Stretched less than this, it shrinks: length over\nrest length, less 1")
+            r.taut = max(r.taut, r.slack)
+            slider(r, "taut", "taut above", -0.2, 1, "%.3f", tip="Stretched more than this, it grows")
+            r.slack = min(r.slack, r.taut)
+            slider(r, "rate", "changes / s", 0.2, 5000, "%.3g", LOG, "The whole board's, at random among those that qualify")
+            slider(r, "reads", "readings / s", 0.5, 60, "%.3g", LOG, "A noodle changes at most once a reading, and not\nagain until it has settled")
+            slider(r, "spare", "keep spare", 0, 32, "%d", tip="Places a shrink leaves beyond what the run holds")
+            slider(r, "max_fill", "max fill", 0.1, 1, "%.2f", tip="While ticking, a shrink leaves no run fuller than this.\n1 is off.")
+        slider(self.look.physics, "restEase", "change time (s)", 0, 5, "%.2f", tip="How long a noodle takes over it. 0 snaps.")
+        check(r, "parks", "grow out of deadlocks", "Where a loop of machines is stuck only because a run is full,\ngrow that run (Parks' algorithm)")
+        if r.parks:
+            slider(r, "window_ticks", "stuck after (ticks)", 10, 50_000, "%d", LOG)
+        check(r, "show", "show why", "Each noodle in the colour of what the rules make of it")
+        if r.show:
+            for name, c in zip(NAMES, COLOURS):
+                imgui.text_colored((*c, 1), name)
+        if scene:
+            for line in scene.rewrites.summary():
+                imgui.text_disabled(line)
 
     def quality(self):
         q = self.look.quality

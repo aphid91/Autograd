@@ -47,6 +47,7 @@ The web editor stays the only editor; nothing in the viewer edits a board.
 | `bundle.py`, `make_bundle.mjs` | the board format, and making one from an `.npz` in Node |
 | `sim.py`, `native/`, `build_native.py` | the tick |
 | `graph.py` | the 3D graph's tables, as the bundle brings them |
+| `rewrite.py` | runs that grow and shrink: a port of `web/graph3d/rewrite.js` |
 | `physics.py`, `cuda/physics.cu` | the physics: a port of `web/graph3d/physics.js` |
 | `geometry.py`, `cuda/geometry.cu` | the physics' state into GL buffers to draw |
 | `raster.py`, `camera.py` | the plain renderer, and the orbit camera |
@@ -85,6 +86,27 @@ what it computes:
 - The web's is tested with roomier hash buckets than it ships. With 8, a
   dense tangle overflows some, and which contacts are dropped depends on the
   GPU's timing: neither version then repeats itself.
+
+### Rewriting runs
+
+Noodles that grow and shrink to fit the tangle, without changing what the
+board computes. `web/graph3d.md`, "Slice 2", has the design and the why.
+
+- **The rules are the web's** (`Rewriter`), so change both together:
+  `tests/test_rewrite.py` compares every decision, the queue's random order
+  included, and the tick's whole state after it.
+- **A run is resized on the live tick** (`NativeSim.resize()`,
+  `fastsim_native.cpp`), which needs its ring and the wake wheel big enough:
+  `Scene` asks for that when it makes the sim (`caps`). The C keeps a second,
+  packed copy of a run's length, so writing `sim.L` alone does nothing.
+- **The deadlock search is in C++** too, since a window can close every frame.
+- **A change of length goes to four places**: the tick, `Graph`, the physics'
+  tables and the geometry's. `Rewrites.relink()` is the one way to the last
+  two; `in_one_piece()` in the test checks all four.
+- **Tension comes back a frame or so late** (`read_tension()`), so nothing
+  waits for the GPU. Each reading says when it was taken.
+- **Reset** gives every noodle the board's own length and keeps the tangle,
+  where the web lays the board out again.
 
 ### Colours and layers
 
@@ -183,7 +205,7 @@ carries clang and `wasm-ld` (`python -m ziglang clang`, `... wasm-ld`).
 
 Agreed direction:
 
-- Rewriting runs, audio; later, 3D videos (`Scene` and `Physics.substep()` keep to a clock the caller gives
+- Audio; later, 3D videos (`Scene` and `Physics.substep()` keep to a clock the caller gives
   them, for that).
 
 ## Commands
@@ -197,6 +219,7 @@ python -m viewer.tests.test_sim                             # native tick vs web
 npm install --prefix viewer/tests                           # once, for:
 python -m viewer.tests.test_physics                         # CUDA physics vs web
 python -m viewer.tests.test_view                            # the viewer's geometry, picture, link
+python -m viewer.tests.test_rewrite                         # its rewriting vs the web's
 python -m viewer.tests.test_status                          # its colours vs the web's, and its layers
 python -m viewer.tests.test_look                            # its settings, presets and controller
 python -m viewer.tests.test_trace                           # the path tracer vs the plain renderer

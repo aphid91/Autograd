@@ -39,6 +39,7 @@ class Graph:
         self.gate_layer = np.resize(a.get("g_gateLayer", none), len(gates))
         self.chain_layer = np.resize(a.get("g_chainLayer", none), len(self.chains))
         self.springs = table("springSlot", 4)            # a, b, chain, live
+        self.revision = 0                 # goes up with every change of length
         self.extent, self.middle = np.array(h["extent"]), np.array(h["middle"])
         self.item_cap = h["itemCap"]
         self.n_gates, self.n_ports, self.n_beads = len(gates), len(ports), len(self.bead_xyz)
@@ -54,3 +55,40 @@ class Graph:
                     gate.append(g)
         self.sphere_xy = np.array(xy, "f4").reshape(-1, 2)
         self.sphere_gate = np.array(gate, "i4")
+
+    # --- rewriting: a chain longer or shorter, in its own slots (graph.js) --------
+
+    def run_caps(self):
+        """The most beads each run may have; 0 for one never rewritten."""
+        c = self.chains[self.run_chain]
+        return np.where(c[:, REWRITABLE] == 1, c[:, CAP], 0)
+
+    def link_chain(self, ci):
+        """Everything that follows from a rewritable chain's `N` live beads."""
+        _, _, n, cap, s, src, dst, _, _, _, first, slots = self.chains[ci].tolist()
+        prev, nxt = self.bead_prev[s:s + cap], self.bead_next[s:s + cap]
+        prev[:] = nxt[:] = NONE
+        prev[:n], nxt[:n] = np.arange(s - 1, s + n - 1), np.arange(s + 1, s + n + 1)
+        prev[0], nxt[n - 1] = -2 - src, -2 - dst
+        self.bead_live[s:s + cap] = np.arange(cap) < n
+        springs = self.springs[first:first + slots]
+        springs[:] = NONE, NONE, ci, 0
+        springs[1:n + 1, 0] = springs[:n, 1] = np.arange(s, s + n)
+        springs[0, 0], springs[n, 1] = -2 - src, -2 - dst
+        springs[:n + 1, 3] = 1
+        self.port_link[src], self.port_link[dst] = s, s + n - 1
+        self.revision += 1
+
+    def set_length(self, ci, length):
+        self.chains[ci, [LENGTH, N]] = length
+        self.link_chain(ci)
+
+    def begin_fuse(self, ci):
+        """A tile shorter at once, its last bead live until end_fuse()."""
+        self.chains[ci, LENGTH] -= 1
+
+    def cancel_fuse(self, ci):
+        self.chains[ci, LENGTH] += 1
+
+    def end_fuse(self, ci):
+        self.set_length(ci, self.chains[ci, LENGTH])

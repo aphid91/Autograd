@@ -23,7 +23,7 @@ SENSOR = 24.0                 # mm tall, as a 35 mm camera's
 # web/graph3d/physics.js DEFAULTS; what each does is said there.
 PHYSICS = dict(
     temperature=0.3, damping=3.0, bend=0.15, align=0.3, substeps=8, iterations=1, speed=1.0, centre=0.0,
-    collide=True, relax=0.4, sizeExp=0.0, repel=0.0, repelRange=4.0, repelEvery=8,
+    collide=True, relax=0.4, sizeExp=0.0, repel=0.0, repelRange=4.0, repelEvery=8, restEase=0.4,
     gateScale=1.0, restScale=1.0, noodleR=0.2)
 # web/graph3d/status.js VIEW_DEFAULTS and STATUS_COLOUR_DEFAULTS.
 VIEW = dict(gateStatus=True, beltStatus=True, beltActive=True, statusGlow=15, statusGlowTime=False, statusGlowS=0.5,
@@ -99,6 +99,22 @@ class Quality:
 
 
 @dataclass
+class Rewriting:
+    """Runs that grow and shrink: web/graph3d/rewrite.js REWRITE_DEFAULTS, where
+    the why of each is."""
+    parks: bool = True                             # grow the smallest full run of a deadlock
+    window_ticks: int = 2000                       # without firing, to count as stuck
+    tension: bool = False                          # grow what is taut, shrink what is slack
+    slack: float = 0.05                            # stretched less than this
+    taut: float = 0.3                              # or more than this
+    rate: float = 20.0                             # rewrites a second, the whole board
+    reads: float = 10.0                            # tension readings a second
+    spare: int = 1                                 # places a shrink leaves beyond what the run holds
+    max_fill: float = 0.7                          # how full one may leave it, while ticking; 1 is off
+    show: bool = False                             # noodles in the colour of what the rules make of them
+
+
+@dataclass
 class Session:
     rate: float = 30.0                             # ticks a second
     own: bool = False                              # the 3D view's own colours, not the editor's
@@ -111,6 +127,7 @@ class Look:
     lighting: Lighting = field(default_factory=Lighting)
     materials: Materials = field(default_factory=Materials)
     physics: dict = field(default_factory=lambda: dict(PHYSICS))
+    rewriting: Rewriting = field(default_factory=Rewriting)         # goes with the physics' presets
     lens: Lens = field(default_factory=Lens)
     quality: Quality = field(default_factory=Quality)
     session: Session = field(default_factory=Session)
@@ -169,7 +186,9 @@ def take(part, data, free=None):
 def kept(look, family):
     """What a preset of that family has."""
     data = plain(getattr(look, family))
-    data.pop("noodleR", None)             # the physics', but it follows the materials' noodle_r
+    if family == "physics":
+        data.pop("noodleR", None)         # it follows the materials' noodle_r
+        data["rewriting"] = plain(look.rewriting)
     return data
 
 
@@ -231,8 +250,8 @@ def save_preset(look, family, name, folder=PRESETS):
 
 def load_preset(look, family, name="", folder=PRESETS):
     """No name: the defaults. What the file leaves out is as it was by default."""
-    part = getattr(look, family)
-    take(part, plain(getattr(Look(), family)))
-    if name:
-        take(part, read(folder / family / f"{name}.json"))
+    for data in (kept(Look(), family), read(folder / family / f"{name}.json") if name else {}):
+        take(getattr(look, family), data)
+        if family == "physics":
+            take(look.rewriting, data.get("rewriting"))
     look.presets[family] = name

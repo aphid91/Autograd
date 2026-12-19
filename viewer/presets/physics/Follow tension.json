@@ -1,0 +1,7 @@
+{
+ "temperature": 0.1,
+ "repel": 20.0,
+ "rewriting": {
+  "tension": true
+ }
+}

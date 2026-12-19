@@ -10,7 +10,7 @@ import cupy as cp
 import numpy as np
 from cuda.bindings import runtime as cudart
 
-from .graph import BEAD_START, DST, LENGTH, SRC
+from .graph import BEAD_START, DST, LENGTH, SPRING_SLOTS, SPRING_START, SRC
 from .physics import launch, module
 
 PIECES = 6                    # round segments a spring is drawn in
@@ -86,6 +86,19 @@ class Geometry:
         chains = np.ascontiguousarray(graph.chains[:, [BEAD_START, LENGTH, SRC, DST]], "i4")
         self.chains = cp.asarray(chains) if len(chains) else cp.zeros((1, 4), "i4")
         self.items = cp.zeros((max(1, n_tokens), 4), "f4")
+
+    def relinked(self, chains=None):
+        """After the graph changed these chains' lengths, or any: their
+        springs, and where their ends are."""
+        g = self.graph
+        if chains is None:
+            chains = np.arange(len(g.chains))
+        c = g.chains[chains]
+        if not len(c):
+            return
+        at = np.concatenate([np.arange(s, s + n) for s, n in c[:, [SPRING_START, SPRING_SLOTS]].tolist()])
+        self.springs[cp.asarray(at)] = cp.asarray(g.springs[at])
+        self.chains[cp.asarray(np.asarray(chains)), 1] = cp.asarray(c[:, LENGTH])
 
     def update(self, gate_colour, chain_colour, tokens, noodle_r, token_r, show_ports=True,
                gate_glow=None, chain_glow=None):

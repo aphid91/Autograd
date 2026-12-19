@@ -37,23 +37,51 @@ def _load():
                 ("fs_sizes", None, [C.POINTER(i)] * 2),
                 ("fs_init", None, [ptr, ptr, i, i, C.POINTER(i), C.POINTER(i)]),
                 ("fs_run", None, [ptr, i]),
-                ("fs_press", i, [ptr, i, i]), ("fs_inject", i, [ptr, i, C.c_double])]:
+                ("fs_press", i, [ptr, i, i]), ("fs_inject", i, [ptr, i, C.c_double]),
+                ("fs_resize", i, [ptr, i, i, i]), ("fs_deadlocks", i, [ptr, C.c_double, ptr, i])]:
             fn = getattr(lib, name)
             fn.restype, fn.argtypes = res, args
         _lib = lib
     return _lib
 
 
+def roomier(arrays, header, caps):
+    """The rings big enough for each run to be `caps` cells long (0: as it
+    is), and how many buckets the timed-wake wheel then needs (rewrite.js
+    presizeRings(), resizeFast()). A ring's size is only a modulus."""
+    a, old = dict(arrays), arrays["mask"] + 1
+    cap = old.copy()
+    while (short := cap < np.where(caps > 0, caps + 1, 0)).any():
+        cap[short] *= 2
+    base = np.cumsum(cap) - cap
+    n = a["tail"] - a["head"]
+    run = np.repeat(np.arange(len(cap)), n)
+    k = a["head"][run] + np.arange(len(run)) - np.repeat(np.cumsum(n) - n, n)
+    for name in ("enter", "payload"):
+        ring = np.zeros(cap.sum(), arrays[name].dtype)
+        ring[base[run] + k % cap[run]] = arrays[name][arrays["base"][run] + k % old[run]]
+        a[name] = ring
+    a["base"], a["mask"] = base.astype("i4"), (cap - 1).astype("i4")
+    reach = int(np.ceil(caps.max(initial=0) * header["unit"] / header["speed"])) + 2
+    wheel = header["WM"] + 1
+    while wheel < reach:
+        wheel *= 2
+    return a, wheel
+
+
 class NativeSim:
-    def __init__(self, bundle):
+    def __init__(self, bundle, caps=None):
+        """`caps`: how long each run may be made by resize(), in cells; 0 for
+        one that stays as it is."""
         self.bundle = b = bundle if isinstance(bundle, Bundle) else Bundle(bundle)
         self._lib, self._sim = _load(), None
         h = b.header
+        self._start, wheel = roomier(b.arrays, h, np.asarray(caps)) if caps is not None else (b.arrays, h["WM"] + 1)
         self.G, self.N, self.K = h["G"], h["N"], h["K"]
         self.opNone = h["opNone"]
         self._gate = {int(r): g for g, r in enumerate(b.arrays["gRow"])}
         keyboards = np.flatnonzero(b.arrays["kind"] == K_KEYBOARD)
-        pool, wheel = 4 * self.N + 4096, h["WM"] + 1
+        pool = 4 * self.N + 4096
         gs, rs = C.c_int(), C.c_int()
         self._lib.fs_sizes(C.byref(gs), C.byref(rs))
 
@@ -81,7 +109,7 @@ class NativeSim:
         place("_at", "i4", n_slots)
         place("_host", "i4", len(host))
         for kind, name in order:
-            place(name, kind, made[name] if name in made else len(b.arrays[name]))
+            place(name, kind, made[name] if name in made else len(self._start[name]))
         for kind, name, count in host:
             place(name, kind, len(b.arrays[name]) if count is None else count)
         place("_gs", "u1", self.G * gs.value)
@@ -94,7 +122,7 @@ class NativeSim:
 
         def at(name):
             return plan[name][1]
-        counts = [self.G, self.N, self.K, h["NE"], h["NFD"], h["WM"], pool]
+        counts = [self.G, self.N, self.K, h["NE"], h["NFD"], wheel - 1, pool]
         self._at[:] = ([at("_H"), at("_HD"), at("_SC")] + counts
                        + [at(name) for _, name in order] + [at("_gs"), at("_rs")])
         self._host[:] = [at(name) for _, name, _ in host]
@@ -114,7 +142,7 @@ class NativeSim:
         # A new C object too: the order Pixels fired in counts up inside it.
         self._lib.fs_free(self._sim)
         self._sim = self._lib.fs_new()
-        for name, a in self.bundle.arrays.items():
+        for name, a in self._start.items():
             if name not in ("gRow", "srcK") and not name.startswith("g_"):
                 getattr(self, name)[:] = a
         for a in (self.btnOn, self.btnEv, self.btnHeld, self.keyHead, self.keyLen, self.pixSeq, self._H, self._HD):
@@ -156,6 +184,30 @@ class NativeSim:
     def inject(self, row, code):
         """Type one character code into the keyboard at entity `row`."""
         return bool(self._lib.fs_inject(self._sim, self._gate.get(row, -1), code))
+
+    # --- rewriting (rewrite.py) ---------------------------------------------------
+
+    def resize(self, run, cells):
+        """Make a run so many cells long, between ticks. No item moves; False
+        if one is in the way, or it is longer than `caps` said."""
+        return bool(self._lib.fs_resize(self._sim, run, cells, round(cells * self.bundle.header["unit"])))
+
+    def deadlocks(self, since):
+        """Loops of gates that have not fired since tick `since`, each waiting
+        on the next: [(gates, the full runs among what they wait on)]."""
+        room = 4096
+        while True:
+            out = np.zeros(room, "i4")
+            n = self._lib.fs_deadlocks(self._sim, since, out.ctypes.data, room)
+            if n <= room:
+                break
+            room = n
+        found, at = [], 0
+        while at < n:
+            g, r = out[at:at + 2].tolist()
+            found.append((out[at + 2:at + 2 + g].tolist(), out[at + 2 + g:at + 2 + g + r].tolist()))
+            at += 2 + g + r
+        return found
 
     # --- state a folded Source has only on paper (fastsim.js, same names) --------
 

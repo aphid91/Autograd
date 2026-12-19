@@ -104,20 +104,21 @@ KERNEL hash_insert(Params P, const float4 *pos, const float4 *gs, const float4 *
   if (k < P.slots) grid[P.hashMask + 1u + b * P.slots + k] = i;
 }
 
+// A link end's rest length now, unscaled: (target, from, t0, t1), easing.
+FN float restNow(const Params &P, float4 r) {
+  if (P.now >= r.w) return r.x;
+  float t = (P.now - r.z) / (r.w - r.z);
+  t = fminf(fmaxf(t, 0.0f), 1.0f);
+  t = t * t * (3.0f - 2.0f * t);
+  return r.y * (1.0f - t) + r.x * t;
+}
+
 // --- one Jacobi sweep: beads and gates read A, write B --------------------------------
 struct World {
   const Params &P;
   const float4 *pos, *gs, *stat, *rest;
 
-  // A link end's rest length now: (target, from, t0, t1), easing.
-  FN float restOf(u32 i, u32 side) const {
-    const float4 r = rest[i * 2 + side];
-    if (P.now >= r.w) return r.x * P.restScale;
-    float t = (P.now - r.z) / (r.w - r.z);
-    t = fminf(fmaxf(t, 0.0f), 1.0f);
-    t = t * t * (3.0f - 2.0f * t);
-    return (r.y * (1.0f - t) + r.x * t) * P.restScale;
-  }
+  FN float restOf(u32 i, u32 side) const { return restNow(P, rest[i * 2 + side]) * P.restScale; }
   // A gate's inverse mass at a point r from its centre, along n.
   FN float gateW(u32 g, float3 r, float3 n) const {
     const float3 c = cross(r, n);
@@ -408,4 +409,63 @@ KERNEL spacing_apply(Params P, float4 *gvel, const float4 *accel) {
   const u32 g = ID;
   if (g >= P.nGates) return;
   gvel[g * 2] = v4(v3(gvel[g * 2]) + v3(accel[g]) * P.dt, gvel[g * 2].w);
+}
+
+// --- splices: a noodle longer or shorter without a jolt (physics.js SPLICE) ---------------------
+// A record a change: (bead, from, to, j | n << 16), bead j of n new ones
+// splitting the link from bead `from` to port `to`; or (z, y, to, -1), a
+// shrink's end: y takes the link to the port from z, which is retired. Every
+// new link rests at what keeps the pull the old one had, and eases to its own.
+FN float4 rampTo(const Params &P, float goal, float start) { return make_float4(goal, start, P.now, P.now + fmaxf(P.easeTau, 0.0f)); }
+KERNEL splice(Params P, const int4 *rec, u32 count, float4 *pos, float4 *pos1, float4 *prev, float4 *vel, const float4 *gs,
+              const float4 *stat, float4 *rest) {
+  if (ID >= count) return;
+  const World W = { P, pos, gs, stat, rest };
+  const int4 r = rec[ID];
+  const float rs = fmaxf(P.restScale, 1e-6f);
+  const float3 pb = anchorOf(W, (u32)(-2 - r.z)).a;
+  if (r.w < 0) {
+    const u32 z = r.x, y = r.y;
+    const float3 pz = v3(pos[z]), py = v3(pos[y]);
+    const float4 ez = rest[z * 2 + 1];
+    const float e = length(pb - pz) - restNow(P, ez) * rs;
+    rest[y * 2 + 1] = rampTo(P, ez.x, fmaxf(length(pb - py) - e, 0.05f * rs) / rs);
+    vel[y] = v4((v3(vel[y]) + v3(vel[z])) * 0.5f, vel[y].w);
+    return;
+  }
+  const u32 i = r.x, a = r.y;
+  const float3 pa = v3(pos[a]);
+  const float j = (float)(r.w & 0xffff), n = (float)(r.w >> 16);
+  const float4 old = rest[a * 2 + 1];      // splice_link() rewrites it, after every new bead has read it
+  const float x = length(pb - pa), e = x - restNow(P, old) * rs;
+  const float f = fmaxf(x / (n + 1.0f) - e, 0.05f * rs) / rs, t = (j + 1.0f) / (n + 1.0f);
+  // Moving with the bead it grew from, and a hair aside: no two in line.
+  pos[i] = pos1[i] = prev[i] = v4(pa * (1.0f - t) + pb * t + gauss3(i * 2654435761u, P.seed) * 0.02f, 1.0f);
+  vel[i] = v4(v3(vel[a]), vel[i].w);
+  rest[i * 2] = rampTo(P, 1.0f, f);
+  rest[i * 2 + 1] = rampTo(P, j == n - 1.0f ? old.x : 1.0f, f);
+}
+KERNEL splice_link(const int4 *rec, u32 count, float4 *rest) {
+  if (ID >= count) return;
+  const int4 r = rec[ID];
+  if (r.w >= 0 && (r.w & 0xffff) == 0) rest[r.y * 2 + 1] = rest[r.x * 2];
+}
+
+// --- tension: each run's stretch, its length over its rest length, less 1 ------------------------
+// `runs`: first bead, live beads, source and destination ports.
+KERNEL tension(Params P, const int4 *runs, u32 count, const float4 *pos, const float4 *gs, const float4 *stat,
+               const float4 *rest, float *out) {
+  if (ID >= count) return;
+  const World W = { P, pos, gs, stat, rest };
+  const int4 c = runs[ID];
+  const u32 s = c.x, n = c.y;
+  if (c.y <= 0) { out[ID] = 0.0f; return; }
+  float len = 0.0f, rl = 0.0f;
+  for (u32 k = 0; k + 1 < n; k++) {
+    len += length(v3(pos[s + k + 1]) - v3(pos[s + k]));
+    rl += W.restOf(s + k, 1);
+  }
+  if (c.z >= 0) { len += length(v3(pos[s]) - anchorOf(W, c.z).a); rl += W.restOf(s, 0); }
+  if (c.w >= 0) { len += length(anchorOf(W, c.w).a - v3(pos[s + n - 1])); rl += W.restOf(s + n - 1, 1); }
+  out[ID] = rl > 0.0f ? len / rl - 1.0f : 0.0f;
 }

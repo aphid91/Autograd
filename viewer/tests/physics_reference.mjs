@@ -13,7 +13,7 @@ import { create, globals } from "webgpu";
 import { Board } from "../../web/board.js";
 import { Sim } from "../../web/sim.js";
 import { installWebTypes } from "../../web/webtypes.js";
-import { buildGraph, scatterPositions } from "../../web/graph3d/graph.js";
+import { buildGraph, scatterPositions, setLength, beginFuse, cancelFuse, endFuse } from "../../web/graph3d/graph.js";
 import { packBoard } from "../../web/simbundle.js";
 
 Object.assign(globalThis, globals);
@@ -57,11 +57,47 @@ async function steps(n) {
   }
   await device.queue.onSubmittedWorkDone();
 }
-const STATE = { pos: "pos0", vel: "vel", gs: "gs0", gvel: "gvel" };
+const STATE = { pos: "pos0", vel: "vel", gs: "gs0", gvel: "gvel", rest: "rest" };
 async function dump(name) {
   for (const [k, b] of Object.entries(STATE)) writeFileSync(join(out, `${name}.${k}`), new Uint8Array(await phys.readBuffer(phys.b[b])));
 }
 for (const [k, b] of [["stat", "stat"], ["info", "info"], ["rest", "rest"]]) writeFileSync(join(out, k), new Uint8Array(await phys.readBuffer(phys.b[b])));
+
+// What rewriting does to the physics (main.js applyRewrites(), finishSplices()):
+// every rewritable chain, by turns, longer by one, longer by three, shorter,
+// or left alone. `again`: the closing ones opened again, by a grow of two.
+// `done`: those still closing merged. The test does the same.
+const closing = new Set();
+function rewrite(what) {
+  const recs = [], touched = [];
+  const grow = (ci, c, gain) => {
+    const n0 = c.n;
+    setLength(graph, ci, c.L + gain);
+    const to = graph.beadNext[c.beadStart + c.n - 1];
+    for (let k = n0; k < c.n; k++) recs.push({ bead: c.beadStart + k, from: c.beadStart + n0 - 1, to, j: k - n0, n: c.n - n0 });
+    touched.push(ci);
+  };
+  graph.chains.forEach((c, ci) => {
+    if (!c.rewritable) return;
+    if (what === "start") {
+      if (ci % 4 === 0) grow(ci, c, 1);
+      else if (ci % 4 === 1) grow(ci, c, 3);
+      else if (ci % 4 === 2 && beginFuse(graph, ci)) { phys.setRamp(c.beadStart + c.n - 2, 0.05); touched.push(ci); closing.add(ci); }
+    } else if (closing.has(ci) && what === "again" && ci % 8 === 2) {
+      cancelFuse(graph, ci);
+      const y = c.beadStart + c.n - 2;
+      phys.setRamp(y, graph.beadRest[y * 2 + 1]);
+      grow(ci, c, 1);
+      closing.delete(ci);
+    } else if (closing.has(ci) && what === "done") {
+      const z = c.beadStart + c.n - 1, y = z - 1;
+      endFuse(graph, ci);
+      recs.push({ merge: true, z, y, to: graph.beadNext[y] });
+      touched.push(ci);
+    }
+  });
+  if (touched.length) phys.relinked(recs, touched);
+}
 
 const marks = [];
 let at = 0;
@@ -71,8 +107,16 @@ for (const t of spec.at) {
   phys.spaceTick = 0;
   marks.push({ frame: phys.frame, time: phys.time });
   await dump(`${marks.length - 1}.before`);
+  if (spec.rewrite) { await rewrite(spec.rewrite[marks.length - 1]); }
   await steps(1);
   await dump(`${marks.length - 1}.after`);
+  if (spec.rewrite) {
+    const enc = device.createCommandEncoder();
+    phys.tension(enc);
+    device.queue.submit([enc.finish()]);
+    writeFileSync(join(out, `${marks.length - 1}.tension`), await phys.readTension());
+    for (const k of ["info", "stat"]) writeFileSync(join(out, `${marks.length - 1}.${k}`), new Uint8Array(await phys.readBuffer(phys.b[k])));
+  }
   at = t + 1;
 }
 if (spec.time) {

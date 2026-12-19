@@ -104,7 +104,9 @@ def test_the_presets_that_come_along():
         for name in preset_names(family):
             data, look = json.loads((PRESETS / family / f"{name}.json").read_text()), Look()
             load_preset(look, family, name)
-            assert {k: kept(look, family)[k] for k in data} == data, f"{family}/{name} has something that is not used"
+            now = kept(look, family)
+            rewriting = data.pop("rewriting", {})
+            assert {k: now[k] for k in data} == data and {k: now["rewriting"][k] for k in rewriting} == rewriting, f"{family}/{name} has something that is not used"
 
 
 class FakePad:

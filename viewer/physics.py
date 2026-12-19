@@ -14,6 +14,7 @@ from pathlib import Path
 import cupy as cp
 import numpy as np
 
+from .graph import BEAD_START, CAP, DST, N, SRC
 from .look import PHYSICS
 
 HERE = Path(__file__).resolve().parent / "cuda"
@@ -54,6 +55,7 @@ class Physics:
     def __init__(self, graph, slots=SLOTS, p=None):
         self.graph = g = graph
         self.slots = slots
+        self.time = 0.0             # seconds simulated
         self.p = dict(PHYSICS) if p is None else p      # look.py's
         self.nB, self.nG, self.nS, self.nP = g.n_beads, g.n_gates, len(g.sphere_gate), g.n_ports
         self.H = power_of_two(2 * (self.nB + self.nS), 4096, 1 << 20)
@@ -63,11 +65,16 @@ class Physics:
         mod = module("physics.cu")
         self.k = {n: mod.get_function(n) for n in (
             "predict_beads", "predict_gates", "hash_insert", "solve_beads", "solve_spheres", "solve_gates",
-            "velocity_beads", "velocity_gates", "spacing_count", "spacing_scatter", "spacing_force", "spacing_apply")}
+            "velocity_beads", "velocity_gates", "spacing_count", "spacing_scatter", "spacing_force", "spacing_apply",
+            "splice", "splice_link", "tension")}
 
         self.stat = cp.asarray(self.build_stat())
-        self.info = cp.asarray(self.build_info())
-        self.rest = cp.asarray(self.build_rest())
+        self.runs, self.run_of = cp.asarray(self.build_runs()), np.full(max(1, len(g.chains)), -1)
+        self.run_of[g.run_chain] = np.arange(len(g.run_chain))
+        self.stretch = cp.zeros(len(self.runs), "f4")
+        self.stretch_read = np.frombuffer(cp.cuda.alloc_pinned_memory(self.stretch.nbytes), "f4", len(self.stretch))
+        self.reading = None               # (when, the copy's event), on its way back
+        self.rebuild()
 
         def f4(n):
             return cp.zeros((max(1, n), 4), "f4")
@@ -78,7 +85,6 @@ class Physics:
         self.gcounts = cp.zeros(self.GH, "u4")
         self.gkeys = cp.zeros((max(1, self.nG), 2), "u4")
         self.gsorted, self.accel = f4(self.nG), f4(self.nG)
-        self.time = 0.0             # seconds simulated
         self.owed = 0.0
         self.frame = 0
         self.space_tick = 0
@@ -123,6 +129,108 @@ class Physics:
             rest[to_port] = g.port_rest[-2 - link[to_port]]
             out[:self.nB, side, 0] = out[:self.nB, side, 1] = rest
         return out
+
+    def build_runs(self):
+        g = self.graph
+        runs = np.ascontiguousarray(g.chains[g.run_chain][:, [BEAD_START, N, SRC, DST]], "i4")
+        return runs if len(runs) else np.zeros((1, 4), "i4")
+
+    def rebuild(self):
+        """The links and their rests, as the graph has them."""
+        g = self.graph
+        self.info = cp.asarray(self.build_info())
+        self.runs[:] = cp.asarray(self.build_runs())
+        if self.nP:
+            self.port_links(np.arange(self.nP))
+        # What each link is easing to, kept here too: where a splice on the
+        # GPU began from is the GPU's to know, and NaN here.
+        self.rest_host = self.build_rest()
+        self.rest = cp.asarray(self.rest_host)
+        self.ramps = {}                   # rows of `rest` to write
+        self.splices = []                 # records for the splice kernels
+        self.reading = None
+
+    # --- rewriting (rewrite.py): noodles longer and shorter ----------------------------
+
+    def port_links(self, ports):
+        self.stat.view("i4")[cp.asarray(self.port_base + ports * 3 + 1), 3] = cp.asarray(self.graph.port_link[ports])
+
+    def ramp(self, bead, target):
+        """Ease the link from a bead to its next from its rest now to
+        `target`, over restEase seconds."""
+        to, start, t0, t1 = self.rest_host[bead, 1].tolist()
+        if self.time < t1 and not math.isnan(start):
+            x = min(1.0, max(0.0, (self.time - t0) / (t1 - t0)))
+            to = start + (to - start) * x * x * (3 - 2 * x)
+        row = np.array([target, to, self.time, self.time + max(0.0, self.p["restEase"])], "f4")
+        after = int(self.graph.bead_next[bead])
+        for b, side in ((bead, 1), (after, 0)):
+            if b >= 0:
+                self.rest_host[b, side] = self.ramps[b, side] = row
+
+    def relinked(self, chains, splices):
+        """After the graph changed these chains: their links, and records for
+        the splice kernels, which run before the next step."""
+        g, c = self.graph, self.graph.chains[chains]
+        beads = np.concatenate([np.arange(s, s + n) for s, n in c[:, [BEAD_START, CAP]].tolist()])
+        info = np.stack([g.bead_prev[beads], g.bead_next[beads], np.where(g.bead_live[beads], g.bead_chain[beads], -1), g.bead_index[beads]], 1)
+        self.info[cp.asarray(beads)] = cp.asarray(info.astype("i4"))
+        self.port_links(np.unique(c[:, [SRC, DST]]))
+        runs = self.run_of[chains]
+        self.runs[cp.asarray(runs)] = cp.asarray(np.ascontiguousarray(c[:, [BEAD_START, N, SRC, DST]], "i4"))
+        if self.ramps:
+            at = np.array(list(self.ramps))
+            self.rest[cp.asarray(at[:, 0]), cp.asarray(at[:, 1])] = cp.asarray(np.stack(list(self.ramps.values())))
+            self.ramps = {}
+        ends = {a: float(self.rest_host[a, 1, 0]) for _, a, _, how in splices if how >= 0}
+        t0, t1 = self.time, self.time + max(0.0, self.p["restEase"])
+        for i, a, _, how in splices:
+            if how < 0:
+                self.rest_host[a, 1] = self.rest_host[i, 1, 0], np.nan, t0, t1
+                continue
+            j, n = how & 0xffff, how >> 16
+            self.rest_host[i, 0] = 1, np.nan, t0, t1
+            self.rest_host[i, 1] = ends[a] if j == n - 1 else 1, np.nan, t0, t1
+            if j == 0:
+                self.rest_host[a, 1] = 1, np.nan, t0, t1
+        self.splices += splices
+
+    def splice(self, P=None):
+        """Put new beads in place and join what a gone one joined, against the
+        positions as they stand. substep() does, if there are any."""
+        if not self.splices:
+            return
+        n = len(self.splices)
+        rec = cp.asarray(np.array(self.splices, "i4"))
+        self.splices = []
+        launch(self.k["splice"], n, self.params() if P is None else P, rec, np.uint32(n), self.pos, self.pos1, self.prev, self.vel,
+               self.gs, self.stat, self.rest)
+        launch(self.k["splice_link"], n, rec, np.uint32(n), self.rest)
+
+    def read_tension(self, at):
+        """Start reading every run's stretch, with nothing waiting for it:
+        tension_read() has it a frame or so later. False if one is still on
+        its way."""
+        if self.reading is not None:
+            return False
+        n = len(self.graph.run_chain)
+        launch(self.k["tension"], n, self.params(), self.runs, np.uint32(n), self.pos, self.gs, self.stat, self.rest, self.stretch)
+        stream = cp.cuda.get_current_stream()
+        self.stretch.get(stream=stream, out=self.stretch_read, blocking=False)
+        self.reading = at, stream.record()
+        return True
+
+    def tension_read(self, wait=False):
+        """(the stretch of every run, when it was read), or None."""
+        if self.reading is None:
+            return None
+        at, event = self.reading
+        if wait:
+            event.synchronize()
+        elif not event.done:
+            return None
+        self.reading = None
+        return self.stretch_read[:len(self.graph.run_chain)].copy(), at
 
     # --- positions ----------------------------------------------------------------
 
@@ -185,7 +293,7 @@ class Physics:
             # A cell spans the widest contact, or the 27 searched miss it.
             cellSize=max(1.0, 2 * bead_r, bead_r + sphere_r, 2 * sphere_r),
             repel=p["repel"], repelCell=max(0.5, p["repelRange"] * p["gateScale"]), gHashMask=self.GH - 1,
-            now=self.time, sizeExp=p["sizeExp"])
+            now=self.time, easeTau=p["restEase"], sizeExp=p["sizeExp"])
         out = np.zeros(1, PARAMS)
         for name, v in values.items():
             out[name] = v
@@ -197,6 +305,7 @@ class Physics:
         self.time += n * self.step_seconds
         P = self.params()
         self.frame += 1
+        self.splice(P)
         if not p["repel"] > 0:
             self.space_tick = 0
         for _ in range(n):
