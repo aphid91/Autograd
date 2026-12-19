@@ -27,6 +27,14 @@ def check(result):
     return result[1:] if len(result) > 2 else result[1] if len(result) > 1 else None
 
 
+def pack_glow(light, n):
+    """(n, 3) linear light, 0 to 1, each as a whole number a float holds
+    exactly: three bytes, red the highest, of its square root."""
+    if light is None:
+        return cp.zeros(n, "f4")
+    return cp.asarray((np.rint(np.sqrt(np.clip(light, 0, 1)) * 255) @ [65536, 256, 1]).astype("f4"))
+
+
 class Shared:
     """A GL buffer of vec4s that CUDA writes."""
 
@@ -79,10 +87,12 @@ class Geometry:
         self.chains = cp.asarray(chains) if len(chains) else cp.zeros((1, 4), "i4")
         self.items = cp.zeros((max(1, n_tokens), 4), "f4")
 
-    def update(self, gate_colour, chain_colour, tokens, noodle_r, token_r, show_ports=True):
+    def update(self, gate_colour, chain_colour, tokens, noodle_r, token_r, show_ports=True,
+               gate_glow=None, chain_glow=None):
         """Write both buffers. Colours are (n, 4) float32, as displayed, w one
         of status.py's SHOWN, HIDDEN, WASHED;
-        `tokens` (n, 4): chain, position, value, 0."""
+        `tokens` (n, 4): chain, position, value, 0. The glows are status.py's
+        glows()."""
         self.version += 1
         ph, k = self.phys, self.k
         n = min(len(tokens), self.n_tokens)
@@ -97,12 +107,13 @@ class Geometry:
             G[name] = v
         G = G[0]
         gates, chains = cp.asarray(gate_colour), cp.asarray(chain_colour)
+        gate_glow, chain_glow = pack_glow(gate_glow, len(gates)), pack_glow(chain_glow, len(chains))
         with self.verts as verts:
-            launch(k["tubes"], self.n_springs, G, ph.pos, ph.gs, ph.stat, ph.info, self.springs, chains, verts)
+            launch(k["tubes"], self.n_springs, G, ph.pos, ph.gs, ph.stat, ph.info, self.springs, chains, chain_glow, verts)
             launch(k["ports"], self.n_ports, G, ph.gs, ph.stat, gates, verts)
             launch(k["tokens"], self.n_tokens, G, ph.pos, ph.gs, ph.stat, ph.info, self.chains, self.items, chains, verts)
         with self.boxes as boxes:
-            launch(k["boxes"], self.graph.n_gates, G, ph.gs, ph.stat, gates, boxes)
+            launch(k["boxes"], self.graph.n_gates, G, ph.gs, ph.stat, gates, gate_glow, boxes)
 
     def release(self):
         cp.cuda.Device().synchronize()

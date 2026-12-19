@@ -14,7 +14,7 @@ keep within the half extents, to draw boxes as something else.
  0        centre xyz; w unused
  1        rotation, a unit quaternion xyzw
  2        half extents xyz; w unused. All zero: no box
- 3        linear colour rgb; w unused
+ 3        linear colour rgb; w its glow (see the README), or 0
 =======  ==========================================================
 """
 
@@ -93,7 +93,7 @@ extern "C" __global__ void __intersection__box()
     }
 }
 
-// Payload as for curves, with p1 = BOX_HIT.
+// Payload as for curves, with p1 = BOX_HIT | which box.
 extern "C" __global__ void __closesthit__box()
 {
     const float4* box = params.boxes + optixGetPrimitiveIndex() * 4u;
@@ -104,7 +104,7 @@ extern "C" __global__ void __closesthit__box()
     const float3 N = box_rotate(box[1], box_gradient(p, h, box_radius(h)));
 
     optixSetPayload_0(__float_as_uint(t));
-    optixSetPayload_1(BOX_HIT);
+    optixSetPayload_1(BOX_HIT | optixGetPrimitiveIndex());
     optixSetPayload_2(__float_as_uint(N.x));
     optixSetPayload_3(__float_as_uint(N.y));
     optixSetPayload_4(__float_as_uint(N.z));

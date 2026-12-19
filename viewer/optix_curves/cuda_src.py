@@ -30,7 +30,7 @@ _CUDA_HEADER = r"""
 
 // In place of a segment index, what else a ray can hit.
 #define SDF_HIT 0xFFFFFFFFu
-#define BOX_HIT 0xFFFFFFFEu
+#define BOX_HIT 0x80000000u    // | which box
 
 // Packed per-strand material bit layout — must match geometry.pack_material().
 #define MAT_BRDF_MASK    0x3u
@@ -202,6 +202,18 @@ static __forceinline__ __device__ Material segment_material(unsigned int seg)
     m.ior      = 1.0f + (float)((bits >> MAT_IOR_SHIFT) & MAT_IOR_MASK)
                / MAT_IOR_SCALE;
     return m;
+}
+
+// --- glow ---------------------------------------------------------------------
+// Light a surface gives off besides what it reflects: the square root of its
+// colour, three bytes, red the highest, as a whole number in a float.
+static __forceinline__ __device__ float3 unpack_glow(float packed)
+{
+    const unsigned int g = (unsigned int)packed;
+    const float3 c = mk3((float)((g >> 16u) & 255u) / 255.0f,
+                         (float)((g >> 8u) & 255u) / 255.0f,
+                         (float)(g & 255u) / 255.0f);
+    return c * c;
 }
 
 // --- PCG RNG -----------------------------------------------------------------
@@ -748,6 +760,7 @@ extern "C" __global__ void __raygen__rg()
         float3 albedo;
         int    mat_id;
         float  ior;
+        float3 glow = mk3(0.0f, 0.0f, 0.0f);
 
         if (p1 == SDF_HIT) {
             // SDF hit: material comes from the user's scene function.
@@ -755,10 +768,11 @@ extern "C" __global__ void __raygen__rg()
             mat_id = (int)floorf(sdf_mat.y);
             albedo = sdf_get_albedo(sdf_mat, P);
             ior    = sdf_get_ior(sdf_mat);
-        } else if (p1 == BOX_HIT) {
+        } else if (p1 & BOX_HIT) {
             albedo = mk3(__uint_as_float(p5),
                          __uint_as_float(p6),
                          __uint_as_float(p7));
+            glow   = unpack_glow(params.boxes[(p1 & ~BOX_HIT) * 4u + 3u].w);
             mat_id = params.box_brdf;
             ior    = params.box_ior;
         } else {
@@ -768,6 +782,9 @@ extern "C" __global__ void __raygen__rg()
                          __uint_as_float(p6),
                          __uint_as_float(p7));
             Material m = segment_material(p1);
+            if (params.curve_type == CURVE_TYPE_LINEAR)
+                glow = unpack_glow(params.vertices[
+                    params.segments[p1] * params.vertex_stride + 7u]);
             mat_id = m.brdf;
             ior    = m.ior;
 
@@ -781,8 +798,14 @@ extern "C" __global__ void __raygen__rg()
             }
         }
 
+        // A surface that glows gives off light, and is lit as well.
+        radiance = radiance + throughput * glow * params.glow_scale;
+
         if (depth == 0 && params.albedo_buffer) {
-            add_guides(idx.y * params.width + idx.x, albedo, N);
+            add_guides(idx.y * params.width + idx.x,
+                       mk3(fminf(albedo.x + glow.x, 1.0f),
+                           fminf(albedo.y + glow.y, 1.0f),
+                           fminf(albedo.z + glow.z, 1.0f)), N);
         }
 
         // --- next event estimation ---
@@ -972,7 +995,7 @@ extern "C" __global__ void __anyhit__curve()
 
 // --- closest hit: curves ------------------------------------------------------
 // Payload contract shared with the SDF hit:
-//   p0 = hit distance (0 = miss), p1 = segment index (or SDF_HIT, BOX_HIT),
+//   p0 = hit distance (0 = miss), p1 = segment index (or SDF_HIT, or BOX_HIT | box),
 //   p2..p4 = normal, p5..p7 = albedo (curves) or SDF material (SDF).
 extern "C" __global__ void __closesthit__curve()
 {

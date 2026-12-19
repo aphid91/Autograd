@@ -14,6 +14,10 @@
 >   its jagged edges used to stay in the picture however long it refined.
 > - Glossy surfaces are followed as mirrors at least a quarter of the time,
 >   weighted to match: the same picture, with far less speckle in highlights.
+> - **Glow**: light a surface gives off as well as being lit, in the fourth
+>   number of a vertex's colour (linear curves only: splines keep `dead` there)
+>   or a box's, times `glow_scale`. Three bytes, red the highest, of the
+>   colour's square root, as a whole number.
 > - Settings: `backdrop` (what the camera sees of empty space), `ray_epsilon`,
 >   `box_*`. `samples_per_frame` counts in accumulate mode too.
 

@@ -12,13 +12,14 @@ done over at full size.
 
 import math
 import time
+from dataclasses import fields
 
 import moderngl
 import numpy as np
 
 from .geometry import NOODLE, PORT, TOKEN
-from .optix_curves import BRDF_GLOSSY, CurveRenderer, RenderSettings, pack_material
-from .raster import BACKGROUND, LIGHT
+from .look import Lighting, Look, Quality
+from .optix_curves import CurveRenderer, RenderSettings, pack_material
 
 SETTLED = 0.15                # seconds without a change that count as still
 
@@ -64,20 +65,12 @@ class Eye:
 
 
 class Tracer:
-    def __init__(self, ctx):
-        """Raises if OptiX is not here to use."""
-        self.ctx = ctx
+    def __init__(self, ctx, look=None):
+        """Raises if OptiX is not here to use. `look`: its dials, read at
+        every draw."""
+        self.ctx, self.look = ctx, look or Look()
         self.renderer = CurveRenderer(ctx, boxes=True)
-        self.settings = RenderSettings(
-            sun_direction=LIGHT, sun_color=(1.0, 0.95, 0.88), sun_intensity=12.0,
-            sky_color_top=(0.5, 0.6, 0.8), sky_color_bottom=(0.1, 0.09, 0.09),
-            default_brdf=BRDF_GLOSSY, box_brdf=BRDF_GLOSSY, box_rounding=0.08, ray_epsilon=1e-3,
-            max_bounces=4, samples_per_frame=2, accumulate=True, denoise=True, emission_scale=3.0)
-        self.exposure = 1.0
-        self.blur = 0.0                   # the lens's radius, as a share of the distance to the target
-        self.glow = False                 # tokens as lights
-        self.moving_pixels = 0.65         # millions, at most, while the picture changes
-        self.enough = 4096                # samples a pixel, then rest
+        self.settings = RenderSettings(ray_epsilon=1e-3, accumulate=True)     # the rest: set_up()
         self.blit = ctx.program(vertex_shader=BLIT_VS, fragment_shader=BLIT_FS)
         self.vao = ctx.vertex_array(self.blit, [])
         self.geometry = self.strands = None
@@ -108,40 +101,50 @@ class Tracer:
     def draw(self, target, size, view, geometry, still=False):
         """`view`: camera.Orbit.view(). `target`: a framebuffer. `still`: at
         full size, whether or not it is changing."""
-        s = self.settings
-        s.fov = math.degrees(view.fov)
-        s.aperture, s.focal_plane_depth = self.blur * view.distance, view.distance
-        s.backdrop = tuple(before_film(BACKGROUND) / self.exposure)
+        self.set_up(view)
+        s, q, materials = self.settings, self.look.quality, self.material_table().tobytes()
         if geometry is not self.geometry:
             self.bind(geometry)
         # The exposure only matters to the backdrop, but that is in the picture.
         shows = (geometry.version, size, view.eye.tobytes(), view.forward.tobytes(), view.right.tobytes(),
-                 self.glow, repr(s.copy(samples_per_frame=1)))
+                 materials, repr(s.copy(samples_per_frame=1)))
         if shows != self.shown:
             if self.shown is None or shows[0] != self.shown[0]:
                 self.renderer.mark_geometry_dirty()
-            self.materials.write(self.material_table().tobytes())
+            self.materials.write(materials)
             self.renderer.reset_accumulation()
             self.shown, self.changed = shows, time.perf_counter()
         traced = size
         if s.denoise and not still and time.perf_counter() - self.changed < SETTLED:
-            scale = min(1.0, math.sqrt(self.moving_pixels * 1e6 / (size[0] * size[1])))
+            scale = min(1.0, math.sqrt(q.moving_pixels * 1e6 / (size[0] * size[1])))
             traced = tuple(max(1, round(n * scale)) for n in size)
         if self.texture is not None and traced != self.texture.size:
             self.renderer.reset_accumulation()
-        if self.texture is None or self.samples < self.enough:
+        if self.texture is None or self.samples < q.enough:
             self.texture = self.renderer.render(*traced, Eye(view), s, flip_y=False)
         target.use()
         self.ctx.viewport = (0, 0, *size)
         self.ctx.disable(moderngl.DEPTH_TEST)
         self.texture.use(0)
-        self.blit["exposure"] = self.exposure
+        self.blit["exposure"] = self.look.lighting.exposure
         self.vao.render(moderngl.TRIANGLES, vertices=3)
 
+    def set_up(self, view):
+        """The renderer's settings, from the look's."""
+        s, light, m, lens = self.settings, self.look.lighting, self.look.materials, self.look.lens
+        for part, kind in ((light, Lighting), (self.look.quality, Quality)):
+            for f in fields(kind):
+                if hasattr(s, f.name):
+                    setattr(s, f.name, getattr(part, f.name))
+        s.box_brdf, s.box_ior, s.box_rounding = m.gate_brdf, m.gate_ior, m.box_rounding
+        s.fov, s.aperture = math.degrees(view.fov), lens.aperture
+        s.focal_plane_depth = view.distance if lens.focus_on_target else lens.focal_depth
+        s.backdrop = None if light.show_sky else tuple(before_film(light.background) / light.exposure)
+
     def material_table(self):
-        out = np.zeros(3, "u4")
-        out[NOODLE] = out[PORT] = pack_material(BRDF_GLOSSY, ior=1.5)
-        out[TOKEN] = pack_material(BRDF_GLOSSY, emissive=self.glow, ior=1.5)
+        m, out = self.look.materials, np.zeros(3, "u4")
+        out[NOODLE] = out[PORT] = pack_material(m.noodle_brdf, ior=m.noodle_ior)
+        out[TOKEN] = pack_material(m.token_brdf, emissive=self.look.lighting.glow_tokens, ior=m.token_ior)
         return out
 
     def release(self):

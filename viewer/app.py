@@ -10,6 +10,11 @@ send again, and the tangle stays as it was but for what changed.
     Space play      R  reset the tick         F  frame everything
     B     lay it back out as the board        Esc  back to the editor
     T     path tracing                        H  hold still, and refine
+    WASD  turn      Q E  zoom
+
+A controller flies it: left stick moves, right stick turns, triggers down and
+up, right bumper faster, Start frames the board, A plays, X holds still, Y path
+traces. The panel's settings are remembered (look.py).
 """
 
 import argparse
@@ -29,13 +34,15 @@ from imgui_bundle.python_backends.glfw_backend import GlfwRenderer
 from .bundle import make_bundle
 from .camera import Orbit
 from .link import Link
+from .look import SETTINGS, Look, Memory, remembered
+from .optix_curves import GamepadController
+from .panel import Panel
 from .raster import Raster
 from .scene import Scene
 from .status import rgb
 
 TITLE = "Gates 3D"
 LABEL_BREAK = "//"            # web/layers.js: a forced line break in a layer's name
-RATES = (1, 5, 30, 240, 10_000, 1_000_000)
 
 
 def write_png(path, size, rgb):
@@ -78,11 +85,12 @@ def open_window(size, visible=True):
     return window, moderngl.create_context()
 
 
-def shot(path, data, seconds, size, samples=0):
+def shot(path, data, seconds, size, samples=0, look=None):
     """The board after `seconds` of play, as a picture: path traced, if
     `samples` a pixel are asked for. No window shows."""
+    look = look or Look()
     _, ctx = open_window((64, 64), visible=False)
-    scene, camera = Scene(ctx, data), Orbit()
+    scene, camera = Scene(ctx, data, look=look), Orbit(look.lens)
     scene.playing = True
     for _ in range(round(seconds * 60)):
         scene.tick(1 / 60)
@@ -94,29 +102,33 @@ def shot(path, data, seconds, size, samples=0):
     view = camera.view(size[0] / size[1])
     if samples:
         from .trace import Tracer
-        tracer = Tracer(ctx)
-        tracer.settings.samples_per_frame = samples
+        look.quality.samples_per_frame = samples
+        tracer = Tracer(ctx, look)
         tracer.draw(target, size, view, scene.geometry, still=True)
         tracer.release()
     else:
-        Raster(ctx).draw(target, size, view, scene.geometry)
+        Raster(ctx).draw(target, size, view, scene.geometry, look.lighting)
     write_png(path, size, target.read(components=3, alignment=1))
     scene.release()
     glfw.terminate()
 
 
 class App:
-    def __init__(self, data=None):
+    def __init__(self, data=None, settings=SETTINGS):
+        """`settings`: the file that remembers them."""
+        self.look = remembered(settings)
+        self.memory = Memory(self.look, settings)
         self.window, self.ctx = open_window((1280, 800))
         glfw.swap_interval(1)
         imgui.create_context()
         imgui.get_io().set_ini_filename("")
         self.gui = GlfwRenderer(self.window)
-        self.raster, self.camera = Raster(self.ctx), Orbit()
+        self.raster, self.camera = Raster(self.ctx), Orbit(self.look.lens)
+        self.pad = GamepadController()
         self.scene = None
-        self.physics = True
-        self.tracer, self.tracing, self.held = None, False, False
+        self.tracer, self.held = None, False
         self.message = ""
+        self.panel = Panel(self)
         self.mouse = None
         self.scroll = 0.0
         self.pressed = []
@@ -129,6 +141,11 @@ class App:
             self.message = "Another viewer is already listening for the editor."
         if data:
             self.show(data)
+        self.trace(self.look.session.tracing)
+
+    @property
+    def tracing(self):
+        return self.look.session.tracing and self.tracer is not None
 
     # --- boards --------------------------------------------------------------
 
@@ -139,7 +156,7 @@ class App:
     def show(self, data):
         old = self.scene
         try:
-            scene = Scene(self.ctx, data, old)
+            scene = Scene(self.ctx, data, old, self.look)
         except Exception as e:  # noqa: BLE001 - one bad board must not close the window
             self.message = f"Could not show that board: {e}"
             print(self.message, file=sys.stderr)
@@ -174,7 +191,7 @@ class App:
         if action == glfw.PRESS and not imgui.get_io().want_capture_keyboard:
             self.pressed.append(key)
 
-    def input(self):
+    def input(self, dt):
         x, y = glfw.get_cursor_pos(self.window)
         left = glfw.get_mouse_button(self.window, glfw.MOUSE_BUTTON_LEFT)
         right = glfw.get_mouse_button(self.window, glfw.MOUSE_BUTTON_RIGHT)
@@ -194,6 +211,23 @@ class App:
         if self.scroll:
             self.camera.zoom(self.scroll)
             self.scroll = 0.0
+        if not imgui.get_io().want_capture_keyboard:
+            def held(key):
+                return glfw.get_key(self.window, key) == glfw.PRESS
+            step = self.look.lens.turn_speed * dt
+            right, up = held(glfw.KEY_D) - held(glfw.KEY_A), held(glfw.KEY_W) - held(glfw.KEY_S)
+            self.camera.yaw += right * step
+            self.camera.pitch = max(-1.55, min(1.55, self.camera.pitch + up * step))
+            if closer := held(glfw.KEY_E) - held(glfw.KEY_Q):
+                self.camera.zoom(closer * dt * 17)
+        # Only for the window in front: the sticks may be someone else's.
+        if glfw.get_window_attrib(self.window, glfw.FOCUSED):
+            self.pad.move_speed = self.look.lens.fly_speed * self.camera.distance
+            self.pad.rotate_speed = self.look.lens.turn_speed
+            self.pad.update(self.camera, dt)
+            for button, key in (("a", glfw.KEY_SPACE), ("x", glfw.KEY_H), ("y", glfw.KEY_T)):
+                if self.pad.pressed.get(button):
+                    self.pressed.append(key)
         keys, self.pressed = self.pressed, []
         for key in keys:
             if key == glfw.KEY_ESCAPE:
@@ -221,123 +255,12 @@ class App:
         if on and self.tracer is None:
             try:
                 from .trace import Tracer
-                self.tracer = Tracer(self.ctx)
+                self.tracer = Tracer(self.ctx, self.look)
             except Exception as e:  # noqa: BLE001 - the plain renderer still works
                 self.message = f"No path tracing: {e}"
                 print(self.message, file=sys.stderr)
                 on = False
-        self.tracing = on
-
-    # --- the panel ----------------------------------------------------------------
-
-    def panel(self, dt):
-        imgui.set_next_window_pos((12, 12), imgui.Cond_.first_use_ever)
-        imgui.begin("Gates 3D", None, imgui.WindowFlags_.always_auto_resize)
-        if self.message:
-            imgui.text_colored((1, 0.6, 0.4, 1), self.message)
-        s = self.scene
-        if s is None:
-            imgui.text("Waiting for a board.\nIn the web editor: Board > Send to 3D viewer.")
-            imgui.end()
-            return
-        g, p = s.graph, s.phys.p
-        imgui.text(f"{s.name or 'board'}: {g.n_gates} machines, {len(g.chains)} noodles")
-        imgui.text(f"tick {s.sim.tick:,}   {s.tps:,.0f} a second   {1 / max(dt, 1e-6):.0f} fps")
-        if imgui.button("Pause" if s.playing else "Play"):
-            s.playing = not s.playing
-        imgui.same_line()
-        if imgui.button("Reset"):
-            s.reset()
-        imgui.same_line()
-        if imgui.button("Frame"):
-            self.key(glfw.KEY_F)
-        imgui.same_line()
-        if imgui.button("Lay flat"):
-            self.key(glfw.KEY_B)
-        clicked, on = imgui.checkbox("path tracing", self.tracing)
-        if clicked:
-            self.trace(on)
-        imgui.same_line()
-        _, self.held = imgui.checkbox("hold still", self.held)
-        if self.tracing:
-            self.trace_panel()
-        _, s.rate = imgui.slider_float("ticks / s", s.rate, 0.1, 1e7, "%.6g", imgui.SliderFlags_.logarithmic)
-        for i, r in enumerate(RATES):
-            if i:
-                imgui.same_line()
-            if imgui.small_button(f"{r:,}"):
-                s.rate = float(r)
-        if imgui.collapsing_header("Physics", imgui.TreeNodeFlags_.default_open):
-            _, self.physics = imgui.checkbox("moving", self.physics)
-
-            def dial(label, key, lo, hi, flags=0):
-                _, p[key] = imgui.slider_float(label, p[key], lo, hi, "%.3g", flags)
-            dial("temperature", "temperature", 0, 20, imgui.SliderFlags_.logarithmic)
-            dial("damping", "damping", 0.1, 20)
-            dial("stiffness", "bend", 0, 1)
-            dial("square at ports", "align", 0, 1)
-            dial("spacing", "repel", 0, 400)
-            dial("spacing reach", "repelRange", 1, 12)
-            _, p["collide"] = imgui.checkbox("collisions", p["collide"])
-        if imgui.collapsing_header("Colours"):
-            self.colour_panel(s.status)
-        if len(s.status.layers) > 1 and imgui.collapsing_header("Layers"):
-            self.layer_panel(s.status)
-        if imgui.collapsing_header("Look"):
-            _, s.noodle_r = imgui.slider_float("noodle", s.noodle_r, 0.05, 0.45)
-            _, s.token_r = imgui.slider_float("token", s.token_r, 0.05, 0.6)
-            _, s.show_ports = imgui.checkbox("ports", s.show_ports)
-        imgui.end()
-
-    def colour_panel(self, st):
-        view = st.view
-        _, editor = imgui.checkbox("the editor's colours", not st.own)
-        st.own = not editor
-        if st.own:
-            return
-
-        def check(label, key):
-            _, view[key] = imgui.checkbox(label, bool(view[key]))
-        check("machine status", "gateStatus")
-        imgui.same_line()
-        check("belt status", "beltStatus")
-        check("truthiness", "truthiness")
-        if view["statusGlowTime"]:
-            _, view["statusGlowS"] = imgui.slider_float("afterglow (s)", view["statusGlowS"], 0, 5, "%.2f")
-        else:
-            _, view["statusGlow"] = imgui.slider_float("afterglow (ticks)", view["statusGlow"], 0, 1000, "%.0f",
-                                                       imgui.SliderFlags_.logarithmic)
-        check("afterglow in seconds", "statusGlowTime")
-
-    def layer_panel(self, st):
-        _, st.view["layers"] = imgui.checkbox("layers on", bool(st.view["layers"]))
-        imgui.same_line()
-        _, st.show_labels = imgui.checkbox("labels", st.show_labels)
-        if not st.view["layers"]:
-            return
-        _, st.view["layerHue"] = imgui.checkbox("layer hue on status colours", bool(st.view["layerHue"]))
-        tints = [x["tint"] for x in st.layers[1:]]
-        changed, tint = imgui.slider_float("tint, all", sum(tints) / len(tints), 0, 1, "%.2f")
-        if changed:
-            for x in st.layers[1:]:
-                x["tint"] = tint
-        imgui.text_disabled("shown, active; click a name for that one alone")
-        imgui.begin_child("layers", (330, min(len(st.layers) * 25 + 8, 320)))
-        for i, x in enumerate(st.layers):
-            imgui.push_id(i)
-            _, x["visible"] = imgui.checkbox("##shown", x["visible"])
-            imgui.same_line()
-            imgui.begin_disabled(not x["visible"])
-            _, x["active"] = imgui.checkbox("##active", x["active"])
-            imgui.end_disabled()
-            imgui.same_line()
-            c = rgb(x["colour"]) if x["colour"] else (0.5, 0.5, 0.5)
-            imgui.color_button("##colour", (*c, 1), imgui.ColorEditFlags_.no_tooltip)
-            imgui.same_line()
-            if imgui.selectable(x["name"], False)[0]:
-                st.only(i)
-            imgui.pop_id()
-        imgui.end_child()
+        self.look.session.tracing = on
 
     def labels(self):
         """The layers' names, at the middle of wherever each has got to."""
@@ -369,34 +292,12 @@ class App:
             for n, (line, width) in enumerate(zip(lines, widths)):
                 draw.add_text(font, px, (at[0] - width / 2, at[1] + (n - len(lines) / 2) * line_h), ink, line)
 
-    def trace_panel(self):
-        t = self.tracer
-        s, r = t.settings, t.renderer
-        imgui.text(f"{t.samples} samples a pixel   build {r.last_gas_ms:.1f} ms   trace {r.last_render_ms:.1f} ms")
-        if not imgui.collapsing_header("Path tracing", imgui.TreeNodeFlags_.default_open):
-            return
-
-        def dial(label, of, key, lo, hi, flags=0):
-            changed, v = imgui.slider_float(label, getattr(of, key), lo, hi, "%.3g", flags)
-            if changed:
-                setattr(of, key, v)
-        log = imgui.SliderFlags_.logarithmic
-        _, s.samples_per_frame = imgui.slider_int("samples a frame", s.samples_per_frame, 1, 32)
-        _, s.max_bounces = imgui.slider_int("bounces", s.max_bounces, 1, 16)
-        _, s.denoise = imgui.checkbox("denoise", s.denoise)
-        imgui.same_line()
-        _, t.glow = imgui.checkbox("glowing tokens", t.glow)
-        if t.glow:
-            dial("glow", s, "emission_scale", 0.1, 100, log)
-        dial("megapixels moving", t, "moving_pixels", 0.1, 4, log)
-        dial("exposure", t, "exposure", 0.05, 10, log)
-        dial("sun", s, "sun_intensity", 0, 30)
-        _, sky = imgui.color_edit3("sky above", list(s.sky_color_top), imgui.ColorEditFlags_.float)
-        _, ground = imgui.color_edit3("sky below", list(s.sky_color_bottom), imgui.ColorEditFlags_.float)
-        s.sky_color_top, s.sky_color_bottom = tuple(sky), tuple(ground)
-        dial("rounding", s, "box_rounding", 0, 0.4)
-        dial("lens blur", t, "blur", 0, 0.1)
-        dial("field of view", self.camera, "fov", 0.1, 2)
+    def remember(self, dt=math.inf):
+        try:
+            self.memory.keep(dt)
+        except OSError as e:
+            self.message = f"The settings could not be saved: {e}"
+            print(self.message, file=sys.stderr)
 
     # --- the loop -------------------------------------------------------------------
 
@@ -410,27 +311,32 @@ class App:
                 self.come_forward()
             now = time.perf_counter()
             dt, last = min(now - last, 0.1), now
+            self.remember(dt)
             if glfw.get_window_attrib(self.window, glfw.ICONIFIED):
                 time.sleep(0.05)          # out of sight: listen, and nothing else
                 continue
             self.gui.process_inputs()
             imgui.new_frame()
-            self.input()
-            self.panel(dt)
+            self.input(dt)
+            self.panel.draw(dt)
             size = glfw.get_framebuffer_size(self.window)
             if self.scene and min(size) > 0:
                 if self.held:
                     self.scene.advance(0.0, False)
                 else:
-                    self.scene.advance(dt, self.physics)
-                renderer = self.tracer if self.tracing else self.raster
+                    self.scene.advance(dt, self.look.session.moving)
                 self.labels()
-                renderer.draw(self.ctx.screen, size, self.camera.view(size[0] / size[1]), self.scene.geometry)
+                what = self.ctx.screen, size, self.camera.view(size[0] / size[1]), self.scene.geometry
+                if self.tracing:
+                    self.tracer.draw(*what)
+                else:
+                    self.raster.draw(*what, self.look.lighting)
             else:
                 self.ctx.clear(0.075, 0.078, 0.094)
             imgui.render()
             self.gui.render(imgui.get_draw_data())
             glfw.swap_buffers(self.window)
+        self.remember()
         if self.tracer:
             self.tracer.release()
         if self.scene:
@@ -452,6 +358,6 @@ def main():
         p.error("--shot needs a save")
     data = make_bundle(args.save) if args.save else None
     if args.shot:
-        shot(args.shot, data, args.seconds, (1280, 800), args.samples)
+        shot(args.shot, data, args.seconds, (1280, 800), args.samples, remembered())
     else:
         App(data).run()

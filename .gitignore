@@ -9,3 +9,6 @@ _site/
 viewer/build/
 node_modules/
 package-lock.json
+
+# the 3D viewer's panel, as it was left
+viewer/settings.json

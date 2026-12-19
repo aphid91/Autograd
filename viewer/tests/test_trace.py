@@ -16,12 +16,15 @@ from viewer.bundle import make_bundle
 from viewer.camera import Orbit
 from viewer.carry import rotate
 from viewer.optix_curves import BRDF_DIFFUSE, BRDF_GLOSSY, CurveRenderer, RenderSettings
-from viewer.raster import BACKGROUND, Raster
+from viewer.geometry import pack_glow
+from viewer.look import Lighting
+from viewer.raster import Raster
 from viewer.scene import Scene
 from viewer.trace import Eye, Tracer
 
 ROOT = Path(__file__).resolve().parents[2]
 SAVES = [ROOT / "cpu.npz", ROOT / "web/presentations/BottomFeeder.npz"]
+BACKGROUND = Lighting().background
 CTX = None
 SIZE = (640, 400)
 
@@ -62,11 +65,11 @@ def test_it_shows_what_the_plain_renderer_shows():
     """Both renderers find the same things at the same pixels, but for the
     edges, where one point a pixel is not its average."""
     tracer, raster, target = Tracer(CTX), Raster(CTX), CTX.simple_framebuffer(SIZE)
-    s = tracer.settings
-    s.denoise, s.samples_per_frame, s.box_rounding = False, 16, 0.0
+    q, light = tracer.look.quality, tracer.look.lighting
+    q.denoise, q.samples_per_frame, tracer.look.materials.box_rounding = False, 16, 0.0
     # Light from all round, or what is in shadow passes for background.
-    s.sky_color_top = s.sky_color_bottom = (3.0, 3.0, 3.0)
-    s.max_bounces = 12
+    light.sky_color_top = light.sky_color_bottom = (3.0, 3.0, 3.0)
+    q.max_bounces = 12
     background = np.array(BACKGROUND) * 255
     for path in SAVES:
         scene, checked, hues = played(path), 0, 0
@@ -146,6 +149,36 @@ def test_the_sun_counts_once():
         assert np.allclose(middle, power / 3.5 / np.pi, rtol=1e-3), (middle.min(), middle.max(), power / 3.5 / np.pi)
 
 
+def test_a_glow_gives_light():
+    """In the dark, a glowing box shows its glow and lights the one beside it,
+    which gives back its own colour of it."""
+    pack = pack_glow(np.array([[1.0, 0.25, 0.0], [0, 0, 0]]), 2).get()
+    lamp, wall = box((0, 0, 0), (0.6, 0.6, 0.6)), box((0, 0, -2), (3, 3, 0.4), colour=(1, 0, 1))
+    lamp[12:15] = 0, 0, 0
+    lamp[15], wall[15] = pack
+    for image, _ in lone_boxes([lamp, wall], sun_intensity=0.0, sky_color_top=(0, 0, 0), sky_color_bottom=(0, 0, 0),
+                               samples_per_frame=64, glow_scale=4.0):
+        assert np.allclose(image[195:205, 315:325], [4, 1, 0], atol=0.02), image[200, 320]
+        lit = image[(image[..., 0] > 0) & (image[..., 0] < 3.5)]
+        assert len(lit) > 5000 and lit[:, 0].mean() > 0.05 and np.abs(lit[:, 1:]).mean() < 0.01
+
+
+def test_noodles_glow_in_the_dark():
+    scene = played(SAVES[0])
+    tracer, target = Tracer(CTX, scene.look), CTX.simple_framebuffer(SIZE)
+    light, camera = scene.look.lighting, Orbit()
+    light.sun_intensity, light.sky_color_top, light.sky_color_bottom, light.background = 0.0, (0, 0, 0), (0, 0, 0), (0, 0, 0)
+    camera.frame_points(scene.points(), 1.6)
+    seen = {}
+    for light.glow in (True, False):
+        scene.advance(0.0, False)
+        tracer.draw(target, SIZE, camera.view(1.6), scene.geometry)
+        seen[light.glow] = pixels(target)
+    assert seen[False].max() == 0 and (seen[True].max(-1) > 40).sum() > 2000, "only what acted, and only with the glow on"
+    tracer.release()
+    scene.release()
+
+
 def test_a_box_is_where_it_should_be():
     """Its outline against one worked out here, ray by ray."""
     b = box((3, -2, 1), (1.4, 0.9, 0.4), (0.3, 0.5, -0.2, 0.8))
@@ -166,7 +199,8 @@ def test_a_box_is_where_it_should_be():
 
 def test_it_refines_while_nothing_moves():
     scene, tracer, target = played(SAVES[0]), Tracer(CTX), CTX.simple_framebuffer(SIZE)
-    tracer.settings.denoise = False
+    look = tracer.look = scene.look
+    look.quality.denoise = False
     camera = Orbit()
     camera.frame_points(scene.points(), 1.6)
 
@@ -187,8 +221,9 @@ def test_it_refines_while_nothing_moves():
     error = [np.abs(p - best).mean() for p in (rough, smooth)]
     assert error[1] < error[0] / 3, f"no better for waiting: {error}"
 
-    changes = {"the view": lambda: camera.turn(5, 0), "a dial": lambda: setattr(tracer.settings, "sun_intensity", 5),
-               "the glow": lambda: setattr(tracer, "glow", True), "noodles' size": lambda: setattr(scene, "noodle_r", 0.3),
+    changes = {"the view": lambda: camera.turn(5, 0), "a dial": lambda: setattr(look.lighting, "sun_intensity", 5),
+               "the glow": lambda: setattr(look.lighting, "glow_tokens", True), "noodles' size": lambda: setattr(look.materials, "noodle_r", 0.3),
+               "a material": lambda: setattr(look.materials, "noodle_brdf", 2), "the lens": lambda: setattr(look.lens, "aperture", 0.5),
                "laying it flat": scene.phys.layout_board, "a reset": scene.reset}
     for what, change in changes.items():
         frame()
@@ -196,7 +231,7 @@ def test_it_refines_while_nothing_moves():
         change()
         frame()
         assert tracer.samples == 2 < before, f"{what} should start it over"
-    tracer.enough = 10
+    look.quality.enough = 10
     for _ in range(10):
         frame()
     assert tracer.samples == 10, "enough is enough"
@@ -219,7 +254,7 @@ def test_moving_pictures_are_traced_small():
     assert traced() == size and tracer.samples == 2, "still: at full size, from the start"
     camera.turn(5, 0)
     assert traced() == (w, h)
-    tracer.settings.denoise = False
+    tracer.look.quality.denoise = False
     assert traced() == size, "only the denoiser needs sparing"
     tracer.release()
     scene.release()

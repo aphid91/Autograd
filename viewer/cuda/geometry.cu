@@ -15,6 +15,9 @@
 // gate and tokens with their chain; a direct hand-off, which is on no layer,
 // with its gates (status.py sees to that).
 //
+// The light a thing gives off goes in the fourth number of its colour, as
+// geometry.py's pack_glow() has it.
+//
 // The curve is the web's (web/graph3d/render.js CURVE, CHAIN): each spring a
 // cubic Hermite segment, Catmull-Rom at its beads, square on at its ports.
 
@@ -68,14 +71,14 @@ FN float3 worn(float3 c, float state) {
   c = c + (v3(grey, grey, grey) - c) * 0.9f;
   return linear(c + (v3(24.0f / 255, 24.0f / 255, 29.0f / 255) - c) * 0.6f);
 }
-FN void point(float4 *verts, u32 i, float3 p, float r, float3 colour) {
+FN void point(float4 *verts, u32 i, float3 p, float r, float3 colour, float glow = 0.0f) {
   verts[i * 2] = v4(p, r);
-  verts[i * 2 + 1] = v4(colour, 0.0f);
+  verts[i * 2 + 1] = v4(colour, glow);
 }
 FN void ball(float4 *verts, u32 i, float3 p, float r, float3 colour) { point(verts, i, p, r, colour); point(verts, i + 1, p, r, colour); }
 
 KERNEL tubes(Geo G, const float4 *pos, const float4 *gs, const float4 *stat, const int4 *info, const int4 *springs,
-             const float4 *chainColour, float4 *verts) {
+             const float4 *chainColour, const float *chainGlow, float4 *verts) {
   const u32 j = ID;
   if (j >= G.nSprings) return;
   const Scene S = { pos, gs, stat, info, G.gateScale, G.portBase };
@@ -87,7 +90,7 @@ KERNEL tubes(Geo G, const float4 *pos, const float4 *gs, const float4 *stat, con
   }
   const Seg s = segOf(S, sp.x, sp.y);
   const float3 c = worn(v3(chainColour[sp.z]), chainColour[sp.z].w);
-  for (u32 k = 0; k <= G.pieces; k++) point(verts, at + k, hermite(s, (float)k / (float)G.pieces), G.noodleR, c);
+  for (u32 k = 0; k <= G.pieces; k++) point(verts, at + k, hermite(s, (float)k / (float)G.pieces), G.noodleR, c, chainGlow[sp.z]);
 }
 
 KERNEL ports(Geo G, const float4 *gs, const float4 *stat, const float4 *gateColour, float4 *verts) {
@@ -125,7 +128,7 @@ KERNEL tokens(Geo G, const float4 *pos, const float4 *gs, const float4 *stat, co
   ball(verts, at, p, G.tokenR, worn(it.z > 0.0f ? v3(0.35f, 0.9f, 0.42f) : v3(0.92f, 0.3f, 0.28f), state));
 }
 
-KERNEL boxes(Geo G, const float4 *gs, const float4 *stat, const float4 *gateColour, float4 *out) {
+KERNEL boxes(Geo G, const float4 *gs, const float4 *stat, const float4 *gateColour, const float *gateGlow, float4 *out) {
   const u32 g = ID;
   if (g >= G.nGates) return;
   const float k = gateColour[g].w == HIDDEN ? 0.0f : G.gateScale * stat[g * 2].z;
@@ -133,5 +136,5 @@ KERNEL boxes(Geo G, const float4 *gs, const float4 *stat, const float4 *gateColo
   out[g * 4 + 1] = gs[g * 2 + 1];
   // A little inside its footprint, so docked gates show a seam.
   out[g * 4 + 2] = make_float4((stat[g * 2].x - 0.06f) * k, (stat[g * 2].y - 0.06f) * k, 0.4f * k, 0.0f);
-  out[g * 4 + 3] = v4(worn(v3(gateColour[g]), gateColour[g].w), 0.0f);
+  out[g * 4 + 3] = v4(worn(v3(gateColour[g]), gateColour[g].w), gateGlow[g]);
 }

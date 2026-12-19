@@ -39,7 +39,9 @@ The web editor stays the only editor; nothing in the viewer edits a board.
 
 | file | role |
 |---|---|
-| `app.py` | the window, its panel and its keys |
+| `app.py` | the window, its keys and its controller |
+| `panel.py` | the panel: dials over a `Look`, and its presets |
+| `look.py` | every setting, what is remembered of them, and the preset files |
 | `scene.py` | one board: tick, physics, what to draw. No window, so tests and videos can drive it |
 | `link.py` | the localhost server the editor sends to |
 | `bundle.py`, `make_bundle.mjs` | the board format, and making one from an `.npz` in Node |
@@ -89,7 +91,7 @@ what it computes:
 The board comes with its layer table and the editor's view settings
 (`prefs`), so a board just sent looks as it did there; sending it again
 brings them again, over what the viewer's panel changed. A save opened
-straight from disk has the editor's defaults.
+straight from disk brings none, and keeps the settings there already are.
 
 - **`status.py` is `status.js` in numpy**: change them together.
   `tests/test_status.py` compares every gate and noodle's colour.
@@ -99,6 +101,27 @@ straight from disk has the editor's defaults.
   still takes up its place, so hiding a layer moves nothing.
 - These bundle fields are only additions, so the version stayed at 2: either
   side may be older than the other.
+
+- **The afterglow is light** (`Status.glows()`), which the editor has no like
+  of: what just acted emits, in its layer's hue with layers on, whatever the
+  tint. `fill()`'s colours stay the web's. It rides packed in the fourth
+  number of a vertex's or box's colour (`pack_glow()`), and both renderers
+  read it there.
+
+### Settings and presets
+
+One `Look` (`look.py`) holds every dial. The scene, both renderers, the
+camera and the panel share it and read it each frame, so nothing needs
+telling of a change. To add a setting: a field there, and a dial in
+`panel.py`. A `Lighting` or `Quality` field named as one of `RenderSettings`'
+reaches the path tracer by itself.
+
+- `viewer/settings.json` (not in git) is the whole `Look`, as it was left.
+  Anything that opens an `App` as a check must give it another file.
+- `viewer/presets/{lighting,materials,physics}/NAME.json` are the presets.
+  Those in git are for everyone. What a file leaves out is the default.
+- Files are read forgivingly: a key or a value that does not belong is
+  skipped, so an old file never stops the viewer.
 
 ### The geometry
 
@@ -175,6 +198,7 @@ npm install --prefix viewer/tests                           # once, for:
 python -m viewer.tests.test_physics                         # CUDA physics vs web
 python -m viewer.tests.test_view                            # the viewer's geometry, picture, link
 python -m viewer.tests.test_status                          # its colours vs the web's, and its layers
+python -m viewer.tests.test_look                            # its settings, presets and controller
 python -m viewer.tests.test_trace                           # the path tracer vs the plain renderer
 
 pip install -r legacy/requirements.txt                      # the legacy app

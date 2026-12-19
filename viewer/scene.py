@@ -10,6 +10,7 @@ from .bundle import Bundle
 from .carry import carry
 from .geometry import Geometry
 from .graph import Graph
+from .look import Look
 from .physics import Physics
 from .sim import NativeSim
 from .status import Status
@@ -19,27 +20,24 @@ SAME_BOARD = 0.25             # the share of machines that must match to keep a 
 
 
 class Scene:
-    def __init__(self, ctx, data, previous=None):
+    def __init__(self, ctx, data, previous=None, look=None):
         """`data`: a bundle. `previous`: the Scene it replaces, whose tangle
-        it takes over where the two boards agree."""
+        it takes over where the two boards agree. `look`: its settings, read
+        every frame, if not `previous`'s."""
         self.ctx = ctx
+        self.look = look or (previous.look if previous else Look())
         bundle = Bundle(data)
         self.name = bundle.header["name"]
         self.sim = NativeSim(bundle)
         self.graph = Graph(bundle)
-        self.phys = Physics(self.graph)
-        self.status = Status(self.graph, self.sim, bundle.header)
+        self.phys = Physics(self.graph, p=self.look.physics)
+        self.status = Status(self.graph, self.sim, bundle.header, self.look)
         self.kept = 0.0                   # how much of the last tangle stayed
         self.playing = False
-        self.rate = 30.0                  # ticks a second
         self.due = 0.0                    # ticks owed
         self.tps = 0.0
-        self.noodle_r, self.token_r, self.show_ports = 0.2, 0.3, True
         if previous is not None:
-            self.phys.p.update(previous.phys.p)
-            for k in ("playing", "rate", "noodle_r", "token_r", "show_ports"):
-                setattr(self, k, getattr(previous, k))
-            self.status.own = previous.status.own
+            self.playing = previous.playing
             held = carry(previous.graph, *previous.phys.read(), self.graph)
             # Two boards with nothing to do with each other can still have a
             # machine or two in the same place.
@@ -48,6 +46,15 @@ class Scene:
                 self.phys.set_layout(beads, gates, turns)
         self.geometry = Geometry(ctx, self.graph, self.phys)
         self.shown = self.weights = None
+
+    @property
+    def rate(self):
+        """Ticks a second."""
+        return self.look.session.rate
+
+    @rate.setter
+    def rate(self, rate):
+        self.look.session.rate = rate
 
     def release(self):
         self.geometry.release()
@@ -80,10 +87,12 @@ class Scene:
         """One frame: ticks, physics, and the buffers to draw."""
         self.tick(dt)
         if physics:
-            self.phys.p["noodleR"] = self.noodle_r
+            self.phys.p["noodleR"] = self.look.materials.noodle_r
             self.phys.advance(dt)
         # Left alone when nothing moved, so the path tracer can tell.
-        look = (self.sim.tick, self.due, self.playing, self.phys.layouts, self.status.key(), self.noodle_r, self.token_r, self.show_ports)
+        m = self.look.materials
+        look = (self.sim.tick, self.due, self.playing, self.phys.layouts, self.status.key(), self.rate, self.look.session.own,
+                self.look.lighting.glow, m.noodle_r, m.token_r, m.show_ports, self.phys.p["gateScale"])
         if physics or look != self.shown:
             self.update()
             self.shown = look
@@ -94,7 +103,9 @@ class Scene:
         tokens = np.zeros((len(run), 4), "f4")
         if len(run):
             tokens[:, 0], tokens[:, 1], tokens[:, 2] = self.graph.run_chain[run], place, value
-        self.geometry.update(*self.status.fill(self.sim.tick + alpha, self.rate), tokens, self.noodle_r, self.token_r, self.show_ports)
+        now, m = (self.sim.tick + alpha, self.rate, self.look.session.own), self.look.materials
+        glows = self.status.glows(*now) if self.look.lighting.glow else (None, None)
+        self.geometry.update(*self.status.fill(*now), tokens, m.noodle_r, m.token_r, m.show_ports, *glows)
 
     def layer_middles(self):
         """(layers, 3): the middle of everything on each layer, a machine

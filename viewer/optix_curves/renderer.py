@@ -1070,6 +1070,7 @@ class CurveRenderer:
         p["default_brdf"] = settings.default_brdf
         p["default_ior"] = settings.default_ior
         p["emission_scale"] = settings.emission_scale
+        p["glow_scale"] = settings.glow_scale
 
         # --- participating medium ---
         medium_on = bool(settings.medium_enabled)

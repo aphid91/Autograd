@@ -14,6 +14,8 @@ from pathlib import Path
 import cupy as cp
 import numpy as np
 
+from .look import PHYSICS
+
 HERE = Path(__file__).resolve().parent / "cuda"
 NOODLE_TO_BEAD = 1.75         # a bead's collision radius over its drawn one
 SPHERE_R = 0.45               # a gate's collision sphere per cell
@@ -21,12 +23,6 @@ GATE_MASS_PER_CELL = 4
 SLOTS = 8                     # places in a bucket of the contact hash
 MAX_SPEED = 60
 BLOCK = 128                   # threads a block
-
-# physics.js DEFAULTS; what each does is said there.
-DEFAULTS = dict(
-    temperature=0.3, damping=3.0, bend=0.15, align=0.3, substeps=8, iterations=1, speed=1.0, centre=0.0,
-    collide=True, relax=0.4, sizeExp=0.0, repel=0.0, repelRange=4.0, repelEvery=8,
-    gateScale=1.0, restScale=1.0, noodleR=0.2)
 
 PARAMS = np.dtype([(n, t) for t, names in [
     ("f4", "dt decay kick centre bend align beadR sphereR"),
@@ -55,10 +51,10 @@ def power_of_two(at_least, lo, hi):
 
 
 class Physics:
-    def __init__(self, graph, slots=SLOTS):
+    def __init__(self, graph, slots=SLOTS, p=None):
         self.graph = g = graph
         self.slots = slots
-        self.p = dict(DEFAULTS)
+        self.p = dict(PHYSICS) if p is None else p      # look.py's
         self.nB, self.nG, self.nS, self.nP = g.n_beads, g.n_gates, len(g.sphere_gate), g.n_ports
         self.H = power_of_two(2 * (self.nB + self.nS), 4096, 1 << 20)
         self.GH = power_of_two(4 * self.nG, 1024, 1 << 18)

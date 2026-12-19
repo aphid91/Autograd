@@ -6,7 +6,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-FOV = 0.8                     # vertical, radians, to begin with
+from .look import Lens
 
 
 @dataclass
@@ -21,11 +21,16 @@ class View:
 
 
 class Orbit:
-    def __init__(self):
+    def __init__(self, lens=None):
+        self.lens = lens or Lens()
         self.target = np.zeros(3)
         self.yaw = self.pitch = 0.0
         self.distance = 50.0
-        self.fov = FOV
+        self.home = (80, 50), 1.6         # frame_board()'s last
+
+    @property
+    def fov(self):
+        return self.lens.fov
 
     def view(self, aspect):
         cp, sp = math.cos(self.pitch), math.sin(self.pitch)
@@ -57,8 +62,30 @@ class Orbit:
     def zoom(self, steps):
         self.distance = max(1.0, self.distance * math.exp(-0.15 * steps))
 
+    # What optix_curves' GamepadController asks of a camera, to fly it. The
+    # target stays as far ahead as it was.
+
+    def rotate(self, right, up):
+        """Turn on the spot, by radians."""
+        eye = self.view(1).eye
+        self.yaw -= right
+        self.pitch = max(-1.55, min(1.55, self.pitch - up))
+        self.target = eye + self.view(1).forward * self.distance
+
+    def move_xz(self, forward, right):
+        """Along the level, whichever way it looks."""
+        s, c = math.sin(self.yaw), math.cos(self.yaw)
+        self.target = self.target + np.array([right * c - forward * s, 0.0, -right * s - forward * c])
+
+    def move_y(self, up):
+        self.target = self.target + np.array([0.0, up, 0.0])
+
+    def reset(self):
+        self.frame_board(*self.home)
+
     def frame_board(self, extent, aspect):
         """Flat on, the whole board in view."""
+        self.home = extent, aspect
         self.target = np.zeros(3)
         self.yaw = self.pitch = 0.0
         self.distance = max(extent[0] / aspect, extent[1], 8) * 0.6 / math.tan(self.fov / 2)
@@ -68,4 +95,4 @@ class Orbit:
         if len(points):
             lo, hi = points.min(0), points.max(0)
             self.target = (lo + hi) / 2
-            self.distance = max(4, np.linalg.norm(hi - lo) / 2) / math.tan(self.fov / 2) / min(1, aspect)
+            self.distance = max(4.0, float(np.linalg.norm(hi - lo)) / 2) / math.tan(self.fov / 2) / min(1, aspect)

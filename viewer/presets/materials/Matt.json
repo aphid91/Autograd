@@ -1,0 +1,12 @@
+{
+ "gate_brdf": 0,
+ "gate_ior": 1.5,
+ "noodle_brdf": 0,
+ "noodle_ior": 1.5,
+ "token_brdf": 0,
+ "token_ior": 1.5,
+ "box_rounding": 0.08,
+ "noodle_r": 0.2,
+ "token_r": 0.3,
+ "show_ports": true
+}

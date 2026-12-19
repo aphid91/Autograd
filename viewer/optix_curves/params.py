@@ -119,6 +119,7 @@ PARAM_FIELDS = [
     F("default_brdf", "i32", None, "fallback BRDF when strand has no material"),
     F("default_ior", "f32"),
     F("emission_scale", "f32", None, "multiplier on emissive strand radiance"),
+    F("glow_scale", "f32", None, "multiplier on packed glow"),
 
     # --- rasterize preset (single-hit direct lighting + AO) ---------------
     F("rasterize", "i32", None, "bool: single-hit mode"),

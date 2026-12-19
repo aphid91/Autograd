@@ -1,0 +1,49 @@
+{
+ "sun_direction": [
+  0.35,
+  0.55,
+  0.75
+ ],
+ "sun_color": [
+  0.6,
+  0.75,
+  1.0
+ ],
+ "sun_intensity": 0.8,
+ "env_sky_nee": false,
+ "sun_exp": 15.0,
+ "sky_color_top": [
+  0.035,
+  0.05,
+  0.1
+ ],
+ "sky_color_bottom": [
+  0.01,
+  0.01,
+  0.015
+ ],
+ "show_sky": false,
+ "background": [
+  0.02,
+  0.022,
+  0.035
+ ],
+ "exposure": 1.0,
+ "glow": true,
+ "glow_scale": 1.2,
+ "glow_tokens": true,
+ "emission_scale": 1.2,
+ "medium_enabled": false,
+ "medium_absorption": [
+  0.3,
+  0.15,
+  0.1
+ ],
+ "medium_scattering": [
+  0.3,
+  0.3,
+  0.3
+ ],
+ "medium_density": 0.01,
+ "medium_light_distance": 10.0
+}

@@ -20,7 +20,7 @@ from viewer.geometry import PIECES
 from viewer.graph import DST, SRC, Graph
 from viewer.scene import Scene
 from viewer.sim import NativeSim
-from viewer.status import HIDDEN, SHOWN, STARVED, VIEW, WASHED, Status
+from viewer.status import HIDDEN, SHOWN, STARVED, VIEW, WASHED, Status, rgb, to_hsv
 
 ROOT = Path(__file__).resolve().parents[2]
 BOARDS = ["cpu.npz", "web/saves/List processing.npz", "web/presentations/BottomFeeder.npz", "web/presentations/test.npz"]
@@ -51,11 +51,11 @@ def compare(save):
         seen += np.bincount(status.gate_states(), minlength=3)
         for i, view in enumerate(VIEWS):
             status.view = {**VIEW, **view}
-            for status.own in (False, True):
-                for what, got, count in zip(("gate", "noodle"), status.fill(sim.tick + spec["alpha"], spec["rate"]),
+            for own in (False, True):
+                for what, got, count in zip(("gate", "noodle"), status.fill(sim.tick + spec["alpha"], spec["rate"], own),
                                             (graph.n_gates, len(graph.chains))):
                     off = np.abs(got[:count, :3] - want[at:at + count, :3]).max(1)
-                    assert off.max() < 1e-4, (f"{save} tick {sim.tick} view {i} own {status.own}: {(off > 1e-4).sum()} {what}s differ, "
+                    assert off.max() < 1e-4, (f"{save} tick {sim.tick} view {i} own {own}: {(off > 1e-4).sum()} {what}s differ, "
                                               f"{what} {off.argmax()}: {got[off.argmax()]} for {want[at + off.argmax()]}")
                     at += count
     assert at == len(want) and (seen > 0).all(), seen
@@ -118,6 +118,52 @@ def test_a_layer_hides_and_washes_out_all_of_itself():
     st.only(i)
     assert all(x["active"] for x in st.layers)
     scene.release()
+
+
+def test_the_afterglow_is_light():
+    """Where the editor's colours warm, and in the layer's hue with layers on,
+    however much that layer is tinted."""
+    b = Bundle(make_bundle(ROOT / BOARDS[1]))
+    g, sim = Graph(b), NativeSim(b)
+    st = Status(g, sim, b.header)
+    sim.run(20)
+    now = sim.tick + 0.5, 30
+    belt = ~st.direct
+    fired = now[0] - sim.fired_at()
+    gates, chains = st.glows(*now)
+    want = np.where(fired < 2, 1, np.clip(1 - (fired - 2) / 15, 0, 1)) * ~st.interactive
+    assert np.allclose(gates.max(1), want) and 0 < (want > 0).sum() < len(want), "by when it last fired"
+    assert (gates[want > 0].argmax(1) == 1).all(), "green, as the running colour is"
+    moving = st.fill(*now)[1][belt, :3]
+    still = st.fill(now[0] + 1e6, 30)[1][belt, :3]
+    assert ((chains[belt].max(1) > 0) >= (np.abs(moving - still).max(1) > 1e-3)).all() and (chains[belt].max(1) == 0).any()
+    plain = gates, chains
+
+    st.view["layers"] = True
+    for tint in (0, 1):
+        for x in st.layers:
+            x["tint"] = tint
+        gates, chains = st.glows(*now)
+        for got, was, layer in ((gates, plain[0], st.gate_layer), (chains[belt], plain[1][belt], st.chain_layer[belt])):
+            assert np.allclose(got.max(1), was.max(1)), "as bright as ever"
+            for i in np.flatnonzero(got.max(1)):
+                if c := st.layers[layer[i]]["colour"]:
+                    (hue, was_hue), (s, was_s) = np.transpose([to_hsv(x / x.max())[:2] for x in (got[i], rgb(c) ** 2.2)]).tolist()
+                    assert abs(hue - was_hue) < 1e-6 and s >= was_s - 1e-6 and (s > 0) == (was_s > 0), (got[i], c)
+    i = int(st.gate_layer[(gates.max(1) > 0).argmax()])
+    for how in ("visible", "active"):
+        st.layers[i][how] = False
+        dark = st.glows(*now)
+        assert (dark[0][st.gate_layer == i] == 0).all() and dark[0].any() and not dark[1][belt & (st.chain_layer == i)].any()
+        st.layers[i][how] = True
+
+    # Nor more than the editor shows.
+    st.view.update(gateStatus=False)
+    gates, chains = st.glows(*now)
+    assert not gates.any() and chains.any()
+    st.view.update(gateStatus=True, beltStatus=False)
+    gates, chains = st.glows(*now)
+    assert gates.any() and not chains.any()
 
 
 def test_a_direct_hand_off_goes_with_its_gates():

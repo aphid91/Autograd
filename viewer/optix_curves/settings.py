@@ -71,6 +71,8 @@ class RenderSettings:
     default_ior: float = 1.5
     #: Multiplier on the radiance of emissive strands.
     emission_scale: float = 5.0
+    #: The same for the glow packed into a vertex's or a box's colour w.
+    glow_scale: float = 3.0
 
     # -- boxes (CurveRenderer(boxes=True)) ---------------------------------
     box_brdf: int = BRDF_DIFFUSE
