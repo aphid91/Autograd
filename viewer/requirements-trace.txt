@@ -1,0 +1,4 @@
+# For path tracing; the viewer runs without it. It builds from source, so it
+# wants a C++ compiler, and at run time the OptiX SDK 9.1 (free from NVIDIA).
+-r requirements.txt
+pyoptix==9.1.0

@@ -118,6 +118,7 @@ void main() { result = vec4(shade(normalize(normal), colour, world), 1.0); }
 """
 
 BACKGROUND = (0.075, 0.078, 0.094)
+LIGHT = (0.35, 0.55, 0.75)    # towards it
 
 
 class Raster:
@@ -137,9 +138,8 @@ class Raster:
         ctx.viewport = (0, 0, *size)
         ctx.clear(*BACKGROUND, 1.0, depth=1.0)
         ctx.enable_only(moderngl.DEPTH_TEST)
-        light = (0.35, 0.55, 0.75)
         self.camera.write(np.concatenate([
-            view.view_proj.T.ravel(), view.eye, [1], view.right, [0], view.up, [0], light, [0],
+            view.view_proj.T.ravel(), view.eye, [1], view.right, [0], view.up, [0], LIGHT, [0],
             BACKGROUND, [0.5], [0.8 * view.distance, 3 * view.distance, 0, 0]]).astype("f4").tobytes())
         self.camera.bind_to_uniform_block(0)
         if geometry.graph.n_gates:

@@ -86,6 +86,7 @@ class Physics:
         self.owed = 0.0
         self.frame = 0
         self.space_tick = 0
+        self.layouts = 0                  # times it has been put somewhere
         self.layout_board()
 
     # --- the tables (physics.js buildStat(), buildInfo(), restData) ------------
@@ -130,6 +131,7 @@ class Physics:
     # --- positions ----------------------------------------------------------------
 
     def set_layout(self, beads, gates, turns=None):
+        self.layouts += 1
         """Beads (nB, 3) and gates (nG, 3), at rest; gates turned by the
         quaternions `turns` (nG, 4), or not at all."""
         pos = np.zeros((max(1, self.nB), 4), "f4")

@@ -3,7 +3,7 @@
 // Noodles, ports and tokens all come out as CURVES: tapered round segments
 // in optix_curves' vertex format (two vec4 a point: position and radius;
 // linear colour), a ball being a segment of no length. The rasteriser
-// (shaders.py) draws the same buffer, so both renderers see one picture.
+// (raster.py) draws the same buffer, so both renderers see one picture.
 // Which points make a segment never changes (geometry.py); a slot with
 // nothing in it has radius 0.
 //

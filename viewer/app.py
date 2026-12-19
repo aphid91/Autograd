@@ -9,6 +9,7 @@ send again, and the tangle stays as it was but for what changed.
     drag  turn      right-drag or shift-drag  pan      wheel  zoom
     Space play      R  reset the tick         F  frame everything
     B     lay it back out as the board        Esc  back to the editor
+    T     path tracing                        H  hold still, and refine
 """
 
 import argparse
@@ -58,8 +59,9 @@ def open_window(size, visible=True):
     return window, moderngl.create_context()
 
 
-def shot(path, data, seconds, size):
-    """The board after `seconds` of play, as a picture. No window shows."""
+def shot(path, data, seconds, size, samples=0):
+    """The board after `seconds` of play, as a picture: path traced, if
+    `samples` a pixel are asked for. No window shows."""
     _, ctx = open_window((64, 64), visible=False)
     scene, camera = Scene(ctx, data), Orbit()
     scene.playing = True
@@ -70,7 +72,15 @@ def shot(path, data, seconds, size):
     camera.yaw, camera.pitch = 0.5, 0.45
     camera.frame_points(scene.points(), size[0] / size[1])
     target = ctx.simple_framebuffer(size)
-    Raster(ctx).draw(target, size, camera.view(size[0] / size[1]), scene.geometry)
+    view = camera.view(size[0] / size[1])
+    if samples:
+        from .trace import Tracer
+        tracer = Tracer(ctx)
+        tracer.settings.samples_per_frame = samples
+        tracer.draw(target, size, view, scene.geometry, still=True)
+        tracer.release()
+    else:
+        Raster(ctx).draw(target, size, view, scene.geometry)
     write_png(path, size, target.read(components=3, alignment=1))
     scene.release()
     glfw.terminate()
@@ -86,6 +96,7 @@ class App:
         self.raster, self.camera = Raster(self.ctx), Orbit()
         self.scene = None
         self.physics = True
+        self.tracer, self.tracing, self.held = None, False, False
         self.message = ""
         self.mouse = None
         self.scroll = 0.0
@@ -115,6 +126,9 @@ class App:
             print(self.message, file=sys.stderr)
             return
         self.scene, self.message = scene, ""
+        self.held = False                 # a new board is there to be seen moving
+        if self.tracer:
+            self.tracer.forget()
         if old:
             old.release()
         # The same board edited keeps the view; another gets its own.
@@ -179,6 +193,21 @@ class App:
         elif key == glfw.KEY_B:
             scene.phys.layout_board()
             self.camera.frame_board(scene.graph.extent, self.aspect())
+        elif key == glfw.KEY_T:
+            self.trace(not self.tracing)
+        elif key == glfw.KEY_H:
+            self.held = not self.held
+
+    def trace(self, on):
+        if on and self.tracer is None:
+            try:
+                from .trace import Tracer
+                self.tracer = Tracer(self.ctx)
+            except Exception as e:  # noqa: BLE001 - the plain renderer still works
+                self.message = f"No path tracing: {e}"
+                print(self.message, file=sys.stderr)
+                on = False
+        self.tracing = on
 
     # --- the panel ----------------------------------------------------------------
 
@@ -206,6 +235,13 @@ class App:
         imgui.same_line()
         if imgui.button("Lay flat"):
             self.key(glfw.KEY_B)
+        clicked, on = imgui.checkbox("path tracing", self.tracing)
+        if clicked:
+            self.trace(on)
+        imgui.same_line()
+        _, self.held = imgui.checkbox("hold still", self.held)
+        if self.tracing:
+            self.trace_panel()
         _, s.rate = imgui.slider_float("ticks / s", s.rate, 0.1, 1e7, "%.6g", imgui.SliderFlags_.logarithmic)
         for i, r in enumerate(RATES):
             if i:
@@ -230,6 +266,35 @@ class App:
             _, s.show_ports = imgui.checkbox("ports", s.show_ports)
         imgui.end()
 
+    def trace_panel(self):
+        t = self.tracer
+        s, r = t.settings, t.renderer
+        imgui.text(f"{t.samples} samples a pixel   build {r.last_gas_ms:.1f} ms   trace {r.last_render_ms:.1f} ms")
+        if not imgui.collapsing_header("Path tracing", imgui.TreeNodeFlags_.default_open):
+            return
+
+        def dial(label, of, key, lo, hi, flags=0):
+            changed, v = imgui.slider_float(label, getattr(of, key), lo, hi, "%.3g", flags)
+            if changed:
+                setattr(of, key, v)
+        log = imgui.SliderFlags_.logarithmic
+        _, s.samples_per_frame = imgui.slider_int("samples a frame", s.samples_per_frame, 1, 32)
+        _, s.max_bounces = imgui.slider_int("bounces", s.max_bounces, 1, 16)
+        _, s.denoise = imgui.checkbox("denoise", s.denoise)
+        imgui.same_line()
+        _, t.glow = imgui.checkbox("glowing tokens", t.glow)
+        if t.glow:
+            dial("glow", s, "emission_scale", 0.1, 100, log)
+        dial("megapixels moving", t, "moving_pixels", 0.1, 4, log)
+        dial("exposure", t, "exposure", 0.05, 10, log)
+        dial("sun", s, "sun_intensity", 0, 30)
+        _, sky = imgui.color_edit3("sky above", list(s.sky_color_top), imgui.ColorEditFlags_.float)
+        _, ground = imgui.color_edit3("sky below", list(s.sky_color_bottom), imgui.ColorEditFlags_.float)
+        s.sky_color_top, s.sky_color_bottom = tuple(sky), tuple(ground)
+        dial("rounding", s, "box_rounding", 0, 0.4)
+        dial("lens blur", t, "blur", 0, 0.1)
+        dial("field of view", self.camera, "fov", 0.1, 2)
+
     # --- the loop -------------------------------------------------------------------
 
     def run(self):
@@ -251,13 +316,19 @@ class App:
             self.panel(dt)
             size = glfw.get_framebuffer_size(self.window)
             if self.scene and min(size) > 0:
-                self.scene.advance(dt, self.physics)
-                self.raster.draw(self.ctx.screen, size, self.camera.view(size[0] / size[1]), self.scene.geometry)
+                if self.held:
+                    self.scene.advance(0.0, False)
+                else:
+                    self.scene.advance(dt, self.physics)
+                renderer = self.tracer if self.tracing else self.raster
+                renderer.draw(self.ctx.screen, size, self.camera.view(size[0] / size[1]), self.scene.geometry)
             else:
                 self.ctx.clear(0.075, 0.078, 0.094)
             imgui.render()
             self.gui.render(imgui.get_draw_data())
             glfw.swap_buffers(self.window)
+        if self.tracer:
+            self.tracer.release()
         if self.scene:
             self.scene.release()
         if self.link:
@@ -271,11 +342,12 @@ def main():
     p.add_argument("save", nargs="?", help="an .npz save to open (needs Node)")
     p.add_argument("--shot", metavar="PNG", help="write a picture instead of opening a window")
     p.add_argument("--seconds", type=float, default=3, help="how long to play before --shot")
+    p.add_argument("--samples", type=int, default=0, metavar="N", help="path trace the --shot, with N samples a pixel")
     args = p.parse_args()
     if args.shot and not args.save:
         p.error("--shot needs a save")
     data = make_bundle(args.save) if args.save else None
     if args.shot:
-        shot(args.shot, data, args.seconds, (1280, 800))
+        shot(args.shot, data, args.seconds, (1280, 800), args.samples)
     else:
         App(data).run()

@@ -15,6 +15,7 @@ from .physics import launch, module
 
 PIECES = 6                    # round segments a spring is drawn in
 PORT_R = 0.12
+NOODLE, PORT, TOKEN = range(3) # what a segment is part of
 GEO = np.dtype([(n, "u4") for n in "nSprings pieces nPorts nTokens tokenSlots portBase portVerts tokenVerts".split()]
                + [(n, "f4") for n in "gateScale noodleR tokenR portR".split()]
                + [(n, "u4") for n in "nGates spare0 spare1 spare2".split()])
@@ -64,6 +65,8 @@ class Geometry:
         balls = tube_verts + 2 * np.arange(n_ports + n_tokens)
         segments = np.concatenate([starts, balls]).astype("u4")
         self.n_segments = len(segments)
+        self.kinds = np.repeat([NOODLE, PORT, TOKEN], [len(starts), n_ports, n_tokens])
+        self.version = 0                  # goes up when the buffers change
         self.segments = ctx.buffer(segments.tobytes() or bytes(4))
         self.verts = Shared(ctx, self.n_verts * 2)
         self.boxes = Shared(ctx, graph.n_gates * 4)
@@ -79,6 +82,7 @@ class Geometry:
     def update(self, gate_colour, chain_colour, tokens, noodle_r, token_r, show_ports=True):
         """Write both buffers. Colours are (n, 4) float32, as displayed;
         `tokens` (n, 4): chain, position, value, 0."""
+        self.version += 1
         ph, k = self.phys, self.k
         n = min(len(tokens), self.n_tokens)
         if n:

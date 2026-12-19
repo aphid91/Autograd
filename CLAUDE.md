@@ -30,6 +30,9 @@ pip install -r viewer/requirements.txt     # Python 3.12+, an NVIDIA GPU, a C++ 
 python -m viewer                           # wait for the editor
 python -m viewer cpu.npz                   # or open a save (needs Node)
 python -m viewer cpu.npz --shot out.png    # or write a picture, no window
+python -m viewer cpu.npz --shot out.png --samples 256   # path traced
+
+pip install -r viewer/requirements-trace.txt   # for path tracing: also the OptiX SDK 9.1
 ```
 
 The web editor stays the only editor; nothing in the viewer edits a board.
@@ -45,6 +48,8 @@ The web editor stays the only editor; nothing in the viewer edits a board.
 | `physics.py`, `cuda/physics.cu` | the physics: a port of `web/graph3d/physics.js` |
 | `geometry.py`, `cuda/geometry.cu` | the physics' state into GL buffers to draw |
 | `raster.py`, `camera.py` | the plain renderer, and the orbit camera |
+| `trace.py` | the path tracer (optional): the same buffers through `optix_curves/` |
+| `optix_curves/` | our copy of the OptiX library; its README lists what we changed |
 | `carry.py` | keeping the tangle across an edit |
 
 ### The round trip
@@ -81,13 +86,30 @@ what it computes:
 ### The geometry
 
 Noodles, ports and tokens are written as one vertex buffer in the format of
-`optix_curves` (the path tracer, in the OptixRenderModule repo; Fluoddity
-carries a newer copy): tapered round segments, a ball being one of no
-length. The plain renderer draws that same buffer, so the path tracer can
-take it as it is. Gates are boxes in a buffer of their own.
+`optix_curves` (the path tracer): tapered round segments, a ball being one of no
+length. The plain renderer draws that same buffer, so the path tracer takes
+it as it is. Gates are boxes in a buffer of their own.
 
 Tables handed to CUDA must be C-contiguous: picking columns out of a numpy
 array gives a column-ordered one, which a kernel reads scrambled.
+
+### The path tracer
+
+T turns it on, H holds everything still. `tests/test_trace.py` holds its
+pictures to the plain renderer's.
+
+- **It refines by itself** whenever nothing changed since the last frame.
+  `trace.py` compares the geometry's `version`, the view and the dials, so
+  anything new that shows must reach one of those; and `Scene.advance` must
+  leave the geometry alone when nothing moved.
+- **The denoiser is what costs**: 5 ms at 960x600, 23 ms at 1080p, against
+  about 1 ms a sample. So a changing picture is traced within a budget of
+  pixels and scaled to fit, and a still one is done at full size. OptiX's
+  upscaling denoiser was tried: it is no quicker for the same output.
+- **Gates are a custom primitive** (`optix_curves/boxes.py`), marched to a
+  signed distance function in the gate's own frame. To give them another
+  shape, change `box_sdf` and `box_gradient`. It must stay convex, or the
+  intersector's early way out is wrong.
 
 ### The tick
 
@@ -121,10 +143,7 @@ carries clang and `wasm-ld` (`python -m ziglang clang`, `... wasm-ld`).
 
 Agreed direction:
 
-- **The path tracer**, with `optix_curves`: real time with denoising, and
-  accumulating while paused. It draws curves and one SDF, so the gates'
-  boxes need something new.
-- Then layers and the editor's colours, rewriting runs, audio; later,
+- Layers and the editor's colours, rewriting runs, audio; later,
   scripted 3D videos (`Scene` and `Physics.substep()` keep to a clock the
   caller gives them, for that).
 
@@ -139,6 +158,7 @@ python -m viewer.tests.test_sim                             # native tick vs web
 npm install --prefix viewer/tests                           # once, for:
 python -m viewer.tests.test_physics                         # CUDA physics vs web
 python -m viewer.tests.test_view                            # the viewer's geometry, picture, link
+python -m viewer.tests.test_trace                           # the path tracer vs the plain renderer
 
 pip install -r legacy/requirements.txt                      # the legacy app
 python legacy/app.py

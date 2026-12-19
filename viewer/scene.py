@@ -44,6 +44,7 @@ class Scene:
                 beads, gates, turns, self.kept = held
                 self.phys.set_layout(beads, gates, turns)
         self.geometry = Geometry(ctx, self.graph, self.phys)
+        self.shown = None
 
     def release(self):
         self.geometry.release()
@@ -98,7 +99,11 @@ class Scene:
         if physics:
             self.phys.p["noodleR"] = self.noodle_r
             self.phys.advance(dt)
-        self.update()
+        # Left alone when nothing moved, so the path tracer can tell.
+        look = (self.sim.tick, self.due, self.playing, self.phys.layouts, self.noodle_r, self.token_r, self.show_ports)
+        if physics or look != self.shown:
+            self.update()
+            self.shown = look
 
     def update(self):
         alpha = self.due if self.playing else 0.0
