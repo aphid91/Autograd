@@ -50,6 +50,7 @@ The web editor stays the only editor; nothing in the viewer edits a board.
 | `raster.py`, `camera.py` | the plain renderer, and the orbit camera |
 | `trace.py` | the path tracer (optional): the same buffers through `optix_curves/` |
 | `optix_curves/` | our copy of the OptiX library; its README lists what we changed |
+| `status.py` | the editor's colours, and which layers show: `web/graph3d/status.js`, a board at a time |
 | `carry.py` | keeping the tangle across an edit |
 
 ### The round trip
@@ -82,6 +83,22 @@ what it computes:
 - The web's is tested with roomier hash buckets than it ships. With 8, a
   dense tangle overflows some, and which contacts are dropped depends on the
   GPU's timing: neither version then repeats itself.
+
+### Colours and layers
+
+The board comes with its layer table and the editor's view settings
+(`prefs`), so a board just sent looks as it did there; sending it again
+brings them again, over what the viewer's panel changed. A save opened
+straight from disk has the editor's defaults.
+
+- **`status.py` is `status.js` in numpy**: change them together.
+  `tests/test_status.py` compares every gate and noodle's colour.
+- **How a layer shows rides in each colour's w**: shown, hidden, or washed
+  out as the editor does an inactive one. `geometry.cu` gives a port its
+  gate's and a token its noodle's. Physics takes no notice: what is hidden
+  still takes up its place, so hiding a layer moves nothing.
+- These bundle fields are only additions, so the version stayed at 2: either
+  side may be older than the other.
 
 ### The geometry
 
@@ -143,9 +160,8 @@ carries clang and `wasm-ld` (`python -m ziglang clang`, `... wasm-ld`).
 
 Agreed direction:
 
-- Layers and the editor's colours, rewriting runs, audio; later,
-  scripted 3D videos (`Scene` and `Physics.substep()` keep to a clock the
-  caller gives them, for that).
+- Rewriting runs, audio; later, 3D videos (`Scene` and `Physics.substep()` keep to a clock the caller gives
+  them, for that).
 
 ## Commands
 
@@ -158,6 +174,7 @@ python -m viewer.tests.test_sim                             # native tick vs web
 npm install --prefix viewer/tests                           # once, for:
 python -m viewer.tests.test_physics                         # CUDA physics vs web
 python -m viewer.tests.test_view                            # the viewer's geometry, picture, link
+python -m viewer.tests.test_status                          # its colours vs the web's, and its layers
 python -m viewer.tests.test_trace                           # the path tracer vs the plain renderer
 
 pip install -r legacy/requirements.txt                      # the legacy app

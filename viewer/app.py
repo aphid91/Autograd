@@ -13,13 +13,16 @@ send again, and the tangle stays as it was but for what changed.
 """
 
 import argparse
+import math
 import struct
 import sys
+import textwrap
 import time
 import zlib
 
 import glfw
 import moderngl
+import numpy as np
 from imgui_bundle import imgui
 from imgui_bundle.python_backends.glfw_backend import GlfwRenderer
 
@@ -28,8 +31,10 @@ from .camera import Orbit
 from .link import Link
 from .raster import Raster
 from .scene import Scene
+from .status import rgb
 
 TITLE = "Gates 3D"
+LABEL_BREAK = "//"            # web/layers.js: a forced line break in a layer's name
 RATES = (1, 5, 30, 240, 10_000, 1_000_000)
 
 
@@ -43,6 +48,20 @@ def write_png(path, size, rgb):
     with open(path, "wb") as f:
         f.write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
                 + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+
+
+def label_lines(name):
+    """A layer's name as its label has it: about four times as wide as tall
+    (web/layers.js wrapLabel(), near enough)."""
+    if LABEL_BREAK in name:
+        return [" ".join(s.split()) for s in name.split(LABEL_BREAK) if s.strip()] or [""]
+    lines = round(math.sqrt(len(name) / 2 / 4))
+    if lines < 2:
+        return [name]
+    width = math.ceil(len(name) / lines)
+    while len(out := textwrap.wrap(name, width, break_long_words=False)) > lines and width < len(name):
+        width += 1
+    return out
 
 
 def open_window(size, visible=True):
@@ -260,11 +279,95 @@ class App:
             dial("spacing", "repel", 0, 400)
             dial("spacing reach", "repelRange", 1, 12)
             _, p["collide"] = imgui.checkbox("collisions", p["collide"])
+        if imgui.collapsing_header("Colours"):
+            self.colour_panel(s.status)
+        if len(s.status.layers) > 1 and imgui.collapsing_header("Layers"):
+            self.layer_panel(s.status)
         if imgui.collapsing_header("Look"):
             _, s.noodle_r = imgui.slider_float("noodle", s.noodle_r, 0.05, 0.45)
             _, s.token_r = imgui.slider_float("token", s.token_r, 0.05, 0.6)
             _, s.show_ports = imgui.checkbox("ports", s.show_ports)
         imgui.end()
+
+    def colour_panel(self, st):
+        view = st.view
+        _, editor = imgui.checkbox("the editor's colours", not st.own)
+        st.own = not editor
+        if st.own:
+            return
+
+        def check(label, key):
+            _, view[key] = imgui.checkbox(label, bool(view[key]))
+        check("machine status", "gateStatus")
+        imgui.same_line()
+        check("belt status", "beltStatus")
+        check("truthiness", "truthiness")
+        if view["statusGlowTime"]:
+            _, view["statusGlowS"] = imgui.slider_float("afterglow (s)", view["statusGlowS"], 0, 5, "%.2f")
+        else:
+            _, view["statusGlow"] = imgui.slider_float("afterglow (ticks)", view["statusGlow"], 0, 1000, "%.0f",
+                                                       imgui.SliderFlags_.logarithmic)
+        check("afterglow in seconds", "statusGlowTime")
+
+    def layer_panel(self, st):
+        _, st.view["layers"] = imgui.checkbox("layers on", bool(st.view["layers"]))
+        imgui.same_line()
+        _, st.show_labels = imgui.checkbox("labels", st.show_labels)
+        if not st.view["layers"]:
+            return
+        _, st.view["layerHue"] = imgui.checkbox("layer hue on status colours", bool(st.view["layerHue"]))
+        tints = [x["tint"] for x in st.layers[1:]]
+        changed, tint = imgui.slider_float("tint, all", sum(tints) / len(tints), 0, 1, "%.2f")
+        if changed:
+            for x in st.layers[1:]:
+                x["tint"] = tint
+        imgui.text_disabled("shown, active; click a name for that one alone")
+        imgui.begin_child("layers", (330, min(len(st.layers) * 25 + 8, 320)))
+        for i, x in enumerate(st.layers):
+            imgui.push_id(i)
+            _, x["visible"] = imgui.checkbox("##shown", x["visible"])
+            imgui.same_line()
+            imgui.begin_disabled(not x["visible"])
+            _, x["active"] = imgui.checkbox("##active", x["active"])
+            imgui.end_disabled()
+            imgui.same_line()
+            c = rgb(x["colour"]) if x["colour"] else (0.5, 0.5, 0.5)
+            imgui.color_button("##colour", (*c, 1), imgui.ColorEditFlags_.no_tooltip)
+            imgui.same_line()
+            if imgui.selectable(x["name"], False)[0]:
+                st.only(i)
+            imgui.pop_id()
+        imgui.end_child()
+
+    def labels(self):
+        """The layers' names, at the middle of wherever each has got to."""
+        st, v = self.scene.status, self.camera.view(self.aspect())
+        if not (st.view["layers"] and st.show_labels):
+            return
+        shown = [i for i, x in enumerate(st.layers) if i and x["visible"] and x["label"] > 0]
+        if not shown:
+            return
+        w, h = glfw.get_window_size(self.window)
+        draw, font = imgui.get_background_draw_list(), imgui.get_font()
+        middles, reach = self.scene.layer_middles(), h / 2 / math.tan(v.fov / 2)
+        for i in sorted(shown, key=lambda i: -(middles[i] - v.eye) @ v.forward if np.isfinite(middles[i]).all() else 0):
+            x = st.layers[i]
+            d = middles[i] + v.right * x["labelDx"] + v.up * x["labelDy"] - v.eye
+            depth = d @ v.forward
+            if not depth > 0.1:              # behind, or a layer with nothing on it
+                continue
+            px = x["label"] * reach / depth
+            if px < 4:
+                continue
+            px = min(px, 200)                # close up; the font is made at each size
+            at = (w / 2 + (d @ v.right) * reach / depth, h / 2 - (d @ v.up) * reach / depth)
+            lines = label_lines(x["name"])
+            widths = [imgui.calc_text_size(line).x * px / imgui.get_font_size() for line in lines]
+            half, tall, line_h = max(widths) / 2 + px * 0.35, len(lines) * px * 1.15 / 2 + px * 0.2, px * 1.15
+            draw.add_rect_filled((at[0] - half, at[1] - tall), (at[0] + half, at[1] + tall), imgui.IM_COL32(0, 0, 0, 209))
+            ink = imgui.get_color_u32((*rgb(x["colour"]), 1))
+            for n, (line, width) in enumerate(zip(lines, widths)):
+                draw.add_text(font, px, (at[0] - width / 2, at[1] + (n - len(lines) / 2) * line_h), ink, line)
 
     def trace_panel(self):
         t = self.tracer
@@ -321,6 +424,7 @@ class App:
                 else:
                     self.scene.advance(dt, self.physics)
                 renderer = self.tracer if self.tracing else self.raster
+                self.labels()
                 renderer.draw(self.ctx.screen, size, self.camera.view(size[0] / size[1]), self.scene.geometry)
             else:
                 self.ctx.clear(0.075, 0.078, 0.094)

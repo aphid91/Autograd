@@ -4780,7 +4780,7 @@ async function sendBoardToViewer() {
   sending = true;
   try {
     const { sendToViewer } = await import("./viewerlink.js");
-    await sendToViewer(await board.toNpz(), boardName || "");
+    await sendToViewer(await board.toNpz(), boardName || "", { view: { ...view }, colours: { ...statusColours } });
     toast("Sent to the 3D viewer");
   } catch (err) {
     toast(err.message, 7000);

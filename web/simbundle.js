@@ -16,6 +16,8 @@
 import { FastSim } from "./fastsim.js";
 import { INIT_ARRAYS, checkOps } from "./wasmsim.js";
 import { buildGraph } from "./graph3d/graph.js";
+import { pickEditorPrefs } from "./graph3d/status.js";
+import { isVisible } from "./layers.js";
 
 export const BUNDLE_VERSION = 2;
 
@@ -35,15 +37,18 @@ class Pile {
 }
 
 // A synced Sim's board, as the viewer takes it: the tick and the 3D graph.
-// Throws on a board the fast tick cannot run.
-export function packBoard(sim, name = "") {
+// Throws on a board the fast tick cannot run. `prefs`: the editor's view
+// settings and status colours ({ view, colours }), or nothing for a board
+// opened without an editor.
+export function packBoard(sim, name = "", prefs = null) {
   if (!FastSim.supports(sim)) throw new Error("two things feed one input lane, which the fast tick cannot run");
-  return pack(new FastSim(sim), buildGraph(sim), name);
+  return pack(new FastSim(sim), buildGraph(sim), name, { prefs: prefs && pickEditorPrefs(prefs), board: sim.board });
 }
 
 // `fast`: a FastSim (or WasmSim) compiled from a fresh Sim, at tick 0.
-// `graph`: buildGraph() of the same Sim.
-export function pack(fast, graph, name = "") {
+// `graph`: buildGraph() of the same Sim. `look`: packBoard()'s `prefs`, and
+// the board, for its layers.
+export function pack(fast, graph, name = "", look = null) {
   if (fast.tick !== 0) throw new Error("the viewer starts boards at tick 0");
   checkOps(fast.T);
   const pile = new Pile();
@@ -62,6 +67,7 @@ export function pack(fast, graph, name = "") {
     stats: { ...fast.stats },   // seeds count as pushed before the first tick
     fillPending: fast.fillPending, truthOn: !!fast.truthOn, opNone: fast.OP.OP_NONE,
     graph: packGraph(pile, graph),
+    ...(look ? { prefs: look.prefs, layers: packLayers(pile, graph, look.board) } : {}),
     arrays: pile.arrays,
   };
   const json = new TextEncoder().encode(JSON.stringify(header));
@@ -74,6 +80,19 @@ export function pack(fast, graph, name = "") {
   out.set(padded, 12);
   for (const [at, bytes] of pile.parts) out.set(bytes, 12 + padded.length + at);
   return out;
+}
+
+// The board's layers as the editor shows them now, and which one each gate
+// and each chain is on (-1: a direct hand-off, which has no belt to be on
+// one). The current layer always shows, so that is settled here. `active` is
+// its own switch: a hidden layer shown again is as it was.
+function packLayers(pile, graph, board) {
+  const t = board.layers, id = (row) => board.layerOf(row);
+  pile.put("i4", "g_gateLayer", graph.gates.map((g) => id(g.row)));
+  pile.put("i4", "g_chainLayer", graph.chains.map((c) => (c.row ? id(c.row) : -1)));
+  return { showLabels: t.showLabels !== false, list: t.list.map((l) => ({
+    id: l.id, name: l.name, colour: l.colour, tint: l.tint || 0, visible: isVisible(t, l.id), active: l.id === t.current || l.active,
+    label: l.label || 0, labelDx: l.labelDx || 0, labelDy: l.labelDy || 0 })) };
 }
 
 // The graph (graph3d/graph.js) as flat tables, named g_*. Their columns are

@@ -15,7 +15,7 @@ from viewer import app, trace
 from viewer.bundle import make_bundle
 from viewer.camera import Orbit
 from viewer.carry import rotate
-from viewer.optix_curves import BRDF_DIFFUSE, CurveRenderer, RenderSettings
+from viewer.optix_curves import BRDF_DIFFUSE, BRDF_GLOSSY, CurveRenderer, RenderSettings
 from viewer.raster import BACKGROUND, Raster
 from viewer.scene import Scene
 from viewer.trace import Eye, Tracer
@@ -127,6 +127,23 @@ def test_a_white_box_vanishes_in_white_light():
         shape = [box(at, (1.4, 0.9, 0.4), (0.3, 0.5, -0.2, 0.8))]
         for image, _ in lone_boxes(shape, (0.0, 0.1, 0.39), **light):
             assert np.abs(image - 1).max() < 1e-2, (at, image.min(), image.max())
+    # A glossy one too, on average: what it does not mirror it scatters.
+    for sky_nee in (False, True):
+        for image, _ in lone_boxes([box((0, 0, 0), (1.4, 0.9, 0.4), (0.3, 0.5, -0.2, 0.8))], box_brdf=BRDF_GLOSSY, box_ior=2.5,
+                                   **{**light, "samples_per_frame": 128, "sun_sampling": sky_nee, "env_sky_nee": sky_nee}):
+            hit = np.abs(image - 1).max(-1) > 1e-6
+            assert hit.sum() > 5000 and abs(image[hit].mean() - 1) < 5e-3, (sky_nee, image[hit].mean())
+
+
+def test_the_sun_counts_once():
+    """A matt white box under a sun and no sky: what one shadow ray brings,
+    and nothing more from rays that scatter up into the sun."""
+    sun, power = np.array([0.0, 0.0, 1.0]), 7.0
+    shape = box((0, 0, 0), (3, 3, 0.4))
+    for image, _ in lone_boxes([shape], sun_direction=tuple(sun), sun_intensity=power, sky_color_top=(0, 0, 0),
+                               sky_color_bottom=(0, 0, 0), samples_per_frame=64, max_bounces=4):
+        middle = image[190:210, 310:330]
+        assert np.allclose(middle, power / 3.5 / np.pi, rtol=1e-3), (middle.min(), middle.max(), power / 3.5 / np.pi)
 
 
 def test_a_box_is_where_it_should_be():

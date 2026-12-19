@@ -159,6 +159,8 @@ class CurveRenderer:
         self._denoiser_scratch_size = 0
         self._d_resolved = None
         self._d_denoised = None
+        self._d_mean_albedo = None
+        self._d_mean_normal = None
 
         # -- photosphere --
         self._photo_cuda_array = None
@@ -909,6 +911,8 @@ class CurveRenderer:
 
         self._d_resolved = cp.zeros(width * height * 4, dtype=cp.float32)
         self._d_denoised = cp.zeros(width * height * 4, dtype=cp.float32)
+        self._d_mean_albedo = cp.zeros(width * height * 4, dtype=cp.float32)
+        self._d_mean_normal = cp.zeros(width * height * 4, dtype=cp.float32)
         self._denoiser_width = width
         self._denoiser_height = height
 
@@ -928,16 +932,21 @@ class CurveRenderer:
         grid = ((width + 15) // 16, (height + 15) // 16, 1)
         stream_wrapper = cp.cuda.ExternalStream(self._stream)
 
-        self._resolve_kernel(
-            grid, block,
-            (self._d_accum.data.ptr, self._d_resolved.data.ptr,
-             np.uint32(width), np.uint32(height),
-             np.uint32(self._sample_count)),
-            stream=stream_wrapper)
+        for summed, mean, count in (
+                (self._d_accum, self._d_resolved, self._sample_count),
+                (self._d_albedo, self._d_mean_albedo, 0),
+                (self._d_normal, self._d_mean_normal, 0)):
+            self._resolve_kernel(
+                grid, block,
+                (summed.data.ptr, mean.data.ptr,
+                 np.uint32(width), np.uint32(height), np.uint32(count)),
+                stream=stream_wrapper)
 
         guide = optix.DenoiserGuideLayer()
-        guide.albedo = self._make_image2d(self._d_albedo.data.ptr, width, height)
-        guide.normal = self._make_image2d(self._d_normal.data.ptr, width, height)
+        guide.albedo = self._make_image2d(
+            self._d_mean_albedo.data.ptr, width, height)
+        guide.normal = self._make_image2d(
+            self._d_mean_normal.data.ptr, width, height)
 
         layer = optix.DenoiserLayer()
         layer.input = self._make_image2d(
@@ -1190,12 +1199,9 @@ class CurveRenderer:
                     self._evt_render_start, self._stream_obj))
 
                 for i in range(num_samples):
-                    # Guides describe a single coherent view of the scene, so
-                    # only the first sample of a fresh image writes them.
                     self._fill_params_and_launch(
                         ptrs, width, height, camera, settings,
-                        write_guides=(denoise and i == 0
-                                      and self._sample_count == 0))
+                        write_guides=denoise)
 
                 self._resolve_to_pbo(image_ptr, width, height, denoise, flip_y)
 
@@ -1269,7 +1275,6 @@ class CurveRenderer:
 
         w, h = self._offline_width, self._offline_height
         n_spp = self._offline_spp_per_substep if spp is None else max(1, spp)
-        first = (self._offline_substeps_done == 0)
 
         self._ctx.finish()
         ptrs = self._map_geometry()
@@ -1280,7 +1285,7 @@ class CurveRenderer:
             for i in range(n_spp):
                 self._fill_params_and_launch(
                     ptrs, w, h, camera, settings,
-                    write_guides=(self._offline_denoise and first and i == 0))
+                    write_guides=self._offline_denoise)
 
             check_cuda(cudart.cudaEventRecord(
                 self._evt_render_end, self._stream_obj))
@@ -1457,7 +1462,8 @@ class CurveRenderer:
                      "_d_box_gas", "_d_box_temp", "_d_box_bounds",
                      "_d_ias", "_d_ias_temp", "_d_instances",
                      "_d_denoiser_state", "_d_denoiser_scratch",
-                     "_d_resolved", "_d_denoised"):
+                     "_d_resolved", "_d_denoised",
+                     "_d_mean_albedo", "_d_mean_normal"):
             setattr(self, attr, None)
         self._denoiser = None
         self._accum_slots = {}

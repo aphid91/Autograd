@@ -283,6 +283,13 @@ static __forceinline__ __device__ float schlick_fresnel(float cos_theta, float R
     return R0 + (1.0f - R0) * x2 * x2 * x;
 }
 
+// How often a glossy surface is followed as a mirror. Its share of the light,
+// R, is a few percent head on, so going by that alone finds a bright light's
+// reflection rarely and speckles; this often, weighted to match, is the same
+// picture from far fewer samples.
+static __forceinline__ __device__ float glossy_mirror_chance(float R)
+{ return clamp_f(R, 0.25f, 0.9f); }
+
 // --- BRDF sampling ------------------------------------------------------------
 // Returns throughput weight = BRDF * cos(theta) / PDF; out_dir gets the bounce.
 static __forceinline__ __device__ float3 sample_brdf(
@@ -299,16 +306,18 @@ static __forceinline__ __device__ float3 sample_brdf(
     if (mat_id == MAT_GLOSSY) {
         float cos_i = fabsf(dot3(neg3(incident), normal));
         float R = schlick_fresnel(cos_i, ior_to_r0(ior));
-        if (next_float(rng) < R) {
+        const float chance = glossy_mirror_chance(R);
+        if (next_float(rng) < chance) {
             out_dir = reflect3(incident, normal);
             out_delta = 1;
             // Dielectric specular lobe reflects white; albedo tints only the
             // diffuse lobe below (and the pure conductor above).
-            return mk3(1.0f, 1.0f, 1.0f);
+            const float w = R / chance;
+            return mk3(w, w, w);
         }
         out_dir = sample_cosine_hemisphere(normal, rng);
         out_delta = 0;
-        return albedo;
+        return ((1.0f - R) / (1.0f - chance)) * albedo;
     }
 
     out_dir = sample_cosine_hemisphere(normal, rng);
@@ -355,7 +364,7 @@ static __forceinline__ __device__ float eval_brdf_pdf(
     if (mat_id == MAT_GLOSSY) {
         float cos_i = fabsf(dot3(neg3(incident), normal));
         float R = schlick_fresnel(cos_i, ior_to_r0(ior));
-        return (1.0f - R) * NdotL * inv_pi;
+        return (1.0f - glossy_mirror_chance(R)) * NdotL * inv_pi;
     }
 
     return NdotL * inv_pi;
@@ -406,6 +415,14 @@ static __forceinline__ __device__ float3 sample_photosphere(float3 dir)
     return mk3(c.x, c.y, c.z);
 }
 
+// The sun as it is seen: a soft disk in the gradient sky.
+static __forceinline__ __device__ float3 eval_sun_lobe(float3 dir)
+{
+    float sun_cos = fmaxf(dot3(dir, params.sun_direction), 0.0f);
+    return powf(sun_cos, params.sun_exp)
+         * params.sun_color * params.sun_intensity;
+}
+
 static __forceinline__ __device__ float3 eval_env_sky(float3 dir)
 {
     if (params.photosphere_enabled) {
@@ -420,10 +437,7 @@ static __forceinline__ __device__ float3 eval_env_sky(float3 dir)
 
     float3 sky_contrib = mix3(params.sky_color_bottom, params.sky_color_top,
                               clamp_f(dir.y * 0.5f + 0.5f, 0.0f, 1.0f));
-    float sun_cos = fmaxf(dot3(dir, params.sun_direction), 0.0f);
-    float3 sun_contrib = powf(sun_cos, params.sun_exp)
-                       * params.sun_color * params.sun_intensity;
-    return sky_contrib + sun_contrib;
+    return sky_contrib + eval_sun_lobe(dir);
 }
 
 static __forceinline__ __device__ float eval_env_sky_pdf(float3 dir)
@@ -587,6 +601,19 @@ static __forceinline__ __device__ float3 medium_light_transmittance()
 
 
 _CUDA_PROGRAMS = r"""
+// What the denoiser is told of a pixel, summed over the samples (w counts
+// them): edges as smooth in it as in the picture.
+static __forceinline__ __device__ void add_guides(
+    unsigned int pixel, float3 albedo, float3 normal)
+{
+    const float4 a = params.albedo_buffer[pixel];
+    const float4 n = params.normal_buffer[pixel];
+    params.albedo_buffer[pixel] = make_float4(
+        a.x + albedo.x, a.y + albedo.y, a.z + albedo.z, a.w + 1.0f);
+    params.normal_buffer[pixel] = make_float4(
+        n.x + normal.x, n.y + normal.y, n.z + normal.z, n.w + 1.0f);
+}
+
 // --- ray generation -----------------------------------------------------------
 extern "C" __global__ void __raygen__rg()
 {
@@ -653,6 +680,14 @@ extern "C" __global__ void __raygen__rg()
             if (depth == 0 && params.backdrop_enabled)
                 sky = params.backdrop;
 
+            // The directional sun was already counted at the last surface, by
+            // its own shadow ray. A scattered ray that finds it again would
+            // count it twice, and noisily; only a mirrored one may see it.
+            if (params.sun_sampling && !params.env_sky_nee
+                && !params.photosphere_enabled
+                && depth > 0 && !is_delta_bounce)
+                sky = sky - eval_sun_lobe(ray_dir);
+
             if (params.sun_sampling && params.env_sky_nee
                 && depth > 0 && !is_delta_bounce) {
                 float brdf_pdf  = eval_brdf_pdf(
@@ -677,9 +712,7 @@ extern "C" __global__ void __raygen__rg()
             radiance = radiance + throughput * sky;
 
             if (depth == 0 && params.albedo_buffer) {
-                const unsigned int pidx = idx.y * params.width + idx.x;
-                params.albedo_buffer[pidx] = make_float4(sky.x, sky.y, sky.z, 1.0f);
-                params.normal_buffer[pidx] = make_float4(0.0f, 0.0f, 1.0f, 0.0f);
+                add_guides(idx.y * params.width + idx.x, sky, mk3(0.0f, 0.0f, 1.0f));
             }
             break;
         }
@@ -742,21 +775,14 @@ extern "C" __global__ void __raygen__rg()
                 radiance = radiance
                          + throughput * albedo * params.emission_scale;
                 if (depth == 0 && params.albedo_buffer) {
-                    const unsigned int pidx = idx.y * params.width + idx.x;
-                    params.albedo_buffer[pidx] =
-                        make_float4(albedo.x, albedo.y, albedo.z, 1.0f);
-                    params.normal_buffer[pidx] =
-                        make_float4(N.x, N.y, N.z, 0.0f);
+                    add_guides(idx.y * params.width + idx.x, albedo, N);
                 }
                 break;
             }
         }
 
         if (depth == 0 && params.albedo_buffer) {
-            const unsigned int pidx = idx.y * params.width + idx.x;
-            params.albedo_buffer[pidx] =
-                make_float4(albedo.x, albedo.y, albedo.z, 1.0f);
-            params.normal_buffer[pidx] = make_float4(N.x, N.y, N.z, 0.0f);
+            add_guides(idx.y * params.width + idx.x, albedo, N);
         }
 
         // --- next event estimation ---
@@ -1118,7 +1144,8 @@ extern "C" __global__ void resolve(
 
     const unsigned int i = y * width + x;
     float4 c = accum[i];
-    float inv = (sample_count > 0u) ? 1.0f / (float)sample_count : 1.0f;
+    // A count of 0: the buffer keeps its own, in w.
+    float inv = 1.0f / (sample_count > 0u ? (float)sample_count : fmaxf(c.w, 1.0f));
     out[i] = make_float4(c.x * inv, c.y * inv, c.z * inv, 1.0f);
 }
 """

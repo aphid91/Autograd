@@ -8,6 +8,12 @@
 >   `set_boxes(buffer)`. An instance level now goes over whatever is present.
 > - No curves at all is a scene, not an error; `release_geometry()`.
 > - The gradient sky uses `sky_color_bottom`, which it used to ignore.
+> - The directional sun counts once. Scattered rays used to find it again in
+>   the sky, which brightened the picture and made most of its noise.
+> - The denoiser's guides are averaged over the samples, not the first one's:
+>   its jagged edges used to stay in the picture however long it refined.
+> - Glossy surfaces are followed as mirrors at least a quarter of the time,
+>   weighted to match: the same picture, with far less speckle in highlights.
 > - Settings: `backdrop` (what the camera sees of empty space), `ray_epsilon`,
 >   `box_*`. `samples_per_frame` counts in accumulate mode too.
 

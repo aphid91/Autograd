@@ -39,6 +39,11 @@ export const EDITOR_PREFS_KEY = "gates.web.pane.v1";
 export function readEditorPrefs(storage = globalThis.localStorage) {
   let p = {};
   try { p = JSON.parse(storage?.getItem(EDITOR_PREFS_KEY) || "null") || {}; } catch { p = {}; }
+  return pickEditorPrefs(p);
+}
+// The same from any { view, colours }: the desktop viewer's bundle is made
+// with the editor's live ones (simbundle.js).
+export function pickEditorPrefs(p) {
   const view = { ...VIEW_DEFAULTS };
   for (const k of Object.keys(VIEW_DEFAULTS)) if (p.view && typeof p.view[k] === typeof VIEW_DEFAULTS[k]) view[k] = p.view[k];
   const colours = { ...STATUS_COLOUR_DEFAULTS };

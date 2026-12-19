@@ -3,18 +3,19 @@ and no input, so a test or a video can drive it too."""
 
 import time
 
+import cupy as cp
 import numpy as np
 
 from .bundle import Bundle
 from .carry import carry
 from .geometry import Geometry
-from .graph import DIRECT, RUN, SRC, Graph
+from .graph import Graph
 from .physics import Physics
 from .sim import NativeSim
+from .status import Status
 
 TICK_BUDGET = 0.008           # seconds a frame may spend ticking
 SAME_BOARD = 0.25             # the share of machines that must match to keep a tangle
-GREY, AMBER = np.array([0.42, 0.44, 0.48], "f4"), np.array([0.95, 0.78, 0.38], "f4")
 
 
 class Scene:
@@ -27,6 +28,7 @@ class Scene:
         self.sim = NativeSim(bundle)
         self.graph = Graph(bundle)
         self.phys = Physics(self.graph)
+        self.status = Status(self.graph, self.sim, bundle.header)
         self.kept = 0.0                   # how much of the last tangle stayed
         self.playing = False
         self.rate = 30.0                  # ticks a second
@@ -37,6 +39,7 @@ class Scene:
             self.phys.p.update(previous.phys.p)
             for k in ("playing", "rate", "noodle_r", "token_r", "show_ports"):
                 setattr(self, k, getattr(previous, k))
+            self.status.own = previous.status.own
             held = carry(previous.graph, *previous.phys.read(), self.graph)
             # Two boards with nothing to do with each other can still have a
             # machine or two in the same place.
@@ -44,7 +47,7 @@ class Scene:
                 beads, gates, turns, self.kept = held
                 self.phys.set_layout(beads, gates, turns)
         self.geometry = Geometry(ctx, self.graph, self.phys)
-        self.shown = None
+        self.shown = self.weights = None
 
     def release(self):
         self.geometry.release()
@@ -73,26 +76,6 @@ class Scene:
             chunk = max(64, min(1 << 20, int(done * 0.5 * (TICK_BUDGET - spent) / max(spent, 1e-7)) + 1))
         self.tps = done / dt if dt > 0 else 0.0
 
-    def colours(self, at):
-        """The 3D view's own look: gates in their type's colour, brighter as
-        they fire; noodles grey, amber as something enters or leaves."""
-        sim, g = self.sim, self.graph
-        fade = max(15.0, self.rate * 0.4)
-
-        def heat(last):
-            return np.clip(1 - (at - last) / fade, 0, 1).astype("f4")
-        fired = heat(sim.fired_at())
-        gates = np.zeros((max(1, g.n_gates), 4), "f4")
-        gates[:g.n_gates, :3] = np.minimum(1, g.gate_colour * (0.75 + 0.6 * fired[:, None]) + 0.12 * fired[:, None])
-        chains = np.zeros((max(1, len(g.chains)), 4), "f4")
-        if len(g.chains):
-            run, direct = g.chains[:, RUN], g.chains[:, DIRECT] == 1
-            hot = np.zeros(len(run), "f4")
-            hot[~direct] = heat(np.maximum(sim.lastPush, sim.lastPop))[run[~direct]]
-            hot[direct] = fired[g.port_gate[g.chains[direct, SRC]]]
-            chains[:, :3] = GREY + (AMBER - GREY) * hot[:, None]
-        return gates, chains
-
     def advance(self, dt, physics=True):
         """One frame: ticks, physics, and the buffers to draw."""
         self.tick(dt)
@@ -100,7 +83,7 @@ class Scene:
             self.phys.p["noodleR"] = self.noodle_r
             self.phys.advance(dt)
         # Left alone when nothing moved, so the path tracer can tell.
-        look = (self.sim.tick, self.due, self.playing, self.phys.layouts, self.noodle_r, self.token_r, self.show_ports)
+        look = (self.sim.tick, self.due, self.playing, self.phys.layouts, self.status.key(), self.noodle_r, self.token_r, self.show_ports)
         if physics or look != self.shown:
             self.update()
             self.shown = look
@@ -111,7 +94,22 @@ class Scene:
         tokens = np.zeros((len(run), 4), "f4")
         if len(run):
             tokens[:, 0], tokens[:, 1], tokens[:, 2] = self.graph.run_chain[run], place, value
-        self.geometry.update(*self.colours(self.sim.tick + alpha), tokens, self.noodle_r, self.token_r, self.show_ports)
+        self.geometry.update(*self.status.fill(self.sim.tick + alpha, self.rate), tokens, self.noodle_r, self.token_r, self.show_ports)
+
+    def layer_middles(self):
+        """(layers, 3): the middle of everything on each layer, a machine
+        counting for its cells; NaN for a layer with nothing on it."""
+        g, st = self.graph, self.status
+        if self.weights is None:
+            bead = st.chain_layer[g.bead_chain] if g.n_beads else np.zeros(0, int)
+            layer = np.concatenate([st.gate_layer, bead])
+            weight = np.concatenate([g.gate_wh.prod(1), g.bead_live.astype("f4")])
+            self.weights = cp.asarray(layer), cp.asarray(weight), np.bincount(layer, weight, len(st.layers))
+        layer, weight, total = self.weights
+        at = cp.concatenate([self.phys.gs[:2 * g.n_gates:2, :3], self.phys.pos[:g.n_beads, :3]])
+        sums = cp.stack([cp.bincount(layer, weight * at[:, k], len(total)) for k in range(3)], 1).get()
+        with np.errstate(invalid="ignore", divide="ignore"):
+            return sums / total[:, None]
 
     def points(self):
         """Where everything is, for framing the camera."""

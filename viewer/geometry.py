@@ -80,7 +80,8 @@ class Geometry:
         self.items = cp.zeros((max(1, n_tokens), 4), "f4")
 
     def update(self, gate_colour, chain_colour, tokens, noodle_r, token_r, show_ports=True):
-        """Write both buffers. Colours are (n, 4) float32, as displayed;
+        """Write both buffers. Colours are (n, 4) float32, as displayed, w one
+        of status.py's SHOWN, HIDDEN, WASHED;
         `tokens` (n, 4): chain, position, value, 0."""
         self.version += 1
         ph, k = self.phys, self.k
@@ -98,8 +99,8 @@ class Geometry:
         gates, chains = cp.asarray(gate_colour), cp.asarray(chain_colour)
         with self.verts as verts:
             launch(k["tubes"], self.n_springs, G, ph.pos, ph.gs, ph.stat, ph.info, self.springs, chains, verts)
-            launch(k["ports"], self.n_ports, G, ph.gs, ph.stat, verts)
-            launch(k["tokens"], self.n_tokens, G, ph.pos, ph.gs, ph.stat, ph.info, self.chains, self.items, verts)
+            launch(k["ports"], self.n_ports, G, ph.gs, ph.stat, gates, verts)
+            launch(k["tokens"], self.n_tokens, G, ph.pos, ph.gs, ph.stat, ph.info, self.chains, self.items, chains, verts)
         with self.boxes as boxes:
             launch(k["boxes"], self.graph.n_gates, G, ph.gs, ph.stat, gates, boxes)
 

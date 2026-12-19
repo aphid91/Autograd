@@ -35,6 +35,9 @@ class Graph:
         self.bead_prev, self.bead_next = a["g_beadPrev"].copy(), a["g_beadNext"].copy()
         self.bead_chain, self.bead_index = a["g_beadChain"].copy(), a["g_beadIdx"].copy()
         self.bead_live = a["g_beadLive"].astype(bool)
+        none = np.zeros(0, "i4")          # a bundle from before layers were sent
+        self.gate_layer = np.resize(a.get("g_gateLayer", none), len(gates))
+        self.chain_layer = np.resize(a.get("g_chainLayer", none), len(self.chains))
         self.springs = table("springSlot", 4)            # a, b, chain, live
         self.extent, self.middle = np.array(h["extent"]), np.array(h["middle"])
         self.item_cap = h["itemCap"]
