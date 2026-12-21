@@ -163,6 +163,19 @@ export function drawPixels(ctx, board, screen, alpha, max, on, textBg = false) {
   ctx.globalAlpha = 1;
 }
 
+// The screen as light: each Pixel's square as a glowing tile (lightboard.js),
+// its colour made linear. A character's glyph is not lit, being mostly gaps.
+export function pixelTiles(board, screen, max, alpha = 1) {
+  const E = board.T.entity, out = [], a = 1.5 * Math.min(1, alpha);
+  for (const [row, p] of screen.px) {
+    const k = pixelSize(p.z, max);
+    if (!k || !board.alive(row) || (p.ch !== null && p.ch !== undefined)) continue;
+    out.push({ x: board.field(row, E.F_ORIGIN_X) + board.field(row, E.F_W) / 2 - k, y: board.field(row, E.F_ORIGIN_Y) + board.field(row, E.F_H) / 2 - k,
+               w: 2 * k, h: 2 * k, rgb: hsvToRgb(p.h, p.s, p.v).map(v => a * v ** 2.2) });
+  }
+  return out;
+}
+
 // The glyph font is set at a fixed size and scaled into place: canvas text
 // at a size of a few world units is quantised (or floored at a minimum
 // size) by some browsers, and the scale keeps it exact at any zoom.

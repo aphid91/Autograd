@@ -2686,6 +2686,28 @@ both dials default to 0.
   voice at gain 0, re-voiced on a pan without a reconfigure, and the
   low-pass cutting a saw's high-frequency energy tenfold.
 
+**The microphone** ([mic.js](mic.js); Audio > microphone): the board heard
+from one point, through its walls. Light goes both ways, so one solve of
+hrc.js with a single lamp **at the listener** gives the loudness of every
+machine and run at once: one in the lamp's shadow is one heard through a
+wall. WebGPU only; loaded when switched on.
+
+- **Where**: at the pointer, or where a finger last touched (so a pan keeps
+  it over the same machine); off the board it stays put. "Pin microphone",
+  then a tap, holds it. The machine it is over is no wall to it.
+- **How loud**: full volume within `micReach` cells, 1 / distance beyond,
+  gone by 64 cells (the solved plane, eased out). `micWalls` is how much of
+  it a cell of machine stops; `micMuffle` closes a run's low-pass by the
+  share that was stopped (machines' clicks have no low-pass).
+- **It is a factor on a space** (`space.mic`, `earshot()`), taking the
+  screen box's place; an audio region and the layer gain still apply. What
+  the synth normalises by is what would be heard with **nothing in the way**
+  (`gateNorm`, `runSum`), or going behind a wall would turn everything else up.
+- **It solves when the microphone or the board moves**, not every tick, one
+  question at a time; the answer is a frame or two late and the synth's own
+  glide covers it. A bake, or a video, hears it from where it is at the press.
+- Mono: which side a sound is on is not heard.
+
 **Any change to the board resets** an entity selection, and since selecting is itself an
 edit here (the selection is lifted off), "a change" means a change of
 **content**: `Board.contentHash()` -- every occupied cell's type, facing,
@@ -3343,6 +3365,57 @@ a frame came out smeared along the belts with the machines sharp.
 Chromium's software GL a whole-board frame at 16 samples is a few frames a
 second. That is why it is a slider: a video does not care, and a
 realtime view wants as many as the machine affords.
+
+## Light: lamplight and headlights
+
+View > light ([lightboard.js](lightboard.js); dials in
+[lightparams.js](lightparams.js)): the board in the dark, lit by its own
+machines and items, with real shadows. Off, nothing is loaded. **WebGPU
+only**: without it, one toast, and the board draws as usual.
+
+**The solver** ([hrc.js](hrc.js), "HRC") gives every pixel of a square map
+the light reaching it from all round, exactly and with no noise, in time
+that does not depend on what is on the board. Its header has the method:
+reciprocal radiance cascades, after OrionReed/radiance. That repo has **no
+licence**, so ours is written from the maths; copy nothing from it. Ours has
+two things more: lamps that are **aimed**, and a **sky**.
+
+- **What is drawn into it** (`Stage`): per map pixel, light given off, how
+  fast light is stopped, and an aim. A machine glows by the afterglow's rule
+  (`glStatus()`, the same record the GL renderer reads); an item glows in its
+  sign's colour, dimmer on a stalled run; belts faintly; a lit Pixel is a
+  tile of light.
+- **headlights** (0..1) moves the light from "all round" to "ahead": a
+  machine's into a lamp at each output port, an item's and a belt's along its
+  travel (round a corner, turning with it). It costs nothing: it is only what
+  the first rays are given. There are 16 directions, blended.
+- **What it falls on** is the picture render.js already drew, copied from the
+  canvas (`LightBoard.apply()`, after the board pass, before ghosts, pixels,
+  bloom and marks). So glyphs, layers and either renderer are lit as they
+  are. Lit, the board is drawn on `lightFloor` (light needs a pale floor to
+  show on) and without the status colours, which the lamps stand for;
+  "keep status colours" brings them back.
+- **Machine tops** take the light round about them (`open`, a mip chain of
+  the light weighted by how open each pixel is), or a solid machine would be
+  black. **Relief** is the light's net flow against the slope of machine and
+  belt edges.
+- **The map** (`lightFrame()`) has whole pixels to a cell and its corner on a
+  cell, so panning never makes the light crawl, and reaches a third past the
+  screen, so lamps just off it still light it.
+- **It solves again only when something moved** (`solveKey`). A paused board
+  is laid over again, not solved.
+- **Zoomed far out** (a map past 256 cells) items are not placed: a run
+  shines by how full it is (`runs[].z`), at about the same brightness.
+- **Motion blur** lights the frame's mean once, not each sample. Videos have
+  a LightBoard of their own. A layer that is not active shines at 8%.
+- Memory is 19 / 81 / 340 MB at 256 / 512 / 1024.
+
+**Read-back**: where a WebGPU canvas takes its device down (headless
+Chromium), the picture is read back and shown a frame or more late instead
+(`readback`). Every picture taken by the checks came that way, so **the
+canvas path is only ever exercised in a real browser**; and a video there
+would be late too. The lost device takes WebGL down with it, so a check sets
+`gates.light.readback = true` before switching the light on.
 
 ## Die shot
 
@@ -5698,6 +5771,10 @@ nothing at all -- three checks that could not fail.
 | `glyphs.js` | the machine glyphs, ports of the shader's `sd_*` marks |
 | `tune.js` | the Dev dials: defaults, panel spec, the live values |
 | `bloom.js` | View > look's bloom: a WebGL2 post-pass over the 2D canvas; loaded on demand |
+| `hrc.js` | the light solver: reciprocal radiance cascades in WebGPU compute (see "Light") |
+| `lightparams.js` | View > light's dials, `cleanLight()`, and where the light map sits; loaded always |
+| `lightboard.js` | View > light: the board as lamps and walls, solved and laid over the picture; loaded on demand |
+| `mic.js` | Audio > microphone: one solve from the listener, read as a gain per machine and run; loaded on demand |
 | `dieparams.js` | View > die shot's dials, presets and `cleanDie()`; loaded always |
 | `diepresets.js` | die shot presets: the complete record, the localStorage store, the .json file format |
 | `dieshot.js` | the die shot: the cell texture, the layout and shading shaders, tiled PNG export; loaded on demand |
@@ -5757,6 +5834,16 @@ Playwright with phone emulation (`devices['Pixel 7']`) and CDP
 Python (`entities[:,0] != 0`, grouped by type) to confirm a save parsed.
 Measured on `cpu.npz` (4.9k entities) with the CPU throttled 4×: about 10 ms
 a frame with the whole board visible, and 2–5 ms zoomed in.
+
+**The light and the microphone in a browser** (by hand, each about a
+minute; SwiftShader, so its times say nothing about a GPU):
+
+```bash
+node web/tests/hrc_gpu.mjs                              # the solver against brute force
+bash web/build.sh /tmp/site
+node web/tests/light_shot.mjs /tmp/site cpu.npz /tmp/out   # pictures
+node web/tests/mic_browser.mjs /tmp/site                # sound on, what is heard from where
+```
 
 **Graph3D in a browser** ([tests/graph3d_gpu.mjs](tests/graph3d_gpu.mjs),
 by hand: a few minutes):

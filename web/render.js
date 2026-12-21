@@ -272,8 +272,14 @@ export function render(ctx, board, cam, dpr, opts = {}) {
     dieDone.cargo = span("items", () => drawItems(ctx, view.sim, view.alpha || 0, z, on, S, view.hiddenCells, board.width, view.dim?.cells, !!view.itemsStill));
     ctx.restore();
   }
+  // View > light (lightboard.js): the board so far is what the light falls
+  // on; ghosts and everything after are drawn over it, unlit. A blurred
+  // frame is lit once, as its mean (main.js blurComposite()).
+  const light = boardPart && !part && !dieDone ? view.light : null;
+  const lit = () => { if (light) { ctx.save(); span("light", () => light(ctx)); ctx.restore(); } };
   if (glDone) {
     cargo = glDone.cargo;
+    lit();
     if (!view.pixels && !part) drawGhosts();
     if (view.pixels) {
       span("pixels", () => drawPixels(ctx, board, view.pixels.screen, view.pixels.alpha, view.pixels.max, on, view.pixels.textBg));
@@ -327,7 +333,7 @@ export function render(ctx, board, cam, dpr, opts = {}) {
     // The planning ghosts go under the items -- or, while the pixel overlay
     // is on, over it, so what is being placed stays visible on the screen.
     // A blur sample has none: they are editing marks, drawn sharp on top.
-    if (!view.pixels && !part) drawGhosts();
+    if (!view.pixels && !part && !light) drawGhosts();
 
     // Items last among the board's contents: cargo on a cell, over any tint,
     // so a red wash never changes the colour that says an item's sign.
@@ -337,6 +343,8 @@ export function render(ctx, board, cam, dpr, opts = {}) {
     // then darkened -- body, glyph, ports and items alike, so what can be
     // touched stands out. Over the items, under the editing marks.
     if (view.dim) span("dim", () => drawDim(ctx, view.dim.rects, on, world));
+    lit();
+    if (light && !view.pixels) drawGhosts();
 
     // The pixel overlay (pixel.js): over the board and its items.
     if (view.pixels) {
@@ -401,6 +409,19 @@ export function render(ctx, board, cam, dpr, opts = {}) {
     }
     ctx.setLineDash([]);
   });
+
+  // The microphone (Audio > microphone): a ring where it is, solid once
+  // pinned, and its reach, dotted. Never in a video.
+  if (view.micMark) {
+    const m = view.micMark;
+    ctx.lineWidth = 2 * px;
+    ctx.strokeStyle = "rgba(95,211,230,0.9)";
+    ctx.beginPath(); ctx.arc(m.x, m.y, Math.max(0.3, 5 * px), 0, 7); ctx.stroke();
+    if (m.pinned) { ctx.fillStyle = "rgba(95,211,230,0.9)"; ctx.beginPath(); ctx.arc(m.x, m.y, Math.max(0.12, 2 * px), 0, 7); ctx.fill(); }
+    ctx.setLineDash([2 * px, 5 * px]); ctx.strokeStyle = "rgba(95,211,230,0.45)";
+    ctx.beginPath(); ctx.arc(m.x, m.y, m.reach, 0, 7); ctx.stroke();
+    ctx.setLineDash([]);
+  }
 
   // The vector picker's highlights, over the ghosts they move.
   if (view.vector) span("vector", () => drawVectorMarks(ctx, view.vector, px));

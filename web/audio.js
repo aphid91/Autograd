@@ -104,7 +104,7 @@ export class Recorder {
     this.gainGen = (this.gainGen || 0) + 1;     // the gates' gains, for a worker's tap
     const w = spaceWeights(sim, this.cands, this.gateList, this.space);
     const groups = [0, 0];
-    this.gateList.forEach((g, i) => { g.again = w.gateGain[i]; groups[g.agroup] += g.again; });
+    this.gateList.forEach((g, i) => { g.again = w.gateGain[i]; groups[g.agroup] += w.gateNorm ? w.gateNorm[i] : g.again; });
     if (this.space) {
       let runs = 0;
       for (const g of w.gain) if (g > 0) runs++;

@@ -99,6 +99,12 @@ export const AUDIO_DEFAULTS = {
   camScale: 1,          // the screen box, about its centre, before it is heard
   spaceFringe: 0,       // fade-out distance, as a fraction of the box's longer side
   spaceLp: 0,           // how far the low-pass closes at the fringe's edge, 0..1
+  // The microphone (mic.js): the board heard from one point -- the pointer,
+  // or a pin -- through its walls.
+  micOn: false,
+  micReach: 4,          // cells: full volume out to here, then 1 / distance
+  micWalls: 0.35,       // how much of a sound a machine stops
+  micMuffle: 0.6,       // how much duller a belt is for what is in its way
   // Buttons (button.js, audio-keys.js): a click when a finger lands on one
   // (press) and when it leaves (release). Played at once, never baked.
   btnGain: 1, btnTone: 2200, btnAttackMs: 0.3, btnReleaseMs: 35,
@@ -201,6 +207,11 @@ export const AUDIO_SPEC = [
   ["camScale", "screen scale", { min: 0.1, max: 3, step: 0.05 }],
   ["spaceFringe", "soft edge", { min: 0, max: 2, step: 0.05 }],
   ["spaceLp", "distance low-pass", { min: 0, max: 1, step: 0.05 }],
+  ["---", "microphone"],
+  ["micOn", "listen at pointer"],
+  ["micReach", "reach (cells)", { min: 0.5, max: 32, step: 0.5 }],
+  ["micWalls", "walls", { min: 0, max: 1, step: 0.01 }],
+  ["micMuffle", "muffling", { min: 0, max: 1, step: 0.01 }],
 ];
 
 // The belt runs that may sound: a run of the simulation whose length is

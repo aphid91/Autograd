@@ -11,6 +11,7 @@ import { AUDIO_DEFAULTS, AUDIO_SPEC } from "./audio-params.js";
 import { VIDEO_SPEC, CAMERA_SPEC, SCRIPT_SPEC, VIDEO_FPS, cleanVideo, frameCount } from "./video-params.js";
 import { persistEnabled } from "./persist.js";
 import { DIE_DEFAULTS, DIE_SPEC, cleanDie } from "./dieparams.js";
+import { LIGHT_DEFAULTS, LIGHT_SPEC, cleanLight } from "./lightparams.js";
 
 const PANE_KEY = "gates.web.pane.v1";
 const DIR_NAMES = ["+X east", "+Y north", "-X west", "-Y south"];
@@ -142,9 +143,9 @@ export class Panel {
     this.storageText = { text: "" };
     this.storageBinding = board.addBinding(this.storageText, "text", { label: "storage", readonly: true });
 
-    this.view = { grid: false, ports: true, labels: true, seedTint: true, notes: true, momentum: true, items: true, belts: true, gates: true, gateStatus: true, sources: true, beltStatus: true, beltActive: true, statusGlow: 15, statusGlowTime: false, statusGlowS: 0.5, statusSluggish: 0, fps: false, itemText: true, pixelAlpha: 0, pixelMax: 64, pixelTextBg: true, layers: false, layersMenu: true, keysStatus: false, simpleView: false, truthiness: false, ...LAYER_STATUS_DEFAULTS, ...LOOK_DEFAULTS, ...DIE_DEFAULTS, ...this.prefs.view };
+    this.view = { grid: false, ports: true, labels: true, seedTint: true, notes: true, momentum: true, items: true, belts: true, gates: true, gateStatus: true, sources: true, beltStatus: true, beltActive: true, statusGlow: 15, statusGlowTime: false, statusGlowS: 0.5, statusSluggish: 0, fps: false, itemText: true, pixelAlpha: 0, pixelMax: 64, pixelTextBg: true, layers: false, layersMenu: true, keysStatus: false, simpleView: false, truthiness: false, ...LAYER_STATUS_DEFAULTS, ...LOOK_DEFAULTS, ...DIE_DEFAULTS, ...LIGHT_DEFAULTS, ...this.prefs.view };
     if (!/^#[0-9a-f]{6}$/i.test(this.view.bg)) this.view.bg = LOOK_DEFAULTS.bg;
-    Object.assign(this.view, cleanDie(this.view));
+    Object.assign(this.view, cleanDie(this.view), cleanLight(this.view));
     const view = this.pane.addFolder({ title: "View", expanded: false });
     this.viewBindings = [];
     const pushView = () => {
@@ -209,6 +210,20 @@ export class Panel {
       }));
     }
     look.addButton({ title: "Reset look" }).on("click", () => this.applyView({ view: { ...LOOK_DEFAULTS } }));
+
+    // View > light (lightparams.js, lightboard.js): the board in the dark,
+    // lit by its machines and items. Loaded only once it is on. View keys,
+    // like the die shot's.
+    const light = view.addFolder({ title: "light", expanded: false });
+    let lightF = light;
+    for (const [key, label, opts] of LIGHT_SPEC) {
+      if (key === "---") { lightF = light.addFolder({ title: label, expanded: false }); continue; }
+      this.viewBindings.push(lightF.addBinding(this.view, key, { label, ...opts }).on("change", pushView));
+    }
+    light.addButton({ title: "Reset light" }).on("click", () => {
+      if (!confirm("Reset every light setting to its default?")) return;
+      this.applyView({ view: { ...LIGHT_DEFAULTS, lightOn: this.view.lightOn } });
+    });
 
     // View > die shot (dieparams.js, dieshot.js): the board as a photograph
     // of a silicon die. The renderer is loaded only once the mode is on;
@@ -338,11 +353,16 @@ export class Panel {
         agroupTitle = label;
         agroup = audio.addFolder({ title: label, expanded: false });
         // Audio > advanced shows only while its switch is on.
+        if (label === "microphone") this.micFolder = agroup;
         if (opts?.adv) { this.advFolder = agroup; agroup.hidden = !this.audio.advAudio; }
         continue;
       }
       audioBindings.push(agroup.addBinding(this.audio, key, { label, ...(opts || {}) }).on("change", pushAudio));
     }
+    // The microphone's pin: the next tap on the board holds it there, rather
+    // than at the pointer.
+    this.micPinBtn = this.micFolder.addButton({ title: "Pin microphone" });
+    this.micPinBtn.on("click", () => cb.onMicPin?.());
     // The sound selection: the selected entities are the only ones heard
     // (nothing selected: everything). Kept after deselecting; reset by any
     // change to the board (main.js).
@@ -584,6 +604,11 @@ export class Panel {
   setAudioRegion(state) {
     this.audioRegionBtn.title = state === "armed" ? "Set audio region: drag a box…"
       : state === "set" ? "Set audio region ✓" : "Set audio region";
+  }
+
+  // null, "armed" (the next tap pins it) or "set".
+  setMicPin(state) {
+    this.micPinBtn.title = state === "armed" ? "Pin microphone: tap the board…" : state === "set" ? "Unpin microphone ✓" : "Pin microphone";
   }
 
   // --- video ---------------------------------------------------------------

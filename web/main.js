@@ -36,8 +36,10 @@ import { openAssembler, isAssemblerOpen } from "./assembler.js";
 import { openCompiler, isCompilerOpen } from "./compiler/editor.js";
 import { toast } from "./toast.js";
 import { cleanDie } from "./dieparams.js";
+import { cleanLight } from "./lightparams.js";
 import { entrySize, typeByName } from "./stamp.js";
-import { Screen } from "./pixel.js";
+import { Screen, pixelTiles } from "./pixel.js";
+import { itemPoints } from "./flow.js";
 import { installWebTypes } from "./webtypes.js";
 import { KEY_QUEUE_MAX } from "./keyboard.js";
 import { BUTTON_MODE_NAMES, BUTTON_DEFAULT_VALUE, nextMode } from "./button.js";
@@ -193,6 +195,9 @@ const debug = window.gates = {
   get worker() { return W; },
   get glBoard() { return glScreen; },
   get dieShot() { return dieShot; },
+  get light() { return LT; },
+  get mic() { return MIC; },
+  get space() { return currentSpace(); },
   exportDie: () => exportDie(),
   setWorker: (on) => { workerWanted = on; redraw(); },
   setFast: (on) => { fastWanted = on; redraw(); },
@@ -307,7 +312,7 @@ function meterText(m) {
     (m.underruns || m.skips ? `\nran dry ${m.underruns || 0} · skipped ${m.skips || 0}` : "") +
     (bakedPlay ? "  (baked)" : "") + "\n" + bakeStatus() +
     (audioNote && performance.now() < audioNote.until ? `\n${audioNote.text}` : "") +
-    (audio?.rec.selInfo ? `\n${panel.audio.camAudio ? "in earshot of the screen" : soundSel?.region ? "in earshot of the region" : soundSel ? "sound selection" : "unmuted layers"}: ` +
+    (audio?.rec.selInfo ? `\n${MIC.heard && panel.audio.micOn ? "in earshot of the microphone" : panel.audio.camAudio ? "in earshot of the screen" : soundSel?.region ? "in earshot of the region" : soundSel ? "sound selection" : "unmuted layers"}: ` +
       `${audio.rec.selInfo.runs} runs, ${audio.rec.selInfo.gates} gates` : "");
 }
 
@@ -589,17 +594,20 @@ let recLayers = null;
 let videoRate = null;    // a script's rate at the frame being drawn, or null: the video's ticks/s
 function drawVideoFrame(ctx, s, vcam, alpha, extra = {}) {
   const rate = videoRate ?? panel.video.tps;
+  const plain = litPlain(), light = extra.part ? undefined : videoLight(s, vcam, alpha, rate);
   render(ctx, s.board, vcam, 1, {
-    ...view, sim: s, alpha, ghosts: [],
+    ...view, ...lightLook(lightReady()), light, sim: s, alpha, ghosts: [],
     // The afterglow at the video's own time.
-    ...layerOpts(recLayers, view.gateStatus ? gateStatus(s, s.tick + alpha, rate) : null,
-                 view.beltStatus ? beltStatus(s, s.tick + alpha, rate) : null, true,
+    ...layerOpts(recLayers, view.gateStatus && !plain ? gateStatus(s, s.tick + alpha, rate) : null,
+                 view.beltStatus && !plain ? beltStatus(s, s.tick + alpha, rate) : null, true,
                  { s, at: s.tick + alpha, rate }),
     pixels: s.screen ? { screen: s.screen, alpha: view.pixelAlpha, max: view.pixelMax, textBg: view.pixelTextBg } : null,
     onWorld: bloomHook("video"),
     ...extra,
   });
 }
+
+const videoLight = (s, vcam, alpha, rate) => lightHook("video", s, vcam, s.tick + alpha, rate, recLayers);
 
 // Motion blur for a video (video.js `blur`): the samples are board parts
 // into the "video" sum, the frame their mean, bloomed, with the sharp marks
@@ -616,7 +624,7 @@ function videoBlur() {
       acc.addSample(c.canvas, 1);
     },
     finish: (c, s, vcam, alpha) => {
-      blurComposite(c, acc, bloomHook("video"));
+      blurComposite(c, acc, bloomHook("video"), videoLight(s, vcam, alpha, videoRate ?? panel.video.tps));
       drawVideoFrame(c, s, vcam, alpha, { part: "overlay" });
     },
   };
@@ -628,7 +636,7 @@ function videoBlur() {
 // box. Null when camera-aware audio is off (the static space is used).
 function videoSpaceAt(settings, startCam, endCam, t0) {
   const p = panel.audio;
-  if (!p.camAudio) return null;
+  if (!p.camAudio || micSpace()) return null;   // a microphone keeps still
   const frames = frameCount(settings), fringe = p.spaceFringe, lp = p.spaceLp, k = p.camScale;
   const layer = layerGains();   // the inactive layer gain at the press
   return (tick) => {
@@ -769,14 +777,15 @@ function scriptSpaceAt(replay, settings) {
     cache.set(st, out);
     return out;
   };
+  const mic = micSpace();
   return (tick) => {
     let rect = null;
-    if (p.camAudio) {
+    if (p.camAudio && !mic) {
       const box = replay.camAt(tick), c = cropBox({ cx: box.cx, cy: box.cy, zoom: 1, w: 2 * box.hw, h: 2 * box.hh }, aspect);
       rect = { x: c.cx - c.hw * k, y: c.cy - c.hh * k, w: 2 * c.hw * k, h: 2 * c.hh * k };
     } else if (soundSel?.region) rect = soundSel.region;
     const layer = gainsOf(replay.layersAt(tick));
-    return rect || layer ? { rect, fringe: p.spaceFringe, lp: p.spaceLp, layer } : null;
+    return rect || layer || mic ? { rect, fringe: p.spaceFringe, lp: p.spaceLp, layer, mic } : null;
   };
 }
 
@@ -823,14 +832,72 @@ function setSoundSelection() {
 // screen scale dial -- else the audio region, else none. The soft edge and
 // the distance low-pass apply to either.
 function currentSpace(camera = camState()) {
-  const p = panel.audio;
+  const p = panel.audio, mic = micSpace();
   let rect = null;
-  if (p.camAudio) {
+  if (p.camAudio && !mic) {
     const hw = camera.w / 2 / camera.zoom * p.camScale, hh = camera.h / 2 / camera.zoom * p.camScale;
     rect = { x: camera.cx - hw, y: camera.cy - hh, w: 2 * hw, h: 2 * hh };
   } else if (soundSel?.region) rect = soundSel.region;
   const layer = layerGains();
-  return rect || layer ? { rect, fringe: p.spaceFringe, lp: p.spaceLp, layer } : null;
+  return rect || layer || mic ? { rect, fringe: p.spaceFringe, lp: p.spaceLp, layer, mic } : null;
+}
+
+// Audio > microphone (mic.js): the board heard from one point, walls and
+// all. It takes the screen box's place; an audio region still holds. It is
+// at the pointer -- where a finger last was -- or where it was pinned, and
+// with neither yet, mid-screen. Leaving the board (for a dial, say) leaves
+// it where it was. Null while it is off, loading or impossible.
+const MIC = { mic: null, loading: false, failed: false, mouse: null, at: null, pin: null, arming: false, heard: null };
+function micAt() {
+  if (MIC.pin) return MIC.pin;
+  if (MIC.mouse) MIC.at = cam.screenToWorld(...MIC.mouse);   // still, over a moving board
+  return MIC.at || [cam.cx, cam.cy];
+}
+function trackMic(canvas) {
+  const here = (e) => { const r = canvas.getBoundingClientRect(), p = [e.clientX - r.left, e.clientY - r.top]; MIC.at = cam.screenToWorld(...p); MIC.mouse = e.pointerType === "mouse" ? p : null; };
+  for (const ev of ["pointerdown", "pointermove"]) canvas.addEventListener(ev, here);
+  canvas.addEventListener("pointerleave", () => { MIC.mouse = null; });
+}
+function micSpace() {
+  const p = panel?.audio;
+  if (!p?.micOn || !MIC.mic?.field || !board) return null;
+  const f = MIC.mic.field, h = MIC.heard;
+  if (h && h.field === f && h.reach === p.micReach && h.muffle === p.micMuffle) return h.ear;
+  const ear = MIC.mod.earshot(f, { reach: p.micReach, muffle: p.micMuffle });
+  MIC.heard = { field: f, reach: p.micReach, muffle: p.micMuffle, ear };
+  return ear;
+}
+// Each frame that sounds: ask what is heard from where it is now.
+function driveMic() {
+  if (!panel.audio.micOn || !audio || !board || !sim || MIC.failed) return;
+  if (!MIC.mic) {
+    if (MIC.loading) return;
+    MIC.loading = true;
+    import("./mic.js").then((m) => {
+      MIC.mod = m;
+      MIC.mic = new m.Mic((e) => {
+        if (e) { MIC.failed = true; MIC.mic.field = null; toast(e.message === "needs WebGPU" ? "The microphone needs WebGPU, which this browser does not have." : "Microphone unavailable."); }
+        redraw();
+      });
+      redraw();
+    }, (e) => { MIC.failed = true; console.warn("microphone", e); toast("Microphone unavailable."); });
+    return;
+  }
+  // Walls are walls whatever View or the layers hide.
+  MIC.mic.listen(lightScene(sim, null, {}), micAt(), panel.audio.micWalls);
+}
+function armMicPin() {
+  if (MIC.pin || MIC.arming) { MIC.pin = null; MIC.arming = false; } else MIC.arming = true;
+  panel.setMicPin(MIC.arming ? "armed" : null);
+  redraw();
+}
+function pinMic(at) { MIC.arming = false; MIC.pin = at; panel.setMicPin("set"); redraw(); }
+// Its mark on the board: always when pinned, else while the Audio folder is
+// open, as the audio's box is.
+function micMark() {
+  if (!panel.audio.micOn || !(MIC.pin || panel.audioVisible)) return null;
+  const [x, y] = micAt();
+  return { x, y, reach: panel.audio.micReach, pinned: !!MIC.pin };
 }
 
 // Audio > inactive layer gain: while View > layers is on and some layer is
@@ -854,7 +921,7 @@ function layerGains() {
 // only when the box (to a hundredth of a cell) or a dial actually moved.
 // And what may sound: audioCells() is the same object until the selection
 // or the mutes change, so this reconfigures only then.
-function syncSpace() { if (audio) { audio.rec.setSelection(audioCells()); audio.rec.setSpace(currentSpace()); } }
+function syncSpace() { driveMic(); if (audio) { audio.rec.setSelection(audioCells()); audio.rec.setSpace(currentSpace()); } }
 
 // --- layer muting ---------------------------------------------------------------
 //
@@ -903,8 +970,8 @@ function audioCells() {
 function spaceMarks() {
   const sp = currentSpace();
   if (!sp?.rect) return null;   // a layer gain alone has no box to draw
-  if (panel.audio.camAudio && !panel.audioVisible) return null;
-  return { rect: sp.rect, fringe: fringeOf(sp), camera: !!panel.audio.camAudio };
+  if (sp.mic ? false : panel.audio.camAudio && !panel.audioVisible) return null;
+  return { rect: sp.rect, fringe: fringeOf(sp), camera: !!panel.audio.camAudio && !sp.mic };
 }
 
 // Arm (or disarm) the region box: the next one-finger drag on the board
@@ -1681,6 +1748,74 @@ function dieHook() {
 }
 const dieDials = () => cleanDie(view);
 
+// View > light (lightboard.js): imported the first time it is switched on.
+// One instance for the screen, one for video frames. Without WebGPU it says
+// so once and the board draws as usual. A WebGPU canvas that takes its
+// device down at once (headless Chromium) is given up for reading back.
+const LT = { mod: null, state: "off", readback: false, boards: new Map(), ids: new WeakMap(), nextId: 1, lost: 0 };
+async function loadLight() {
+  LT.state = "loading";
+  try {
+    LT.mod ||= await import("./lightboard.js");
+    const device = await LT.mod.lightDevice(), t0 = performance.now();
+    for (const b of LT.boards.values()) b.destroy();
+    LT.boards.clear();
+    LT.device = device; LT.state = "on";
+    device.lost.then((i) => {
+      if (i.reason === "destroyed" && performance.now() - t0 < 5000) LT.readback = true;
+      LT.state = ++LT.lost > 4 ? "failed" : "off";
+      if (LT.state === "failed") toast("Light off: the GPU keeps dropping out.");
+      redraw();
+    });
+  } catch (e) {
+    LT.state = "failed"; console.warn("light", e);
+    toast(e.message === "needs WebGPU" ? "Light needs WebGPU, which this browser does not have." : "Light unavailable.");
+  }
+  redraw();
+}
+const lightReady = () => {
+  if (!view.lightOn || view.dieShot) return false;
+  if (LT.state === "off") loadLight();
+  return LT.state === "on";
+};
+// A name for an object, to put in a key.
+const idOf = (o) => { if (!o) return 0; let i = LT.ids.get(o); if (!i) LT.ids.set(o, i = LT.nextId++); return i; };
+// The board as the light sees it: what stands on it and what is lit.
+function lightScene(s, lv, on = view) {
+  const b = s?.board || board, L = lv?.lists || b, none = [];
+  const lists = { structs: on.gates === false ? none : on.sources === false ? L.structs.filter(q => b.T.types[q.type].name !== "source") : L.structs,
+                  belts: on.belts === false ? none : L.belts, unders: on.belts === false ? none : L.unders };
+  return { board: b, sim: s, lists, rows: Math.max(1, b.rows),
+           geomKey: [idOf(b), b.revision, b.styleRev, b.layersRev, idOf(s), s?.rebuilds, idOf(L.structs), idOf(L.belts), on.gates, on.sources, on.belts].join() };
+}
+// `at`: the time on screen, in ticks; `vcam` the camera; -> a function that
+// lights the picture in a canvas, or undefined.
+function lightHook(key, s, vcam, at, rate, lv, still = false) {
+  if (!lightReady()) return undefined;
+  if (!LT.boards.has(key)) LT.boards.set(key, new LT.mod.LightBoard(LT.device, { readback: LT.readback, onPicture: redraw }));
+  const scene = lightScene(s, lv), W = scene.board.width, hidden = lv?.hidden;
+  const px = s?.screen && view.pixelAlpha > 0 ? s.screen : null;
+  const f = { ...scene, cam: vcam, look: cleanLight(view), status: s ? glStatus(s, at, rate, true) : null, layers: lv?.glTable || null,
+    tilesKey: px ? `${px.rev}|${view.pixelMax}|${view.pixelAlpha}` : "",
+    tiles: px ? pixelTiles(scene.board, px, view.pixelMax, view.pixelAlpha) : [],
+    items: s && view.items !== false ? (fr) => {
+      const { pts } = itemPoints(s, Math.min(1, Math.max(0, at - s.tick)), { reach: 0.72, still,
+        visible: (x0, y0, x1, y1) => x1 > fr.x0 && y1 > fr.y0 && x0 < fr.x0 + fr.cells && y0 < fr.y0 + fr.cells });
+      if (!hidden) return pts;
+      const out = [];
+      for (let i = 0; i < pts.length; i += 3) if (!hidden[Math.floor(pts[i + 1]) * W + Math.floor(pts[i])]) out.push(pts[i], pts[i + 1], pts[i + 2]);
+      return out;
+    } : null };
+  return (c) => {
+    try { LT.boards.get(key)?.apply(c, f); }
+    catch (e) { LT.state = "failed"; console.warn("light", e); toast("Light unavailable."); }
+  };
+}
+// What the board wears while it is lit: a pale floor for light to show on,
+// and its own colours rather than the status colours the lamps stand for.
+const lightLook = (on) => (on ? { bg: view.lightFloor } : {});
+const litPlain = () => lightReady() && !view.lightStatus;
+
 // Export PNG: the view on screen at View > die shot > export scale times
 // the screen's resolution, rendered in tiles.
 async function exportDie() {
@@ -1743,10 +1878,11 @@ const blurGrid = (k) => (k > 1 ? gridSpacing(clock.rate, MB.frameSec, k) : 0);
 // of a render at the sample's camera, the sim as it stands, at `at`.
 function screenSample(acc, at, sc, lv) {
   const b = bloomHook("screen");
-  const gT = view.gateStatus ? gateStatus(sim, at, clock.rate) : null;
-  const bT = view.beltStatus ? beltStatus(sim, at, clock.rate) : null;
+  const plain = litPlain();
+  const gT = view.gateStatus && !plain ? gateStatus(sim, at, clock.rate) : null;
+  const bT = view.beltStatus && !plain ? beltStatus(sim, at, clock.rate) : null;
   render(ctx, board, sc, dpr, {
-    ...view, part: "board", sim, alpha: Math.min(1, Math.max(0, at - sim.tick)), asciiChars: asciiChars(),
+    ...view, ...lightLook(lightReady()), part: "board", sim, alpha: Math.min(1, Math.max(0, at - sim.tick)), asciiChars: asciiChars(),
     hide: run ? runCopies().copies.filter(c => c.over).map(c => c.start) : null,
     pixels: sim?.screen ? { screen, alpha: view.pixelAlpha, max: view.pixelMax, textBg: view.pixelTextBg } : null,
     ...layerOpts(lv, gT, bT, false, { s: sim, at, rate: clock.rate }),
@@ -1757,13 +1893,14 @@ function screenSample(acc, at, sc, lv) {
 
 // The mean of a sum into ctx's canvas, then the glow taken from the sum
 // without the item numbers (layer 0), if bloom is on.
-function blurComposite(c, acc, bloomFn) {
+function blurComposite(c, acc, bloomFn, light) {
   c.save();
   c.setTransform(1, 0, 0, 1, 0, 0);
   c.globalCompositeOperation = "copy";
   c.globalAlpha = 1;
   c.drawImage(acc.resolve(1), 0, 0, c.canvas.width, c.canvas.height);
   c.restore();
+  if (light) { light(c); if (bloomFn) bloomFn(c); return; }   // the glow of the lit picture
   if (bloomFn && acc.layers[0].n) bloomFn(c, acc.resolve(0));
 }
 
@@ -2040,7 +2177,7 @@ function paint(now) {
     P.span("sync", () => sim.sync());
     // Truthiness is recorded only while something reads it: View's colours
     // or Audio's split (Sim.truthOn).
-    sim.truthOn = !!view.truthiness || !!(audio && panel.audio.truthAudio);
+    sim.truthOn = !!view.truthiness || !!view.lightOn || !!(audio && panel.audio.truthAudio);
     P.begin("step");
     const viaWorker = workerUsable() && !(!clock.paused && bakePlayable());
     if (!viaWorker && W.running) {
@@ -2150,18 +2287,20 @@ function paint(now) {
   // are worked out; null while dieshot.js loads (the board draws as usual).
   const die = dieHook();
   const gl = die ? null : screenGL();
-  const gTint = die ? null : !view.gateStatus ? null : gl ? lazyGateStatus() : P.span("gateStatus", () => gateStatus());
-  const bTint = view.beltStatus && !gl && !die ? P.span("beltStatus", () => beltStatus()) : null;
+  const plain = !die && litPlain();   // lit: the lamps say what the status colours would
+  const lightFn = die ? undefined : lightHook("screen", sim, cam, sim ? sim.tick + clock.alpha : 0, clock.rate, lv, !clock.paused && clock.rate * MB.frameSec > 2);
+  const gTint = die || plain ? null : !view.gateStatus ? null : gl ? lazyGateStatus() : P.span("gateStatus", () => gateStatus());
+  const bTint = view.beltStatus && !gl && !die && !plain ? P.span("beltStatus", () => beltStatus()) : null;
   P.begin("render");
   // Motion blur drew this frame's samples already: their mean, bloomed, then
   // the sharp marks over it. Otherwise the ordinary whole render.
-  if (MB.drawn) P.span("blur composite", () => blurComposite(ctx, MB.accs.get("screen"), bloomHook("screen")));
+  if (MB.drawn) P.span("blur composite", () => blurComposite(ctx, MB.accs.get("screen"), bloomHook("screen"), lightFn));
   // What render() is handed, in its own span: building it calls helpers
   // that walk the board (the layer labels' activity, the audio box...),
   // which otherwise read as unexplained time inside `render`.
   const S = (name, fn) => P.span(name, fn);
-  const opts = S("args", () => ({ ...view, gl, selected: info,
-                                glStatus: gl && sim ? S("glStatus", () => glStatus(sim, sim.tick + clock.alpha, clock.rate)) : null,
+  const opts = S("args", () => ({ ...view, ...lightLook(lightFn), gl, light: lightFn, selected: info,
+                                glStatus: gl && sim && !plain ? S("glStatus", () => glStatus(sim, sim.tick + clock.alpha, clock.rate)) : null,
                                 glLayers: gl ? lv?.glTable || null : null, ghosts, sim, alpha: clock.alpha, hide,
                                 // More than two ticks a frame: items drawn as the state has them,
                                 // with no forecast (flow.js `still`) -- animating one tick of
@@ -2173,7 +2312,7 @@ function paint(now) {
                                 ghostNotes: S("ghostNotes", ghostNotes),
                                 pixels: sim?.screen ? { screen, alpha: view.pixelAlpha, max: view.pixelMax, textBg: view.pixelTextBg } : null,
                                 frameBoxes: S("videoBoxes", videoBoxes),
-                                soundSpace: S("spaceMarks", spaceMarks),
+                                soundSpace: S("spaceMarks", spaceMarks), micMark: micMark(),
                                 ...S("layerOpts", () => layerOpts(lv, gTint, bTint)),
                                 layerLabelHits: labelHits = [], layerLabelSel: labelSel,
                                 part: MB.drawn ? "overlay" : null,
@@ -2817,14 +2956,16 @@ function glPalette() {
     beltEmpty: hexRgb(c.beltEmpty), beltStalled: hexRgb(c.beltStalled),
     beltMove: hexRgb(c.beltMoving), beltMoveF: hexRgb(c.beltMovingF) });
 }
-function glStatus(s, at, rate) {
-  if (!view.gateStatus && !view.beltStatus) return null;
+// `all`: both kinds whatever View says (the light, lightboard.js).
+function glStatus(s, at, rate, all = false) {
+  const gateOn = all || !!view.gateStatus, beltOn = all || !!view.beltStatus;
+  if (!gateOn && !beltOn) return null;
   s.sync();
   const keys = !!view.keysStatus, whole = view.beltActive !== false, truth = !!view.truthiness;
   return {
     sim: s, at, base: s.tick, fade: glowTicks(rate), slug: view.statusSluggish || 0,
-    gateOn: !!view.gateStatus, beltOn: !!view.beltStatus, truthOn: truth,
-    key: `${s.version}|${s.tick}|${keys}|${whole}|${!!view.gateStatus}|${!!view.beltStatus}`,
+    gateOn, beltOn, truthOn: truth,
+    key: `${s.version}|${s.tick}|${keys}|${whole}|${gateOn}|${beltOn}`,
     palette: glPalette(),
     gateStates: () => gateStates(s, keys),
     segData: () => glSegData(s, whole),
@@ -3619,6 +3760,7 @@ function onTap(sx, sy) {
   // Set audio region armed: a tap instead of a drag cancels it, and the
   // audio goes back to everything.
   if (regionArmed) { clearSoundSel(); return; }
+  if (MIC.arming) { pinMic(cam.screenToWorld(sx, sy)); return; }
   const [wx, wy] = cam.screenToWorld(sx, sy);
   const x = Math.floor(wx), y = Math.floor(wy);
   const mode = shell.state.mode;
@@ -4586,6 +4728,7 @@ async function show(name, bytes) {
   try {
     endDryRun();      // before the new board's framing, which then stands
     clearSoundSel();  // a new board: everything sounds again
+    MIC.pin = MIC.at = null; MIC.arming = false; panel.setMicPin(null);
     if (scriptRec) scriptRecordStop("a new board");
     endFollow(false);
     scriptSnap = null;
@@ -5235,6 +5378,7 @@ async function init() {
     onBake: () => openBakeDialog(),
     onScale: () => openScaleDialog(),
     onAudioRegion: () => armSoundRegion(),
+    onMicPin: () => armMicPin(),
     onAudioSelection: () => { setSoundSelection(); redraw(); },
     onVideoRecord: () => recordVideoNow(),
     onVideoEndCamera: (set) => { endDryRun(); endCam = set ? camState() : null; panel.setVideoEndCamera(!!endCam); redraw(); },
@@ -5314,6 +5458,7 @@ async function init() {
   setSoundBtn(soundWanted);
   if (soundWanted) { panel.setAudioMeter("starts on your first tap"); armSound(); }
   soundBtn.addEventListener("click", () => { setAudio(!soundWanted); storeSound(soundWanted); soundBtn.blur(); });
+  trackMic(canvas);
   attachGestures(canvas, cam, redraw, { onTap, onLongPress, drag: dragHooks, press: pressHooks, momentum: () => view.momentum !== false });
 
   fileInput.addEventListener("change", async () => {
