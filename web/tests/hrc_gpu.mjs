@@ -7,6 +7,7 @@
 // light at scattered pixels with rays marched through the same pixels, 2048
 // a point; then checks that light from p to q is light from q to p, that an
 // aimed lamp shines where it is aimed and gives off as much as an even one,
+// that a wall with a grain stops what crosses it and not what runs down it,
 // and that an open sky is 2 pi everywhere.
 import { createServer } from "node:http";
 import { readFile } from "node:fs/promises";
@@ -33,8 +34,8 @@ const out = await page.evaluate(async () => {
   const solve = async (scene, opts) => {
     const e = new Float16Array(4 * N * N), d = new Float16Array(4 * N * N);
     for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
-      const [s, k, ax = 0, ay = 0] = scene(x, y), i = 4 * (y * N + x);
-      e[i] = e[i + 1] = e[i + 2] = s * k; e[i + 3] = k; d[i] = ax * s * k; d[i + 1] = ay * s * k;
+      const [s, k, ax = 0, ay = 0, gx = 0, gy = 0] = scene(x, y), i = 4 * (y * N + x);
+      e[i] = e[i + 1] = e[i + 2] = s * k; e[i + 3] = k; d[i] = ax * s * k; d[i + 1] = ay * s * k; d[i + 2] = gx; d[i + 3] = gy;
     }
     for (const [t, a] of [[hrc.sceneE, e], [hrc.sceneD, d]]) device.queue.writeTexture({ texture: t }, a, { bytesPerRow: 8 * N }, [N, N]);
     const enc = device.createCommandEncoder(); hrc.encode(enc, opts);
@@ -80,6 +81,13 @@ const out = await page.evaluate(async () => {
   }
   const sky = await solve(() => [0, 0], { sky: [1, 1, 1] });
   res.sky = [sky(5, 5), sky(64, 64), sky(100, 20)].map(v => v / (2 * Math.PI));
+  // A wall with a grain: a band stopping only what goes along x (so: what crosses it), between a lamp and x = 90, and a lamp in the band itself.
+  const band = (lx, gx, gy) => (x, y) => { const l = (x - lx) ** 2 + (y - 64) ** 2 < 9; return [l ? 1 : 0, l ? 0.5 : 0, 0, 0, Math.abs(x - 64) < 4 ? gx : 0, Math.abs(x - 64) < 4 ? gy : 0]; };
+  const clear = await solve(band(40, 0, 0)), across = await solve(band(40, 0.2, 0)), down = await solve(band(64, 0.2, 0)), free = await solve(band(64, 0, 0));
+  res.grain = { across: across(90, 64) / clear(90, 64), want: Math.exp(-7 * 0.2), down: down(64, 100) / free(64, 100), aside: down(100, 64) / free(100, 64) };
+  const g1 = await solve((x, y) => [x === 30 && y === 40 ? 100 : 0, x === 30 && y === 40 || x === 95 && y === 70 ? 0.05 : 0, 0, 0, ...band(-99, 0.2, 0.05)(x, y).slice(4)]);
+  const g2 = await solve((x, y) => [x === 95 && y === 70 ? 100 : 0, x === 30 && y === 40 || x === 95 && y === 70 ? 0.05 : 0, 0, 0, ...band(-99, 0.2, 0.05)(x, y).slice(4)]);
+  res.grainBothWays = g1(95, 70) / g2(30, 40);
   res.errors = errors.slice(0, 3); res.MB = hrc.bytes / 2 ** 20;
   return res;
 });
@@ -91,5 +99,7 @@ if (!(out.traced.rmsOverMean < 0.08)) bad.push("off the traced light");
 if (!(Math.abs(out.reciprocity[0] / out.reciprocity[1] - 1) < 0.01)) bad.push("not reciprocal");
 for (const a of out.aimed) if (!(Math.abs(a.total - 1) < 0.12 && a.ahead > 3 * a.at45 && a.behind < 0.05)) bad.push(`aim ${a.deg}`);
 if (!out.sky.every(v => Math.abs(v - 1) < 0.05)) bad.push("sky");
+if (!(Math.abs(out.grain.across / out.grain.want - 1) < 0.12 && out.grain.down > 0.85 && out.grain.aside < 0.75)) bad.push("grain");
+if (!(Math.abs(out.grainBothWays - 1) < 0.01)) bad.push("grain, both ways");
 console.log(bad.length ? `FAIL: ${bad.join("; ")}` : "ok");
 process.exit(bad.length ? 1 : 0);

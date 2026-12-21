@@ -24,7 +24,7 @@
 //   Lines are within 45 degrees of x; a second round, transposed, does the
 //   rest. The cost is ~2 N^2 rays a level, log2(N) levels, up and down.
 //
-// Two things the plain method has not:
+// Three things the plain method has not:
 //
 //   HEADLIGHTS. A pixel may shine unevenly: `sceneD` holds a direction for
 //   its light, as long as the share that is aimed. The aim is applied as the
@@ -33,6 +33,10 @@
 //
 //   A SKY. Light from beyond the edge, the same from everywhere: ambient
 //   light that does not reach into the thick of things.
+//
+//   WALLS WITH A GRAIN. `sceneD`'s z and w stop light by the way it is going:
+//   z what goes along x, w what goes along y (by the square of each part of
+//   its direction). A belt stops what crosses it and not what runs down it.
 //
 // Rows wrap round through one extra row, which is opaque and shines as sky.
 
@@ -100,7 +104,7 @@ struct Params { len: i32, count: u32, turned: i32, top: i32, cone: i32, focus: f
 struct Ray { F: vec3f, B: vec3f, T: f32 };
 @group(0) @binding(0) var<uniform> P: Params;
 @group(0) @binding(1) var<storage, read> leaves: array<vec2u>;   // [step][column][row]: half a pixel's light, and what it lets through
-@group(0) @binding(2) var<storage, read> aims: array<u32>;       // [column][row]: where it is aimed, (along, across)
+@group(0) @binding(2) var<storage, read> aims: array<vec2u>;     // [column][row]: where it is aimed, and how fast it stops what goes (along, across)
 fn unpack(w: vec2u) -> vec4f { return vec4f(unpack2x16float(w.x), unpack2x16float(w.y)); }
 fn pack(v: vec4f) -> vec2u { return vec2u(pack2x16float(v.xy), pack2x16float(v.zw)); }
 fn wrap(r: i32) -> i32 { return select(select(r, r - R, r >= R), r + R, r < 0); }
@@ -109,17 +113,24 @@ fn half(k: i32, x: i32, r: i32) -> vec4f {
   if (r == N) { return vec4f(P.sky.rgb, 0.0); }
   return unpack(leaves[(k * N + x) * N + r]);
 }
+// The same to light going along d: a wall with a grain takes its share.
+fn halfTo(k: i32, x: i32, r: i32, d: vec2f) -> vec4f {
+  let h = half(k, x, r); if (r == N) { return h; }
+  let g = aims[x * N + r].y; if (g == 0u) { return h; }
+  let t = dot(unpack2x16float(g), d * d) * 0.5 * CHORD[k]; let T = exp(-t);
+  return vec4f(h.rgb * select((1.0 - T) / t, 1.0 - 0.5 * t, t < 0.001), h.a * T);
+}
 // How much of its light the pixel sends along d (1: evenly).
 fn aimed(x: i32, r: i32, d: vec2f) -> f32 {
   if (r == N) { return 1.0; }
-  let v = unpack2x16float(aims[x * N + r]); let b = min(length(v), 1.0);
+  let v = unpack2x16float(aims[x * N + r].x); let b = min(length(v), 1.0);
   if (b < 0.01) { return 1.0; }
   return 1.0 - b + b * P.norm * pow(max(dot(v, d) / length(v), 0.0), P.focus);
 }
 // The ray across one column: the half pixel it leaves, the half it enters.
 fn leafRay(x: i32, a: i32, r: i32, slope: f32) -> Ray {
   let k = abs(a); let q = wrap(r + a); let d = normalize(vec2f(1.0, slope));
-  let p = half(k, x, r); let o = half(k, x, q);
+  let p = halfTo(k, x, r, d); let o = halfTo(k, x, q, d);
   return Ray(o.rgb * aimed(x, q, d) + o.a * p.rgb * aimed(x, r, d),
              p.rgb * aimed(x, r, -d) + p.a * o.rgb * aimed(x, q, -d), p.a * o.a);
 }
@@ -130,7 +141,7 @@ ${common(N).replace(/@group\(0\) @binding\([12]\).*\n/g, "").replace(/fn half[\s
 @group(0) @binding(3) var sceneE: texture_2d<f32>;
 @group(0) @binding(4) var sceneD: texture_2d<f32>;
 @group(0) @binding(5) var<storage, read_write> leavesOut: array<vec2u>;
-@group(0) @binding(6) var<storage, read_write> aimsOut: array<u32>;
+@group(0) @binding(6) var<storage, read_write> aimsOut: array<vec2u>;
 @compute @workgroup_size(${WG}) fn main(@builtin(global_invocation_id) id: vec3u) {
   let i = i32(id.x); if (i >= N * N) { return; }
   let x = i / N; let r = i % N; let at = select(vec2i(x, r), vec2i(r, x), P.turned == 1);
@@ -139,8 +150,8 @@ ${common(N).replace(/@group\(0\) @binding\([12]\).*\n/g, "").replace(/fn half[\s
     let l = 0.5 * CHORD[k]; let t = max(s.a, 0.0) * l; let T = exp(-t);
     leavesOut[k * N * N + i] = pack(vec4f(s.rgb * l * select((1.0 - T) / t, 1.0 - 0.5 * t, t < 0.001), T));
   }
-  let lum = max(s.r, max(s.g, s.b)); var v = textureLoad(sceneD, at, 0).xy / max(lum, 1e-6);
-  aimsOut[i] = pack2x16float(select(v, v.yx, P.turned == 1) * select(0.0, 1.0, lum > 1e-6));
+  let lum = max(s.r, max(s.g, s.b)); let D = textureLoad(sceneD, at, 0); let v = D.xy / max(lum, 1e-6);
+  aimsOut[i] = vec2u(pack2x16float(select(v, v.yx, P.turned == 1) * select(0.0, 1.0, lum > 1e-6)), pack2x16float(max(select(D.zw, D.wz, P.turned == 1), vec2f(0.0))));
 }`;
 
 // An even block keeps F and T, an odd one B and T: what its sibling will ask
@@ -231,7 +242,7 @@ ${common(N)}${adjoint(false)}
     let k = abs(a); let c = cones[a + 1]; let d = normalize(vec2f(1.0, f32(a)));
     let q = wrap(r + a); let s = wrap(r - a);
     let m = adj(slot(1, x, a, r)); let n = adj(slot(1, x, a, s));
-    let o = half(k, x, q); let p = half(k, x, s);
+    let o = halfTo(k, x, q, d); let p = halfTo(k, x, s, d);
     // Coming back along the ray, and going forward: as the ray's near half, then as its far half.
     let back = c * o.rgb * aimed(x, q, -d) + o.a * m.g + n.g;
     let fore = m.h + c * p.rgb * aimed(x, s, d) + p.a * n.h;
@@ -248,7 +259,7 @@ ${common(N)}${adjoint(false)}
 export class HRC {
   // `sceneE` (rgb: light given off per pixel crossed, a: how fast it is
   // stopped, per pixel) and `sceneD` (xy: the aim, times the brightest of
-  // sceneE's rgb) are the input; texel (x, y) is the plane's (x, y), y up.
+  // sceneE's rgb; zw: how fast light going along x, and along y, is stopped) are the input; texel (x, y) is the plane's (x, y), y up.
   // `light` (rgb, summed over angle) and `flow` (xy) are the output.
   constructor(device, N) {
     if (N < 8 || N & (N - 1)) throw new Error("HRC: N is a power of two");
@@ -265,7 +276,7 @@ export class HRC {
     this.light = tex(GPUTextureUsage.STORAGE_BINDING); this.flow = tex(GPUTextureUsage.STORAGE_BINDING);
     const { offset, table } = coneTable(N);
     const cones = buf(table.byteLength); device.queue.writeBuffer(cones, 0, table);
-    const leaves = buf(2 * N * N * 8), aims = buf(N * N * 4), sums = buf(N * N * 32), none = buf(16), none2 = buf(16);
+    const leaves = buf(2 * N * N * 8), aims = buf(N * N * 8), sums = buf(N * N * 32), none = buf(16), none2 = buf(16);
     const kept = {};
     for (let L = 2; L < N; L *= 2) kept[L] = buf(rayCount(N, L) * 8);
     const other = [0, 1].map(k => buf(rayCount(N, 2 << k) * 8)), adjs = [0, 1].map(k => buf(rayCount(N, 1 << k) * 12));

@@ -89,7 +89,7 @@ export class Mic {
     st.moving([], [], [{ x: p[0], y: p[1], r: LAMP_R, rgb: [LAMP_S, LAMP_S, LAMP_S], stop: 8 }]);
     const enc = device.createCommandEncoder();
     // The machine the microphone is held over is no wall to it.
-    st.encode(enc, frame, { solid: walls * 0.7, haze: 0, hole: p, bare: true }, null);
+    st.encode(enc, frame, { gateStop: walls * 0.7, haze: 0, hole: p, bare: true }, null);
     enc.copyTextureToBuffer({ texture: st.hrc.light }, { buffer: this.out, bytesPerRow: this.row }, [MIC_N, MIC_N]);
     device.queue.submit([enc.finish()]);
     await this.out.mapAsync(GPUMapMode.READ);

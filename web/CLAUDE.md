@@ -3378,7 +3378,8 @@ the light reaching it from all round, exactly and with no noise, in time
 that does not depend on what is on the board. Its header has the method:
 reciprocal radiance cascades, after OrionReed/radiance. That repo has **no
 licence**, so ours is written from the maths; copy nothing from it. Ours has
-two things more: lamps that are **aimed**, and a **sky**.
+three things more: lamps that are **aimed**, a **sky**, and walls with a
+**grain**, which stop light by the way it is going.
 
 - **What is drawn into it** (`Stage`): per map pixel, light given off, how
   fast light is stopped, and an aim. A machine glows by the afterglow's rule
@@ -3389,6 +3390,16 @@ two things more: lamps that are **aimed**, and a **sky**.
   machine's into a lamp at each output port, an item's and a belt's along its
   travel (round a corner, turning with it). It costs nothing: it is only what
   the first rays are given. There are 16 directions, blended.
+- **Shadows are shares**: machine, belt and item shadows say how much of the
+  light one of them stops, 0 to 1, whatever its size (`stopOf()`), and shadow
+  intensity multiplies all three. What a lamp gives off is made up for how
+  much of its own light it stops (`giveOf()`), so these dials change shadows
+  and not the lamps.
+- **A belt stops only what crosses it** (the grain: `sceneD.zw`). Stopping
+  light every way, a belt dark enough to cast a shadow put out the headlights
+  running along it.
+- How a thing looks is kept apart from what it stops (`face`, `low`), so
+  relief and machine tops do not change with the shadow dials.
 - **What it falls on** is the picture render.js already drew, copied from the
   canvas (`LightBoard.apply()`, after the board pass, before ghosts, pixels,
   bloom and marks). So glyphs, layers and either renderer are lit as they
@@ -3408,7 +3419,7 @@ two things more: lamps that are **aimed**, and a **sky**.
   shines by how full it is (`runs[].z`), at about the same brightness.
 - **Motion blur** lights the frame's mean once, not each sample. Videos have
   a LightBoard of their own. A layer that is not active shines at 8%.
-- Memory is 19 / 81 / 340 MB at 256 / 512 / 1024.
+- Memory is about 20 / 85 / 356 MB at 256 / 512 / 1024.
 
 **Read-back**: where a WebGPU canvas takes its device down (headless
 Chromium), the picture is read back and shown a frame or more late instead
