@@ -3413,13 +3413,26 @@ three things more: lamps that are **aimed**, a **sky**, and walls with a
 - **The map** (`lightFrame()`) has whole pixels to a cell and its corner on a
   cell, so panning never makes the light crawl, and reaches a third past the
   screen, so lamps just off it still light it.
+- **Resolution** (`lightPlan()`): "auto" spreads a map of 512 pixels over the
+  screen, rounded down to whole pixels a cell, so its detail falls in steps
+  as the view widens. "auto (high)" and "auto (max)" use 1024 and 2048 and
+  round to quarter pixels (the corner then on every fourth cell, so a pan
+  still moves it by whole pixels). A number of pixels a cell is kept to at
+  any zoom, by the size of the map, up to 2048; past that it is the finest
+  that fits. "in videos" may differ from the screen: `lightRes(key)`.
+- 2048 is the limit: one pass more would be over WebGPU's count of
+  workgroups. A map there is no memory for is halved, for good
+  (`LightBoard.size()`), and a video makes its map before its first frame
+  (`videoLightReady()`) so none is lit by a map that failed.
 - **It solves again only when something moved** (`solveKey`). A paused board
   is laid over again, not solved.
-- **Zoomed far out** (a map past 256 cells) items are not placed: a run
+- **Zoomed far out** (a map past 256 cells; 2048, but for the coarse autos) items are not placed: a run
   shines by how full it is (`runs[].z`), at about the same brightness.
 - **Motion blur** lights the frame's mean once, not each sample. Videos have
   a LightBoard of their own. A layer that is not active shines at 8%.
-- Memory is about 20 / 85 / 356 MB at 256 / 512 / 1024.
+- Memory is about 20 / 85 / 356 / 1424 MB at 256 / 512 / 1024 / 2048.
+  Settings from before `lightRes` had the map's width, `lightSize`
+  (`fromOldLight()`).
 
 **Read-back**: where a WebGPU canvas takes its device down (headless
 Chromium), the picture is read back and shown a frame or more late instead

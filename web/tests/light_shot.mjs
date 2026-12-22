@@ -46,7 +46,8 @@ for (const v of views) {
     g.cam.zoom = v.zoom; g.cam.cx = v.at?.[0] ?? mx; g.cam.cy = v.at?.[1] ?? my; g.redraw();
   }, { v });
   await page.waitForTimeout(300);
-  await page.waitForFunction(() => { const b = window.gates.light.boards.get("screen"); return b && b.shownKey && !b.reading && b.stale === false; }, null, { timeout: 60000, polling: 200 });
+  await page.waitForFunction(() => { const b = window.gates.light.boards.get("screen"); return b && b.shownKey && !b.reading && b.stale === false; }, null, { timeout: 240000,   // a software GPU takes 45 s over a map of 1024
+     polling: 200 });
   await page.evaluate(() => window.gates.redraw()); await page.waitForTimeout(250);
   // The board alone, or with "page": true the whole page.
   if (v.page) await page.screenshot({ path: join(out, `${v.name}.png`) });

@@ -36,7 +36,7 @@ import { openAssembler, isAssemblerOpen } from "./assembler.js";
 import { openCompiler, isCompilerOpen } from "./compiler/editor.js";
 import { toast } from "./toast.js";
 import { cleanDie } from "./dieparams.js";
-import { cleanLight } from "./lightparams.js";
+import { cleanLight, lightMB } from "./lightparams.js";
 import { entrySize, typeByName } from "./stamp.js";
 import { Screen, pixelTiles } from "./pixel.js";
 import { itemPoints } from "./flow.js";
@@ -715,6 +715,8 @@ async function recordVideoNow() {
   try {
     const [{ recordVideo }, bakeMod] = await Promise.all([import("./video.js"), withSound ? import("./audio-bake.js") : null]);
     const sAt = replay ? scriptSpaceAt(replay, settings) : null;
+    const seen = [startCam, endCam].filter(Boolean).map(c => cropBox(c, settings.width / settings.height));
+    await videoLightReady(seen.map(b => ({ w: settings.width, h: settings.height, zoom: settings.width / (2 * b.hw) })));
     const res = await recordVideo({
       sim: copy, settings, startCam, endCam, draw: drawVideoFrame, blur: videoBlur(), script: scripted,
       audio: !withSound ? null : replay
@@ -744,6 +746,7 @@ async function recordVideoNow() {
     panel.setVideoProgress(`failed: ${e.message}`);
   } finally {
     recording = null;
+    videoLightDone();
     recLayers = null;
     videoRate = null;
     if (savedLayers && board) applyLayerState(savedLayers);
@@ -1790,12 +1793,21 @@ function lightScene(s, lv, on = view) {
 }
 // `at`: the time on screen, in ticks; `vcam` the camera; -> a function that
 // lights the picture in a canvas, or undefined.
+function lightBoard(key) {
+  if (!LT.boards.has(key)) LT.boards.set(key, new LT.mod.LightBoard(LT.device, { readback: LT.readback, onPicture: redraw }));
+  return LT.boards.get(key);
+}
+const lightRes = (key) => { const l = cleanLight(view); return key === "video" && l.lightVideoRes !== "same" ? l.lightVideoRes : l.lightRes; };
+// A video's map is made before its first frame, and dropped after its last:
+// the finest is over a gigabyte.
+async function videoLightReady(cams) { if (lightReady()) await lightBoard("video").prepare(cams, lightRes("video")); }
+function videoLightDone() { LT.boards.get("video")?.destroy(); LT.boards.delete("video"); }
 function lightHook(key, s, vcam, at, rate, lv, still = false) {
   if (!lightReady()) return undefined;
-  if (!LT.boards.has(key)) LT.boards.set(key, new LT.mod.LightBoard(LT.device, { readback: LT.readback, onPicture: redraw }));
+  lightBoard(key);
   const scene = lightScene(s, lv), W = scene.board.width, hidden = lv?.hidden;
   const px = s?.screen && view.pixelAlpha > 0 ? s.screen : null;
-  const f = { ...scene, cam: vcam, look: cleanLight(view), status: s ? glStatus(s, at, rate, true) : null, layers: lv?.glTable || null,
+  const f = { ...scene, cam: vcam, look: cleanLight(view), res: lightRes(key), status: s ? glStatus(s, at, rate, true) : null, layers: lv?.glTable || null,
     tilesKey: px ? `${px.rev}|${view.pixelMax}|${view.pixelAlpha}` : "",
     tiles: px ? pixelTiles(scene.board, px, view.pixelMax, view.pixelAlpha) : [],
     items: s && view.items !== false ? (fr) => {
@@ -1807,7 +1819,10 @@ function lightHook(key, s, vcam, at, rate, lv, still = false) {
       return out;
     } : null };
   return (c) => {
-    try { LT.boards.get(key)?.apply(c, f); }
+    try {
+      const b = LT.boards.get(key); b?.apply(c, f);
+      if (key === "screen" && b?.shows) panel.setLightInfo(`${b.shows.N} px map, ${b.shows.ppc} px a cell, ${lightMB(b.shows.N)} MB`);
+    }
     catch (e) { LT.state = "failed"; console.warn("light", e); toast("Light unavailable."); }
   };
 }

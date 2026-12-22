@@ -8,7 +8,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { coneTable, lobeNorm, rayCount, CHORD } from "../hrc.js";
-import { LIGHT_DEFAULTS, LIGHT_SPEC, cleanLight, lightFrame, LIGHT_PPC_MAX } from "../lightparams.js";
+import { LIGHT_DEFAULTS, LIGHT_SPEC, cleanLight, fromOldLight, lightFrame, lightPlan, lightMost, LIGHT_PPC_MAX, LIGHT_PPC_FINE } from "../lightparams.js";
 import { earshot, micFrame, fromHalf, MIC_N, MIC_PPC, MIC_SILENT } from "../mic.js";
 import { spaceWeights, spaceKey, LP_TOP } from "../space.js";
 import { AUDIO_DEFAULTS, AUDIO_SPEC, cleanDials } from "../audio-params.js";
@@ -42,9 +42,9 @@ test("the dials: every one has a default, and bad values are put right", () => {
   const keys = LIGHT_SPEC.filter(s => s[0] !== "---").map(s => s[0]);
   assert.deepEqual([...keys].sort(), Object.keys(LIGHT_DEFAULTS).sort());
   assert.deepEqual(cleanLight({}), LIGHT_DEFAULTS); assert.deepEqual(cleanLight(null), LIGHT_DEFAULTS);
-  const c = cleanLight({ lightAim: 7, lightFocus: NaN, lightFloor: "red", lightSize: 300, lightOn: 1, lightSky: 0.5 });
+  const c = cleanLight({ lightAim: 7, lightFocus: NaN, lightFloor: "red", lightRes: "3", lightOn: 1, lightSky: 0.5 });
   assert.equal(c.lightAim, 1); assert.equal(c.lightFocus, LIGHT_DEFAULTS.lightFocus); assert.equal(c.lightFloor, LIGHT_DEFAULTS.lightFloor);
-  assert.equal(c.lightSize, 512); assert.equal(c.lightOn, false); assert.equal(c.lightSky, 0.5);
+  assert.equal(c.lightRes, "auto"); assert.equal(c.lightOn, false); assert.equal(c.lightSky, 0.5);
 });
 
 test("the light map covers the screen, on whole pixels, and holds still under a small pan", () => {
@@ -56,6 +56,35 @@ test("the light map covers the screen, on whole pixels, and holds still under a 
   }
   const at = (cx) => lightFrame({ cx, cy: 0, zoom: 20, w: 800, h: 600 }, 512).x0;
   assert.equal(at(10.6), at(10.9)); assert.equal(at(11.6), at(10.6) + 1);
+});
+
+test("resolution: auto as it was, finer ones lose less, and a number is kept to", () => {
+  const cam = (zoom, cx = 100.3) => ({ cx, cy: 57.8, zoom, w: 1920, h: 1080 });
+  for (const zoom of [2, 3, 5, 9, 14, 17, 30, 80]) {
+    const c = cam(zoom), plan = (r, o) => lightPlan(c, r, o), auto = plan("auto"), high = plan("high"), max = plan("max");
+    assert.deepEqual(auto.frame, lightFrame(c, 512)); assert.equal(auto.items, auto.frame.cells <= 256);
+    assert.ok(high.frame.ppc >= Math.min(LIGHT_PPC_FINE, 2 * auto.frame.ppc) && max.frame.ppc >= Math.min(LIGHT_PPC_FINE, 2 * high.frame.ppc), `zoom ${zoom}`);
+    for (const r of ["high", "max", "2", "8", "24"]) {
+      const { N, frame: f } = plan(r);
+      assert.ok(f.x0 <= c.cx - c.w / 2 / zoom && f.x0 + f.cells >= c.cx + c.w / 2 / zoom, `${r} covers, zoom ${zoom}`);
+      assert.ok(Number.isInteger(f.x0 * f.ppc) && Number.isInteger(f.y0 * f.ppc), "the corner is on a pixel");
+      assert.ok(N <= 2048 && f.ppc <= LIGHT_PPC_FINE);
+      // Panned, the map moves by whole pixels.
+      assert.ok(Number.isInteger((lightPlan(cam(zoom, 107.9), r).frame.x0 - f.x0) * f.ppc));
+    }
+  }
+  assert.equal(lightPlan(cam(17), "8").frame.ppc, 8); assert.equal(lightPlan(cam(17), "8").N, 2048);
+  assert.ok(lightPlan(cam(5), "8").frame.ppc < 8);                       // more than the largest map holds
+  assert.equal(lightPlan(cam(80), "8").N, 512); assert.equal(lightPlan(cam(80), "8", { have: 2048 }).N, 2048);
+  assert.equal(lightPlan(cam(80), "8", { have: 2048, most: 1024 }).N, 512);
+  assert.equal(lightPlan(cam(17), "max", { most: 1024 }).N, 1024);
+  assert.equal(lightMost({ maxStorageBufferBindingSize: 2 ** 27, maxBufferSize: 2 ** 28 }), 1024);
+  assert.equal(lightMost({ maxStorageBufferBindingSize: 2 ** 28, maxBufferSize: 2 ** 28 }), 2048);
+});
+
+test("settings from before keep their map", () => {
+  assert.equal(fromOldLight({ lightSize: 1024 }).lightRes, "high"); assert.equal(fromOldLight({ lightSize: 512 }).lightRes, "auto");
+  assert.equal(fromOldLight({ lightSize: 256, lightRes: "8" }).lightRes, "8"); assert.equal(fromOldLight(undefined), undefined);
 });
 
 test("16-bit floats", () => {

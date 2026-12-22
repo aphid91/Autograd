@@ -12,7 +12,7 @@
 // The microphone (mic.js) uses a Stage too: with no lamps but one, at the
 // listener.
 import { HRC } from "./hrc.js";
-import { lightFrame } from "./lightparams.js";
+import { lightPlan, lightMost } from "./lightparams.js";
 
 const STEP = [[1, 0], [0, 1], [-1, 0], [0, -1]];
 const BODY = 0, PORT = 1, BELT = 2, ITEM = 3, TILE = 4, POINT = 5;
@@ -337,19 +337,37 @@ export class LightBoard {
     this.pOpen = mk(OPEN, BASE_FORMAT, "light open"); this.pHalve = mk(HALVE, BASE_FORMAT, "light halve"); this.pLay = mk(LAY, this.format, "light lay");
     this.uni = d.createBuffer({ size: 80, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
     this.smp = d.createSampler({ magFilter: "linear", minFilter: "linear", mipmapFilter: "linear" });
-    this.solves = 0; this.frames = 0;
+    this.solves = 0; this.frames = 0; this.most = lightMost(d.limits);
   }
   size(N) {
     if (this.stage?.N === N) return;
     this.stage?.destroy(); this.open?.destroy();
-    this.stage = new Stage(this.device, N); this.solveKey = null;
     const levels = 6, d = this.device;
+    d.pushErrorScope("out-of-memory");
+    this.stage = new Stage(d, N); this.solveKey = null;
     this.open = d.createTexture({ size: [N, N], mipLevelCount: levels, format: BASE_FORMAT, usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT });
     this.openViews = [...Array(levels)].map((_, i) => this.open.createView({ baseMipLevel: i, mipLevelCount: 1 }));
     const { light } = this.stage.hrc, { face, low } = this.stage;
     this.openGroups = this.openViews.map((_, i) => d.createBindGroup({ layout: (i ? this.pHalve : this.pOpen).getBindGroupLayout(0),
       entries: i ? [{ binding: 0, resource: this.openViews[i - 1] }] : [{ binding: 0, resource: light.createView() }, { binding: 1, resource: face.createView() }, { binding: 2, resource: low.createView() }] }));
     this.layGroup = null;
+    // No room for it: from now on, no map this wide.
+    const st = this.stage;
+    this.sized = d.popErrorScope().then((e) => {
+      if (!e || N <= 256) return;
+      this.most = Math.min(this.most, N / 2); console.warn(`light: no memory for a map of ${N}`);
+      if (this.stage === st) { st.destroy(); this.open.destroy(); this.stage = this.open = null; this.onPicture?.(); }
+    }, () => {});
+  }
+  plan(cam, res) { return lightPlan(cam, res, { have: this.stage?.N, most: this.most }); }
+  // Make the map these cameras need before the first frame that uses it.
+  async prepare(cams, res) {
+    for (;;) {
+      const most = this.most;
+      this.size(Math.max(...cams.map(c => this.plan(c, res).N)));
+      await this.sized;
+      if (this.most === most) return;
+    }
   }
   target(w, h) {
     if (this.w === w && this.h === h) return;
@@ -362,19 +380,19 @@ export class LightBoard {
   }
   // Light the picture in ctx's canvas, in place. `f`: { board, lists,
   // geomKey, sim, status, layers, cam, look (cleanLight()), items(frame) ->
-  // (x, y, value) triples, tiles }. Solves again only if something moved.
+  // (x, y, value) triples, tiles, res (a lightRes) }. Solves again only if something moved.
   apply(ctx, f) {
     const { width: w, height: h } = ctx.canvas, look = f.look, d = this.device;
     if (d.gone) return false;
-    this.size(look.lightSize); this.target(w, h);
-    const st = this.stage, frame = lightFrame(f.cam, st.N), status = f.status;
-    const key = JSON.stringify([frame, f.geomKey, status && [status.key, status.at, status.fade, status.slug], f.layers?.key, f.tilesKey, look]);
+    const { N, frame, items: near } = this.plan(f.cam, f.res);
+    this.size(N); this.target(w, h); this.shows = { N, ppc: frame.ppc };
+    const st = this.stage, status = f.status;
+    const key = JSON.stringify([N, frame, f.geomKey, status && [status.key, status.at, status.fade, status.slug], f.layers?.key, f.tilesKey, look]);
     const enc = d.createCommandEncoder();
     if (key !== this.solveKey) {
       this.solveKey = key; this.solves++;
       st.geometry(f.geomKey, f.board, f.lists, f.sim);
       st.status(status, f.rows); st.layers(f.layers);
-      const near = frame.cells <= 256;
       st.moving(near && f.items ? f.items(frame) : [], look.lightTilesOn && look.lightTiles > 0 ? (f.tiles || []).map(t => ({ ...t, rgb: t.rgb.map(v => v * look.lightTiles) })) : [], [], f.sim, f.board);
       const lamp = (hex, k) => [...lin(hex), k];
       const k = look.lightShadow;

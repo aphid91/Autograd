@@ -11,7 +11,7 @@ import { AUDIO_DEFAULTS, AUDIO_SPEC } from "./audio-params.js";
 import { VIDEO_SPEC, CAMERA_SPEC, SCRIPT_SPEC, VIDEO_FPS, cleanVideo, frameCount } from "./video-params.js";
 import { persistEnabled } from "./persist.js";
 import { DIE_DEFAULTS, DIE_SPEC, cleanDie } from "./dieparams.js";
-import { LIGHT_DEFAULTS, LIGHT_SPEC, cleanLight } from "./lightparams.js";
+import { LIGHT_DEFAULTS, LIGHT_SPEC, cleanLight, fromOldLight } from "./lightparams.js";
 
 const PANE_KEY = "gates.web.pane.v1";
 const DIR_NAMES = ["+X east", "+Y north", "-X west", "-Y south"];
@@ -143,7 +143,7 @@ export class Panel {
     this.storageText = { text: "" };
     this.storageBinding = board.addBinding(this.storageText, "text", { label: "storage", readonly: true });
 
-    this.view = { grid: false, ports: true, labels: true, seedTint: true, notes: true, momentum: true, items: true, belts: true, gates: true, gateStatus: true, sources: true, beltStatus: true, beltActive: true, statusGlow: 15, statusGlowTime: false, statusGlowS: 0.5, statusSluggish: 0, fps: false, itemText: true, pixelAlpha: 0, pixelMax: 64, pixelTextBg: true, layers: false, layersMenu: true, keysStatus: false, simpleView: false, truthiness: false, ...LAYER_STATUS_DEFAULTS, ...LOOK_DEFAULTS, ...DIE_DEFAULTS, ...LIGHT_DEFAULTS, ...this.prefs.view };
+    this.view = { grid: false, ports: true, labels: true, seedTint: true, notes: true, momentum: true, items: true, belts: true, gates: true, gateStatus: true, sources: true, beltStatus: true, beltActive: true, statusGlow: 15, statusGlowTime: false, statusGlowS: 0.5, statusSluggish: 0, fps: false, itemText: true, pixelAlpha: 0, pixelMax: 64, pixelTextBg: true, layers: false, layersMenu: true, keysStatus: false, simpleView: false, truthiness: false, ...LAYER_STATUS_DEFAULTS, ...LOOK_DEFAULTS, ...DIE_DEFAULTS, ...LIGHT_DEFAULTS, ...fromOldLight(this.prefs.view) };
     if (!/^#[0-9a-f]{6}$/i.test(this.view.bg)) this.view.bg = LOOK_DEFAULTS.bg;
     Object.assign(this.view, cleanDie(this.view), cleanLight(this.view));
     const view = this.pane.addFolder({ title: "View", expanded: false });
@@ -220,6 +220,9 @@ export class Panel {
       if (key === "---") { lightF = light.addFolder({ title: label, expanded: false }); continue; }
       this.viewBindings.push(lightF.addBinding(this.view, key, { label, ...opts }).on("change", pushView));
     }
+    // The last folder is the resolution's: what it comes to, on screen.
+    this.lightText = { text: "" };
+    this.lightInfo = lightF.addBinding(this.lightText, "text", { label: "on screen", readonly: true, interval: 0 });
     light.addButton({ title: "Reset light" }).on("click", () => {
       if (!confirm("Reset every light setting to its default?")) return;
       this.applyView({ view: { ...LIGHT_DEFAULTS, lightOn: this.view.lightOn } });
@@ -567,12 +570,13 @@ export class Panel {
     return { view: { ...this.view }, colours: { ...this.colours }, dev: { ...this.dev } };
   }
 
+  setLightInfo(text) { if (this.lightText.text !== text) { this.lightText.text = text; this.lightInfo.refresh(); } }
   applyView(s) {
     const take = (into, from) => {
       if (!from || typeof from !== "object") return;
       for (const [k, v] of Object.entries(from)) if (k in into && typeof v === typeof into[k]) into[k] = v;
     };
-    take(this.view, s.view);
+    take(this.view, fromOldLight(s.view));
     take(this.colours, s.colours);
     take(this.dev, s.dev);
     this.applyingView = true;
